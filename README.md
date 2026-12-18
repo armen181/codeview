@@ -6,8 +6,20 @@ servers full screen, one per server, and adds what a phone is missing:
 push-to-talk dictation, an AI assistant that edits what you dictated, a VPN
 client, and a native client for [GoProxy](https://github.com/armen181/go-proxy).
 
-Built with Flutter for Android 7.0+ (API 24). Made for daily use on a
-Samsung Galaxy Fold (cover and inner screen).
+Built with Flutter for Android 7.0+ (API 24): phones, tablets and
+foldables. Developed and tested on a Samsung Galaxy Z Fold (both screens).
+
+## Screenshots
+
+| opencode with the push-to-talk button | Server list and quick controls | GoProxy overview |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/opencode.png" width="240" alt="opencode web UI with the push-to-talk button"> | <img src="docs/screenshots/drawer.png" width="240" alt="Left menu: one-line server rows, page tools, VPN, GoProxy usage"> | <img src="docs/screenshots/goproxy-overview.png" width="240" alt="GoProxy overview: health and the last 24 hours"> |
+
+| GoProxy statistics | GoProxy Remote PCs |
+|:---:|:---:|
+| <img src="docs/screenshots/goproxy-stats.png" width="240" alt="GoProxy statistics: activity chart"> | <img src="docs/screenshots/goproxy-pcs.png" width="240" alt="GoProxy Remote PCs with terminal and open buttons"> |
+
+<sub>The opencode session list is blurred.</sub>
 
 ## Install
 
