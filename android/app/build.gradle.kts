@@ -30,11 +30,27 @@ android {
         }
     }
 
+    // Release APKs are signed with the app's key: locally the usual debug
+    // keystore; in CI (release.yml) the same keystore restored from the
+    // secret to the path in CODEVIEW_KEYSTORE. The path is explicit because
+    // a build machine may keep its debug keystore elsewhere (GitHub's runner
+    // did, and signed v1.0.0 with a key of its own).
+    val ciKeystore = System.getenv("CODEVIEW_KEYSTORE")
+    signingConfigs {
+        if (!ciKeystore.isNullOrEmpty()) {
+            create("app") {
+                storeFile = file(ciKeystore)
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig =
+                signingConfigs.findByName("app") ?: signingConfigs.getByName("debug")
         }
     }
 

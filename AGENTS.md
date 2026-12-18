@@ -168,9 +168,13 @@ flutter build apk --debug
 - `.github/workflows/release.yml`: only for a pushed tag `vX.Y.Z` — checks,
   then ONE release APK (`codeview-vX.Y.Z.apk`, versionName from the tag,
   versionCode = run number) published as that tag's GitHub release.
-- Signing: release APKs are signed with the debug keystore (as local
-  builds); CI restores it from the secret `ANDROID_DEBUG_KEYSTORE` (base64)
-  so a release installs over the installed app and keeps its settings.
+- Signing: release APKs are signed with the app's key, the debug keystore
+  (as local builds). CI restores it from the secret
+  `ANDROID_DEBUG_KEYSTORE` (base64) to the path in `CODEVIEW_KEYSTORE`,
+  which `android/app/build.gradle.kts` signs with — explicitly, because the
+  runner keeps its own debug keystore elsewhere (v1.0.0 got signed with
+  it). The workflow refuses to publish an APK whose certificate SHA-256 is
+  not `fcdf46b4…6627ae`, so a release always installs over the app.
 - Release: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 
 ## Integration tests (on-device)

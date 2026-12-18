@@ -28,8 +28,8 @@ jobs:
           channel: stable
           cache: true
       # The app's signing key, from the repository secret
-      # ANDROID_DEBUG_KEYSTORE (base64 of the keystore). The build signs
-      # release APKs with it (android/app/build.gradle.kts).
+      # ANDROID_DEBUG_KEYSTORE (base64 of the keystore), at the explicit
+      # path android/app/build.gradle.kts signs release APKs with.
       - name: Signing key
         env:
           KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
@@ -38,8 +38,8 @@ jobs:
             echo "::error::The secret ANDROID_DEBUG_KEYSTORE is missing"
             exit 1
           fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$KEYSTORE" | base64 -d > "$HOME/.android/debug.keystore"
+          printf '%s' "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/codeview.keystore"
+          echo "CODEVIEW_KEYSTORE=$RUNNER_TEMP/codeview.keystore" >> "$GITHUB_ENV"
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
@@ -51,6 +51,21 @@ jobs:
             --build-number="${{ github.run_number }}"
           mv build/app/outputs/flutter-apk/app-release.apk \
             "codeview-${GITHUB_REF_NAME}.apk"
+      # Never publish an APK that would not install over the app: its
+      # certificate must be the app's (SHA-256 of the signing certificate,
+      # public information).
+      - name: Check the signature
+        env:
+          APP_CERT_SHA256: fcdf46b436d7f6b4cdaff877b54204a3ec54691d666f65ff616118e6886627ae
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          got=$("$apksigner" verify --print-certs "codeview-${GITHUB_REF_NAME}.apk" \
+            | grep -m1 'SHA-256' | sed 's/.*: //')
+          echo "certificate: $got"
+          if [ "$got" != "$APP_CERT_SHA256" ]; then
+            echo "::error::The APK is not signed with the app's key"
+            exit 1
+          fi
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
