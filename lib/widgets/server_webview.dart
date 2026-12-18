@@ -1,0 +1,659 @@
+import 'dart:collection';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+
+import 'package:codeview/models/server.dart';
+import 'package:codeview/opencode/bottom_sheet_script.dart';
+import 'package:codeview/opencode/composer_script.dart';
+import 'package:codeview/speech/insert_script.dart';
+import 'package:codeview/speech/read_script.dart';
+import 'package:codeview/utils/tls_trust.dart';
+import 'package:codeview/utils/urls.dart';
+import 'package:codeview/vscode/vscode_login.dart';
+import 'package:codeview/widgets/crypto_subtle_polyfill.dart';
+import 'package:codeview/widgets/http_auth_dialog.dart';
+import 'package:codeview/widgets/webview_controls.dart';
+
+/// The opencode web UI always authenticates with this username.
+const String kOpencodeUsername = 'opencode';
+
+/// Fallback username for VS Code servers that challenge with HTTP Basic
+/// auth. Real code-server UIs log in through an HTML form instead (see
+/// `vscode_login.dart`, which signs in with the stored password and stores
+/// the session cookie before the first load) — no username is involved.
+const String kVscodeUsername = 'vscode';
+
+/// Fixed HTTP Basic username for password-based server types, or null
+/// when the type has no automatic login (kimi uses a token form, plain
+/// web pages authenticate manually via the dialog). For VS Code this is
+/// only a fallback — code-server signs in via its login form (see
+/// `vscode_login.dart`).
+String? basicAuthUsername(ServerType type) {
+  switch (type) {
+    case ServerType.opencode:
+      return kOpencodeUsername;
+    case ServerType.vscode:
+      return kVscodeUsername;
+    case ServerType.kimi:
+    case ServerType.web:
+      return null;
+  }
+}
+
+/// Desktop user-agent used in PC mode, so sites serve their desktop
+/// layout.
+const String kDesktopUserAgent =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36';
+
+/// The layout width forced in PC mode (Chrome's desktop-site viewport).
+const int _pcModeViewportWidth = 980;
+
+/// Scripts that run at document start, before the page's own: OpenCode
+/// gets its composer helper (no auto-focus of the message box, touch bar
+/// only while it holds text); other pages get none.
+UnmodifiableListView<UserScript> serverUserScripts(ServerType type) {
+  final source = opencodeComposerScript(type);
+  return UnmodifiableListView([
+    if (source != null)
+      UserScript(
+        groupName: 'codeview-composer',
+        source: source,
+        injectionTime: UserScriptInjectionTime.AT_DOCUMENT_START,
+      ),
+  ]);
+}
+
+/// Decides the response to a Basic auth challenge.
+///
+/// The stored password is auto-submitted on every 401 challenge,
+/// including re-challenges after a server-side session expiry. The cap at
+/// 3 prevents an infinite loop when the stored password is genuinely wrong
+/// — in that case the manual dialog must surface instead. Note Android's
+/// plugin increments the failure count BEFORE building the challenge, so
+/// the first challenge already carries count 1 (other platforms pass 0).
+HttpAuthResponse? autoAuthResponse({
+  required String? storedPassword,
+  required int previousFailureCount,
+  String username = kOpencodeUsername,
+}) {
+  if (storedPassword != null && previousFailureCount < 3) {
+    return HttpAuthResponse(
+      action: HttpAuthResponseAction.PROCEED,
+      username: username,
+      password: storedPassword,
+    );
+  }
+  return null;
+}
+
+/// Decides an HTTPS certificate error from [host] inside [server]'s
+/// webview: proceed on private networks (LAN servers commonly self-sign)
+/// and for the exact host of a server the user configured; cancel — the
+/// platform's normal error — for any other public host, including every
+/// site opened in a temporary tab. See `tls_trust.dart`.
+ServerTrustAuthResponse serverTrustResponse({
+  required String host,
+  required Server server,
+}) {
+  final configuredHost = server.type == ServerType.web
+      ? null
+      : Uri.tryParse(server.url)?.host;
+  return ServerTrustAuthResponse(
+    action:
+        allowUntrustedCertificate(host: host, configuredHost: configuredHost)
+        ? ServerTrustAuthResponseAction.PROCEED
+        : ServerTrustAuthResponseAction.CANCEL,
+  );
+}
+
+/// Full-bleed webview for one server.
+///
+/// Deliberately bare: no URL rewriting, no content modification — the
+/// remote web UI is rendered exactly as served. The only script handler is
+/// the read-only opencode bottom-sheet signal (`bottom_sheet_script.dart`,
+/// OpenCode servers only), which merely lets the PTT dock step aside.
+/// Sessions live in the app-wide cookie jar (shared across servers; see
+/// the design doc "Known limitation" note).
+///
+/// [controls] carries the drawer's reload/zoom commands; only the active
+/// server's webview receives it. Zoom is applied as CSS zoom on the
+/// document root (the platform exposes no absolute zoom API in 6.1.5), so
+/// the percentage shown in the drawer is always truthful.
+class ServerWebView extends StatefulWidget {
+  const ServerWebView({
+    super.key,
+    required this.server,
+    this.controls,
+    this.onManualAuth,
+    this.onOpenExternalUrl,
+    this.onLoadProgress,
+    this.onBottomSheetChanged,
+  });
+
+  final Server server;
+  final WebViewControls? controls;
+
+  /// Called when the user signs in MANUALLY via the HTTP auth dialog
+  /// (opencode / VS Code). The caller (HomeScreen) persists the password
+  /// into the server configuration so every later restart auto-submits it.
+  final ValueChanged<String>? onManualAuth;
+
+  /// Called when a link to a DIFFERENT site (or a target=_blank window)
+  /// is clicked. The caller opens it as a temporary tab in the app
+  /// instead of the system browser. Navigation is cancelled.
+  final ValueChanged<String>? onOpenExternalUrl;
+
+  /// Page-load progress (0..100) as reported by the webview — only the
+  /// ACTIVE server receives it (drives the top loading bar).
+  final ValueChanged<int>? onLoadProgress;
+
+  /// An opencode bottom sheet ("More…", model picker, …) opened (true) or
+  /// closed (false) — reported by a read-only watcher on OpenCode pages so
+  /// the PTT dock can slide out of the way.
+  final ValueChanged<bool>? onBottomSheetChanged;
+
+  /// True when the webview must present the desktop version of the site.
+  bool get pcMode => server.pcMode;
+
+  @override
+  State<ServerWebView> createState() => ServerWebViewState();
+}
+
+/// Public so HomeScreen can capture page snapshots (via a GlobalKey) for
+/// the server-switch cube animation.
+class ServerWebViewState extends State<ServerWebView> {
+  InAppWebViewController? _controller;
+  bool _loadFailed = false;
+
+  /// False while the code-server session login is in flight — the first
+  /// page load waits for it so the session cookie is already in the jar
+  /// (otherwise the IDE would bounce to the login form first).
+  bool _vscodeSessionReady = true;
+  int _lastReloadTick = 0;
+  double _lastZoom = 1.0;
+
+  /// The page currently loaded (updated on every load start) — the
+  /// reference for "is this link external". Redirects change it (e.g.
+  /// http -> https), so it must NOT be the server's configured URL.
+  Uri? _currentUrl;
+
+  /// When the page last finished loading successfully (null = never) —
+  /// used to detect stale pages after a VPN reconnect.
+  DateTime? lastLoadedAt;
+
+  /// True when the last load failed (the error overlay is showing). The
+  /// switch transition uses this to render a proper "Failed to load page"
+  /// face instead of capturing the blank white webview surface.
+  bool get isFailed => _loadFailed;
+
+  /// True once the page has finished loading successfully at least once
+  /// and is not currently failed — the home screen uses it to decide
+  /// whether a freshly activated server still needs the loading bar.
+  bool get hasLoaded => lastLoadedAt != null && !_loadFailed;
+
+  /// Forces the DESKTOP layout in PC mode: the site's own meta viewport
+  /// (`width=device-width`) makes responsive sites render the MOBILE
+  /// layout even with a desktop UA — the viewport WIDTH is what decides.
+  /// Replacing it with a 980px width makes the site lay out like a desktop
+  /// browser; loadWithOverviewMode then fits it to the screen. The user's
+  /// size control (textZoom) still works on top of it.
+  void _applyPcModeViewport() {
+    if (!widget.pcMode || _controller == null) return;
+    _controller
+        ?.evaluateJavascript(
+          source:
+              '''
+(() => {
+  let meta = document.querySelector('meta[name="viewport"]');
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.setAttribute('name', 'viewport');
+    document.head.appendChild(meta);
+  }
+  meta.setAttribute('content', 'width=$_pcModeViewportWidth');
+  window.dispatchEvent(new Event('resize'));
+})();
+''',
+        )
+        .catchError((Object _) {});
+  }
+
+  /// The full settings for this webview — keeps pinch disabled (the
+  /// drawer percentage stays truthful), applies the per-server text size,
+  /// and switches to a desktop user-agent + fit-to-width layout in PC
+  /// mode. Reused for creation and for the zoom updates.
+  InAppWebViewSettings _settingsFor({int? textZoom}) => InAppWebViewSettings(
+    supportZoom: false,
+    useWideViewPort: true,
+    loadWithOverviewMode: widget.pcMode,
+    userAgent: widget.pcMode ? kDesktopUserAgent : null,
+    textZoom: textZoom ?? ((widget.controls?.zoom ?? 1.0) * 100).round(),
+  );
+
+  /// Makes `crypto.subtle` available on plain-HTTP origins (the opencode
+  /// upload flow hashes files with it, and insecure contexts hide it).
+  /// No-op when the page already has the real implementation.
+  void _applyCryptoSubtlePolyfill() {
+    if (_controller == null) return;
+    _controller
+        ?.evaluateJavascript(source: kCryptoSubtleSha256Polyfill)
+        .catchError((Object _) {});
+  }
+
+  /// Lets pages use the full top of the screen (no status-bar padding).
+  void _applySafeAreaTopFix() {
+    if (_controller == null) return;
+    _controller
+        ?.evaluateJavascript(source: kSafeAreaTopFix)
+        .catchError((Object _) {});
+  }
+
+  /// Captures the current page as an image (null when the webview isn't
+  /// ready or on platforms that don't support it).
+  ///
+  /// JPEG, not PNG: the gesture switch captures on every drag start, and
+  /// JPEG encodes a full-screen shot several times faster than PNG — the
+  /// snapshot lands before the finger has moved far.
+  Future<Uint8List?> capture() async {
+    final controller = _controller;
+    if (controller == null) return null;
+    try {
+      return await controller.takeScreenshot(
+        screenshotConfiguration: ScreenshotConfiguration(
+          compressFormat: CompressFormat.JPEG,
+          quality: 85,
+        ),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Runs [source] in the page and reports whether it succeeded.
+  ///
+  /// Used by the voice-input flow to insert recognized text into the
+  /// OpenCode composer. Returns false when the webview isn't ready, the
+  /// page failed to load, or the script itself reported a failure (e.g.
+  /// the composer is not on the page).
+  Future<bool> evaluate(String source) async {
+    final controller = _controller;
+    if (controller == null || _loadFailed) return false;
+    try {
+      final raw = await controller.evaluateJavascript(source: source);
+      return parseInsertResult(raw).ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Runs a read-only script that returns text (e.g. the composer's
+  /// current content) and reports the text, or null when the webview
+  /// isn't ready, the page failed, or the script itself failed.
+  Future<String?> evaluateText(String source) async {
+    final controller = _controller;
+    if (controller == null || _loadFailed) return null;
+    try {
+      final raw = await controller.evaluateJavascript(source: source);
+      return parseReadResult(raw).text;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Whether the page has history to go back to (false when the webview
+  /// isn't ready or the load failed).
+  Future<bool> canGoBack() async {
+    final controller = _controller;
+    if (controller == null || _loadFailed) return false;
+    try {
+      return await controller.canGoBack();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Navigates one step back in the page history (no-op when there is
+  /// none or the webview isn't ready).
+  Future<void> goBack() async {
+    final controller = _controller;
+    if (controller == null || _loadFailed) return;
+    try {
+      await controller.goBack();
+    } catch (_) {}
+  }
+
+  /// Whether the page has forward history (false when the webview isn't
+  /// ready or the load failed).
+  Future<bool> canGoForward() async {
+    final controller = _controller;
+    if (controller == null || _loadFailed) return false;
+    try {
+      return await controller.canGoForward();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Navigates one step forward in the page history (no-op when there is
+  /// none or the webview isn't ready).
+  Future<void> goForward() async {
+    final controller = _controller;
+    if (controller == null || _loadFailed) return;
+    try {
+      await controller.goForward();
+    } catch (_) {}
+  }
+
+  /// True when this webview must sign into code-server with the stored
+  /// password before its first load (session cookies die with the app
+  /// process, so every fresh webview needs one login).
+  bool get _needsVscodeLogin =>
+      widget.server.type == ServerType.vscode &&
+      (widget.server.password?.isNotEmpty ?? false);
+
+  @override
+  void initState() {
+    super.initState();
+    _lastReloadTick = widget.controls?.reloadTick ?? 0;
+    _lastZoom = widget.controls?.zoom ?? 1.0;
+    widget.controls?.addListener(_onControlsChanged);
+    if (_needsVscodeLogin) {
+      _vscodeSessionReady = false;
+      final serverUrl = Uri.tryParse(widget.server.url);
+      if (serverUrl == null) {
+        _vscodeSessionReady = true;
+      } else {
+        ensureVscodeSession(
+          serverUrl: serverUrl,
+          password: widget.server.password!,
+        ).then((_) {
+          if (mounted) setState(() => _vscodeSessionReady = true);
+        });
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ServerWebView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controls != widget.controls) {
+      oldWidget.controls?.removeListener(_onControlsChanged);
+      _lastReloadTick = widget.controls?.reloadTick ?? 0;
+      _lastZoom = widget.controls?.zoom ?? 1.0;
+      widget.controls?.addListener(_onControlsChanged);
+      // The webview just became (or stopped being) the active one: apply
+      // the active server's own text size.
+      _applyZoom(widget.controls?.zoom ?? 1.0);
+    }
+  }
+
+  /// Installs the read-only bottom-sheet watcher (OpenCode pages only).
+  void _watchBottomSheets() {
+    final source = opencodeBottomSheetScript(widget.server.type);
+    if (source == null || _controller == null) return;
+    _controller?.evaluateJavascript(source: source).catchError((Object _) {});
+  }
+
+  /// The OpenCode composer helper (no auto-focus, touch bar only with
+  /// text) — also a document-start user script; this repeats it after a
+  /// load in case the platform ran no document-start script (idempotent).
+  void _applyComposerHelper() {
+    final source = opencodeComposerScript(widget.server.type);
+    if (source == null || _controller == null) return;
+    _controller?.evaluateJavascript(source: source).catchError((Object _) {});
+  }
+
+  @override
+  void dispose() {
+    widget.controls?.removeListener(_onControlsChanged);
+    super.dispose();
+  }
+
+  void _onControlsChanged() {
+    final controls = widget.controls;
+    if (controls == null || !mounted) return;
+    if (controls.reloadTick != _lastReloadTick) {
+      _lastReloadTick = controls.reloadTick;
+      reload();
+    }
+    if (controls.zoom != _lastZoom) {
+      _lastZoom = controls.zoom;
+      _applyZoom(controls.zoom);
+    }
+  }
+
+  /// Reloads the current page (no-op when the webview isn't ready).
+  Future<void> reload() async {
+    try {
+      await _controller?.reload();
+    } catch (_) {}
+  }
+
+  /// Applies the text-size percentage natively via `textZoom` — the
+  /// WebView's font-scale setting: text (and text-based UI) grows/shrinks
+  /// while the layout reflows, so there is no horizontal overflow and no
+  /// page zoom side effects. The setting persists across reloads.
+  /// Errors are swallowed.
+  void _applyZoom(double zoom) {
+    if (_controller == null) return;
+    _controller
+        ?.setSettings(settings: _settingsFor(textZoom: (zoom * 100).round()))
+        .catchError((Object _) {});
+  }
+
+  void _setFailed(bool failed) {
+    if (mounted && failed != _loadFailed) setState(() => _loadFailed = failed);
+  }
+
+  /// Handles HTTP Basic auth challenges (opencode and VS Code).
+  ///
+  /// The server answers 401 + WWW-Authenticate: Basic; without a handler
+  /// the platform WebView cancels the challenge and the page fails with
+  /// ERR_HTTP_RESPONSE_CODE_FAILURE. The stored password is submitted
+  /// automatically (the username is fixed per server type) on the first
+  /// challenge; on a repeat challenge (wrong password) or when none is
+  /// configured, a manual-login dialog is shown. A manual sign-in is
+  /// persisted back into the server configuration via [onManualAuth] so
+  /// future sessions auto-login (the username field is pre-filled — its
+  /// value is fixed per type and never stored).
+  Future<HttpAuthResponse?> _onHttpAuthRequest(
+    InAppWebViewController controller,
+    URLAuthenticationChallenge challenge,
+  ) async {
+    final previousFailures = challenge is HttpAuthenticationChallenge
+        ? challenge.previousFailureCount
+        : 0;
+    final username = basicAuthUsername(widget.server.type);
+    final auto = username != null
+        ? autoAuthResponse(
+            storedPassword: widget.server.password,
+            previousFailureCount: previousFailures,
+            username: username,
+          )
+        : null;
+    if (auto != null) return auto;
+    if (!mounted) return HttpAuthResponse();
+    final creds = await showHttpAuthDialog(
+      context,
+      host: challenge.protectionSpace.host,
+      defaultUsername: username ?? '',
+    );
+    if (creds == null || !mounted) return HttpAuthResponse();
+    if (username != null) {
+      widget.onManualAuth?.call(creds.password);
+    }
+    return HttpAuthResponse(
+      action: HttpAuthResponseAction.PROCEED,
+      username: creds.username,
+      password: creds.password,
+    );
+  }
+
+  /// Auto-fills the kimi web UI's token login form (best effort).
+  ///
+  /// Kimi's web client is a SPA: on the login screen it shows an input
+  /// with placeholder "Token" and stores the entered value. The input is
+  /// filled with the stored token using React's native setter (so the SPA
+  /// sees the change) and the form is submitted. If the UI ever changes,
+  /// this silently no-ops and the user logs in manually — sessions then
+  /// persist in localStorage either way.
+  void _maybeAutoLoginKimi() {
+    final token = widget.server.token;
+    if (widget.server.type != ServerType.kimi || token == null) return;
+    final escaped = token.replaceAll("'", "\\'");
+    _controller
+        ?.evaluateJavascript(
+          source:
+              '''
+(() => {
+  const el = document.querySelector('input[placeholder="Token"]');
+  if (!el) return;
+  const setter = Object.getOwnPropertyDescriptor(
+    window.HTMLInputElement.prototype, 'value').set;
+  setter.call(el, '$escaped');
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  const btn = document.querySelector('button[type="submit"], form button');
+  if (btn) btn.click();
+})();
+''',
+        )
+        .catchError((Object _) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_vscodeSessionReady) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    return Stack(
+      children: [
+        InAppWebView(
+          // Navigation happens only through the first-load path: HomeScreen
+          // keys this widget by server id|url, so a URL edit recreates the
+          // view instead of re-navigating it (re-loading a live platform
+          // view can be silently dropped).
+          initialUrlRequest: URLRequest(url: WebUri(widget.server.url)),
+          initialSettings: _settingsFor(),
+          initialUserScripts: serverUserScripts(widget.server.type),
+          onWebViewCreated: (controller) {
+            _controller = controller;
+            // The page's bottom-sheet watcher reports here (OpenCode only).
+            if (widget.server.type == ServerType.opencode) {
+              controller.addJavaScriptHandler(
+                handlerName: kBottomSheetHandler,
+                callback: (args) {
+                  widget.onBottomSheetChanged?.call(
+                    args.isNotEmpty && args.first == true,
+                  );
+                  return null;
+                },
+              );
+            }
+          },
+          onProgressChanged: (controller, progress) {
+            widget.onLoadProgress?.call(progress);
+          },
+          onLoadStart: (controller, url) {
+            _currentUrl = url;
+            _setFailed(false);
+            // A new page has no sheet open.
+            if (widget.server.type == ServerType.opencode) {
+              widget.onBottomSheetChanged?.call(false);
+            }
+          },
+          onLoadStop: (controller, url) {
+            widget.onLoadProgress?.call(100);
+            if (!_loadFailed) lastLoadedAt = DateTime.now();
+            _maybeAutoLoginKimi();
+            _applyPcModeViewport();
+            _applyCryptoSubtlePolyfill();
+            _applySafeAreaTopFix();
+            _applyComposerHelper();
+            _watchBottomSheets();
+          },
+          onReceivedError: (controller, request, error) {
+            if (!(request.isForMainFrame ?? true)) return;
+            // A cancelled/superseded request (ERR_ABORTED — the navigation
+            // was replaced by a new one) is NOT a load failure; marking it
+            // would flash the error view over a page that loads fine.
+            if (error.type == WebResourceErrorType.CANCELLED) return;
+            _setFailed(true);
+          },
+          onReceivedHttpAuthRequest: _onHttpAuthRequest,
+          onReceivedServerTrustAuthRequest: (controller, challenge) async =>
+              serverTrustResponse(
+                host: challenge.protectionSpace.host,
+                server: widget.server,
+              ),
+          onReceivedHttpError: (controller, request, response) {
+            // 401 is an auth challenge (handled above), not a load failure.
+            if (response.statusCode == 401) return;
+            if ((request.isForMainFrame ?? true) &&
+                response.statusCode != null &&
+                response.statusCode! >= 400) {
+              _setFailed(true);
+            }
+          },
+          // Browser-style link handling: links to a DIFFERENT site (and
+          // target=_blank windows) open as temporary tabs in the app;
+          // same-site navigation and REDIRECTS proceed normally (a
+          // redirect chain like http://google.com -> https:// must stay
+          // in the same tab, never spawn new ones).
+          shouldOverrideUrlLoading: (controller, action) async {
+            final target = action.request.url;
+            if (target == null) return NavigationActionPolicy.ALLOW;
+            if (action.isRedirect == true) return NavigationActionPolicy.ALLOW;
+            final reference = _currentUrl ?? Uri.parse(widget.server.url);
+            if (isExternalUrl(reference, target)) {
+              widget.onOpenExternalUrl?.call(target.toString());
+              return NavigationActionPolicy.CANCEL;
+            }
+            return NavigationActionPolicy.ALLOW;
+          },
+          onCreateWindow: (controller, createWindowAction) async {
+            final url = createWindowAction.request.url;
+            if (url != null) {
+              widget.onOpenExternalUrl?.call(url.toString());
+            }
+            return false; // cancel the new window; handled in-app
+          },
+        ),
+        if (_loadFailed)
+          Positioned.fill(child: WebViewErrorView(onRetry: reload)),
+      ],
+    );
+  }
+}
+
+class WebViewErrorView extends StatelessWidget {
+  const WebViewErrorView({super.key, required this.onRetry});
+
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surface,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.cloud_off, size: 48, color: theme.colorScheme.outline),
+            const SizedBox(height: 12),
+            Text('Failed to load page', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 16),
+            OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

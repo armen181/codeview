@@ -1,0 +1,225 @@
+# AGENTS.md — codeview
+
+Android-only Flutter app: full-screen webview (flutter_inappwebview) of
+kimi/opencode web UIs, one webview per server, swipe-in drawer to manage
+servers. No content modification by design — webviews render pages as served.
+
+## Environment
+
+- Flutter is NOT on PATH: `export PATH="$HOME/Documents/flutter/bin:$PATH"`
+  (3.44.x stable). Or use the absolute path.
+- Android only (`--platforms=android`), minSdk 24, cleartext HTTP enabled
+  (servers are plain http on LAN), package id `com.codeview.codeview`.
+- The repo exists on `main`. Commits use the local identity
+  `-c user.name=armen -c user.email=armen@local`. Do not push or mutate
+  history without explicit user confirmation.
+
+## Commands
+
+```bash
+export PATH="$HOME/Documents/flutter/bin:$PATH"
+flutter pub get
+flutter analyze
+dart format --output=none --set-exit-if-changed .
+flutter test
+flutter build apk --debug
+```
+
+## Rules
+
+- Deps allowed: flutter_inappwebview, shared_preferences (runtime); dev-only: integration_test, shelf. Nothing else.
+- HTTPS trust is two-layer. (1) App layer, `lib/utils/tls_trust.dart`:
+  an untrusted certificate (self-signed, expired, unknown CA) is accepted
+  ONLY for private-network hosts (RFC 1918, loopback, link-local,
+  100.64/10, `.local`/`.lan`/… and single-label names) or the exact host
+  of a configured server — in the webview's
+  `onReceivedServerTrustAuthRequest`, the LLM client and the code-server
+  login. Public hosts (cloud AI providers — the API key travels there —
+  and every temporary tab) keep full validation; never widen this to
+  accept-all. (2) Platform layer, `network_security_config.xml`: trusts
+  user-installed certs (`src="user"`) and the embedded LAN CA
+  (`res/raw/codex_lan_ca.crt`). Mandatory for code-server extension
+  panels (Codex chat, …): they REQUIRE a Service Worker, and worker
+  fetches bypass `onReceivedSslError`, so only platform-level trust loads
+  them.
+- Webviews must never inject JS, rewrite URLs, or reformat content.
+- Sessions: live in the app-wide cookie jar (flutter_inappwebview 6.1.5 has no
+  per-server data stores). Known limitation: two cookie-auth servers on the
+  same host share cookies; revisit when inappwebview 7.x ships.
+- PTT (push-to-talk voice input) is ONLINE ONLY and device-independent:
+  `GoogleSpeechClient.kt` records 16 kHz PCM, FLAC-encodes via MediaCodec
+  and POSTs to Google's free speech endpoint (`speech-api/v2/recognize`,
+  the public Chromium key). No `SpeechRecognizer`, no local models, no
+  device recognition service — works on any Android device with internet.
+  The first selected recognition language is used per session. The
+  full-duplex streaming variant was ruled out: it needs HTTP/2 and the
+  platform's HttpURLConnection negotiates HTTP/1.1 (downstream stalls).
+  The native session watchdog is a STUCK-session failsafe, NOT a
+  dictation-length cap: armed at start, rolled forward by the probe
+  heartbeat (~1s) while the user holds the button, cancelled on release —
+  an active long dictation never times out, only a session that stops
+  being driven. The PTT button tracks the pointer by id (Listener), so
+  finger drift never aborts a hold.
+- URL edits RECREATE the server's webview (home_screen keys children by
+  id|url): inappwebview 6.1.5 silently drops loadUrl on live views;
+  recreation routes through the reliable first-load path. Cookies
+  (sessions) survive in the shared jar.
+- Widget tests fake the webview via `HomeScreen.webViewBuilder`.
+- AI Editing Assistant (Settings > AI Editing): when enabled and the
+  OpenCode composer already contains text, dictated speech is treated as
+  an EDITING INSTRUCTION — the existing text + instruction go to an LLM
+  and the structured JSON result (incl. `change_type` + `summary`) is
+  applied per the apply mode. Wire formats: OpenAI chat-completions (all
+  providers incl. Gemini via its OpenAI-compat endpoint) + Anthropic
+  native `/v1/messages`. HTTP is plain `dart:io HttpClient` — no new
+  dependencies. "Existing text" is read with `read_script.dart` (read-only).
+  Smart apply (`lib/ai/edit_risk.dart`, Settings "When AI changes your
+  text": Ask · Smart (default) · Always): Smart applies silently ONLY
+  light edits — append/modify/insert, change_type spelling/grammar/
+  punctuation/capitalization/formatting/append, confidence >= 0.8, removed
+  words <= max(2, 15%), and no changed path/number/URL/code/@mention or
+  negation (the local word diff vetoes the model). Everything else shows
+  the confirm card. Clarify questions are NEVER auto-answered (any mode).
+  Every applied edit offers Undo (exact previous text, no AI call). UI =
+  `AiBubble` (lib/widgets/) driven by `AiBubbleController` (lib/ai/): one
+  animated surface left of the PTT dock (thinking pill with cancel →
+  card / question → toast); the dock's AI icon animates while thinking.
+  The flow runs DETACHED from the PTT session, so while a card is open
+  ANY dictation answers/refines it (`routeDictation`); edits only land on
+  the server the flow started on (bubble dismissed on switch). The old
+  `AiEditPopup` sheet remains only for "Edit manually". The API key is stored in SharedPreferences in plaintext, like
+  the VPN credentials — never log it. `VoiceEditFlow` (lib/ai/) is the
+  injectable decision loop; the app-side wiring lives in
+  `HomeScreen._processVoiceResult`.
+- Thinking mode (Settings > AI Editing, default ON): wired to the
+  provider's own knob — `enable_thinking` for the DeepSeek provider,
+  `chat_template_kwargs.enable_thinking` (vLLM-style) for Custom
+  Endpoint; hidden for other providers. On the OFFICIAL DeepSeek API
+  thinking is fast (~1s) and REQUIRED for open-ended edits ("improve
+  this", "fix the grammar") to actually produce changes — with it off
+  the model may return the text unchanged. NOTE: the opencode.ai zen
+  gateway ignores these knobs (verified: response latency 6–42s, not
+  controllable via params). The LLM request timeout is 90s because
+  gateway thinking responses can exceed 40s.
+- Multi-turn editing: `HomeScreen` remembers the last dictated
+  instruction and passes it as `previousInstruction` context, so
+  corrections ("not all, only last") resolve against the earlier
+  request. If the model still proposes no change, the bubble says "No
+  changes needed" instead of pretending the edit happened.
+- VPN: openvpn engine via `axevpn_flutter` (OpenVPN 2.7). CRITICAL: the
+  app's gradle sets `jniLibs.useLegacyPackaging = true` — the engine EXECs
+  `libovpnexec.so` from disk, and Flutter's default extractNativeLibs=false
+  leaves it compressed in the APK (connect fails instantly with ENOENT).
+  `abiFilters` = arm64-v8a + armeabi-v7a.
+- GoProxy (`lib/goproxy/`, Settings > GoProxy, drawer row, GoProxy
+  screen): native client of the user's GoProxy (go-proxy repo,
+  `docs/API.md`). Admin API on :4881, proxy on :4880 (`parseGoProxyAddress`
+  derives both from a bare host). Connect = ONE web login
+  (`POST /api/auth/login {username,password}` → `{session}`) that mints
+  codeview's own device token (`POST /api/tokens`, `gpx_…`); only the
+  addresses, admin user name and that token are stored — NEVER the admin
+  password. Device token: state, stats, providers, failed, sessions,
+  machines (read), routing pause, clear errors, session pause/resume, API
+  users. Web login ONLY (403 "web login required" for a device token):
+  Remote-PC writes, `webui/password`, MCP, opencode sign-ins — codeview
+  asks the admin password for those, uses it once, forgets it. Import
+  (`goproxy_import.dart`): PCs whose opencode web UI is openable
+  (confirmed, checked, online, `webUIHost` 0.0.0.0, `webUIOn`) become
+  OpenCode servers `http://host:<webUIPort|49374>` with the web UI
+  password (Basic auth user `opencode`); stable id `goproxy-<pcId>`, an
+  existing server at that address is updated, never duplicated. AI
+  editing via GoProxy: API user `codeview` (token regenerated if it
+  exists), provider `goproxy`, endpoint = proxy URL. GoProxy writes unset
+  times as year 1 — parsers treat that as null. Full web-UI parity lives
+  in `lib/goproxy/ui/` (Overview/Stats/Sessions/PCs + More: Accounts &
+  users, Routing, Models, Settings incl. an Advanced JSON editor, Request
+  log, sign-ins, MCP, log; PC page with jobs; xterm.js terminal served by
+  GoProxy at `/vendor/xterm/`, ticket fetched natively — the terminal page
+  is codeview's OWN page, not a server page). Web-login steps go through
+  `GoProxyController.withWeb` (session in MEMORY only; "password required"
+  → ask + resend with `password`). Live updates: `GET /api/events` with
+  the device token while the GoProxy screen is open. Its netguard rejects
+  Host names it doesn't know (421): connect by the PC's LAN IP. Tests:
+  `test/goproxy/` (fakes subclass `GoProxyClient`; tests using real
+  sockets after `TestWidgetsFlutterBinding` must reset
+  `HttpOverrides.global = null`).
+- OpenCode composer helper (`lib/opencode/composer_script.dart`, injected
+  at document start + after each load, OpenCode servers only): (1) the
+  page may NOT focus the composer by itself (opencode does on session open
+  / leaving a subagent, which pops the phone keyboard) — programmatic
+  `focus()` is ignored and other focus is dropped unless the user touched
+  the composer in the last second or codeview's insert set
+  `__codeviewAllowComposerFocus`; (2) the touch bar (`+ / @ !`,
+  Send/Stop) is hidden unless the composer holds text (class
+  `codeview-composer-has-text` on `<html>`). There is no bar button. Only
+  the helper's own style element and that one class are added.
+- Composer edits (insert/read/replace) target only the app's own PTT
+  composer element (`kOpencodeComposerSelector`: current opencode's
+  `div[data-component="composer-editor"]`, older servers'
+  `div[data-component="prompt-input"]`); the webview pages themselves are
+  never modified. When opencode redesigns its composer, PTT reports
+  "Could not insert the recognized text" — re-check the selector against
+  the served bundle.
+
+## Releases (GitHub)
+
+- `.github/workflows/ci.yml`: pull requests only — analyze, format, tests.
+  Builds and uploads nothing.
+- `.github/workflows/release.yml`: only for a pushed tag `vX.Y.Z` — checks,
+  then ONE release APK (`codeview-vX.Y.Z.apk`, versionName from the tag,
+  versionCode = run number) published as that tag's GitHub release.
+- Signing: release APKs are signed with the debug keystore (as local
+  builds); CI restores it from the secret `ANDROID_DEBUG_KEYSTORE` (base64)
+  so a release installs over the installed app and keeps its settings.
+- Release: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+
+## Integration tests (on-device)
+
+Suite: `integration_test/suite/` — real app pumped on a real device with an
+in-process shelf mock server (`MockWebServer` on 127.0.0.1; the webview
+loads its pages, the request log proves navigation). Harness: `harness.dart`
+(`DeviceHarness.boot` clears device prefs, captures FlutterErrors — assert
+`h.errors` empty at test end). Never `pumpAndSettle` on device — use
+`h.pumpUntil`.
+
+Run (device id defaults to 20d3e710):
+
+```bash
+export PATH="$HOME/Documents/flutter/bin:$PATH"
+tool/run_device_suite.sh [device_id]   # all tests + clean APK reinstall
+REAL_SERVER_PASSWORD=... tool/setup_device.sh [device_id]  # write real kimi/opencode servers into prefs + clean reinstall (password never in the repo)
+tool/install_clean.sh [device_id]      # just reinstall a launchable debug APK
+AI_API_KEY=sk-... tool/setup_ai.sh [device_id]  # write AI editing settings into prefs (defaults: official DeepSeek, deepseek-chat; override with AI_PROVIDER/AI_MODEL/AI_ENDPOINT)
+```
+
+> The instrumented-APK trap: `flutter test -d` installs a test-instrumented
+> APK whose launcher shows a black screen. Every script ends with
+> `install_clean.sh`; run it manually after any bare `flutter test -d`.
+
+`setup_real_servers_test.dart` is standalone (not in `all_tests.dart`) —
+it writes the real servers (Kimi Real :58627, OpenCode Real :4096) into
+the device prefs without pumping the app (live webviews corrupt runs).
+`setup_ai_settings_test.dart` is standalone too (writes AI settings,
+called by `tool/setup_ai.sh`).
+
+`auth_auto_login_test.dart` is in the suite: hermetic on-device regression
+for HTTP Basic auto-login. The mock's `/authpage` models a session-expiry
+re-challenge (401 twice, then accept); the test proves the stored opencode
+password auto-submits across both challenges (page renders, no manual
+dialog) and that a wrong stored password surfaces the manual dialog after
+the 3-challenge cap instead of looping.
+
+`ptt_long_hold_test.dart` is standalone (not in `all_tests.dart`): holds
+the PTT button for 35 real seconds and asserts the session stays listening
+(no watchdog timeout) — run with `--no-uninstall` after granting the mic
+permission, since every bare `flutter test -d` run reinstalls fresh.
+
+`ai_editing_live_test.dart` is the LIVE LLM test: real device + real LLM
+endpoint. Defaults to the official DeepSeek API (`deepseek-chat`,
+https://api.deepseek.com/v1/chat/completions — fast, ~1s, no thinking);
+overridable via AI_TEST_PROVIDER/AI_TEST_ENDPOINT/AI_TEST_MODEL (the
+opencode.ai gateway is ~6-42s and ignores the thinking knobs). The API
+key is injected with `--dart-define=AI_TEST_API_KEY=...` (never in the
+repo); without it the test is skipped. The mock speech channel fakes
+dictation, the mock chat page mirrors the composer, and the popup must
+appear before Apply replaces the text.

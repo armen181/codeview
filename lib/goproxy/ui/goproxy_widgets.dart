@@ -1,0 +1,262 @@
+import 'package:flutter/material.dart';
+
+import 'package:codeview/goproxy/goproxy_models.dart';
+import 'package:codeview/goproxy/ui/goproxy_format.dart';
+
+/// Section heading used across the GoProxy pages.
+class GpSection extends StatelessWidget {
+  const GpSection(this.title, {super.key, this.trailing});
+
+  final String title;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(4, 20, 4, 8),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            title,
+            style: Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: Theme.of(context).colorScheme.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+        ?trailing,
+      ],
+    ),
+  );
+}
+
+/// A tinted notice (warnings, paused routing, all limited …).
+class GpBanner extends StatelessWidget {
+  const GpBanner(
+    this.text, {
+    super.key,
+    required this.color,
+    required this.icon,
+    this.action,
+  });
+
+  final String text;
+  final Color color;
+  final IconData icon;
+  final Widget? action;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    margin: const EdgeInsets.only(bottom: 8),
+    padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(color: color.withValues(alpha: 0.5)),
+    ),
+    child: Row(
+      children: [
+        Icon(icon, color: color, size: 20),
+        const SizedBox(width: 10),
+        Expanded(child: Text(text)),
+        ?action,
+      ],
+    ),
+  );
+}
+
+/// A KPI tile: big value, small label, optional extra line; tappable.
+class GpMetric extends StatelessWidget {
+  const GpMetric(this.label, this.value, {super.key, this.onTap, this.extra});
+
+  final String label;
+  final String value;
+  final VoidCallback? onTap;
+  final Widget? extra;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                value,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              Text(
+                label,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              ?extra,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Tiles in a 2-column (phone) / 4-column (wide) grid.
+Widget gpGrid(List<Widget> tiles, {int wideColumns = 4}) => LayoutBuilder(
+  builder: (context, box) {
+    final columns = box.maxWidth > 560 ? wideColumns : 2;
+    final width = (box.maxWidth - 8 * (columns - 1)) / columns;
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [for (final t in tiles) SizedBox(width: width, child: t)],
+    );
+  },
+);
+
+/// A labelled quota bar ("5h ███░░ 82%").
+class GpQuotaBar extends StatelessWidget {
+  const GpQuotaBar({
+    super.key,
+    required this.label,
+    required this.percent,
+    this.limited = false,
+    this.trailing = '',
+  });
+
+  final String label;
+  final double percent;
+  final bool limited;
+  final String trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final p = percent.clamp(0, 100).toDouble();
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 52,
+            child: Text(label, style: Theme.of(context).textTheme.labelMedium),
+          ),
+          Expanded(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: p / 100,
+                minHeight: 8,
+                color: limited ? scheme.error : quotaColor(p, scheme),
+                backgroundColor: scheme.surfaceContainerHighest,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '${p.round()}%$trailing',
+            style: Theme.of(context).textTheme.labelMedium,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// A small rounded label.
+Widget gpChip(String text, Color color) => Container(
+  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+  decoration: BoxDecoration(
+    color: color.withValues(alpha: 0.14),
+    borderRadius: BorderRadius.circular(8),
+  ),
+  child: Text(
+    text,
+    style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600),
+  ),
+);
+
+Color gpLevelColor(GpHealthLevel level, ColorScheme scheme) => switch (level) {
+  GpHealthLevel.green => Colors.green.shade500,
+  GpHealthLevel.amber => Colors.amber.shade600,
+  GpHealthLevel.red => scheme.error,
+  GpHealthLevel.none => scheme.outline,
+};
+
+/// An account's status as the web UI words it (accountStatus).
+(String, Color) gpAccountStatus(GpAccount a, ColorScheme scheme) {
+  if (!a.enabled) return ('paused', scheme.outline);
+  if (a.invalid) return ('invalid key', scheme.error);
+  if (a.noApiAccess) return ('no api access', scheme.error);
+  if (a.benched) return ('benched', scheme.error);
+  if (a.state == 'rate-limited') return ('rate-limited', scheme.error);
+  if (a.state == 'near-limit') return ('near limit', Colors.amber.shade700);
+  return ('active', Colors.green.shade600);
+}
+
+/// A live request row (dashboard / request log).
+class GpRequestRow extends StatelessWidget {
+  const GpRequestRow({
+    super.key,
+    required this.request,
+    required this.accountName,
+    this.trailing,
+  });
+
+  final GpRequest request;
+  final String accountName;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final r = request;
+    final color = r.cancelled
+        ? scheme.outline
+        : r.ok
+        ? Colors.green.shade600
+        : scheme.error;
+    final speed = r.speedTps;
+    return ListTile(
+      dense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      leading: gpChip(r.cancelled ? 'cancelled' : '${r.status}', color),
+      title: Text(
+        '${r.model.split('/').last} → $accountName'
+        '${r.replayId.isNotEmpty ? ' · replay' : ''}',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text(
+        [
+          '${(r.latencyMs / 1000).toStringAsFixed(1)} s',
+          'in ${fmtCount(r.tokensIn)}',
+          if (r.cached > 0) 'cached ${fmtCount(r.cached)}',
+          'out ${fmtCount(r.tokensOut)}',
+          if (r.costUsd > 0) fmtUsd(r.costUsd),
+          if (speed != null) '${speed.round()} tok/s',
+          if (r.firstTokenMs > 0) 'first ${r.firstTokenMs} ms',
+          if (r.imagesShrunk > 0) '${r.imagesShrunk} screenshots shrunk',
+          if (r.error.isNotEmpty) r.error,
+        ].join(' · '),
+        maxLines: 3,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing:
+          trailing ??
+          (r.time == null
+              ? null
+              : Text(fmtAgo(r.time!), style: theme.textTheme.labelSmall)),
+    );
+  }
+}

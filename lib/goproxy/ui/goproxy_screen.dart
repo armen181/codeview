@@ -1,0 +1,308 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import 'package:codeview/goproxy/goproxy_controller.dart';
+import 'package:codeview/goproxy/goproxy_models.dart';
+import 'package:codeview/goproxy/ui/accounts_page.dart';
+import 'package:codeview/goproxy/ui/admin_pages.dart';
+import 'package:codeview/goproxy/ui/goproxy_web.dart';
+import 'package:codeview/goproxy/ui/models_page.dart';
+import 'package:codeview/goproxy/ui/overview_tab.dart';
+import 'package:codeview/goproxy/ui/pc_pages.dart';
+import 'package:codeview/goproxy/ui/requests_page.dart';
+import 'package:codeview/goproxy/ui/routing_page.dart';
+import 'package:codeview/goproxy/ui/sessions_tab.dart';
+import 'package:codeview/goproxy/ui/settings_page.dart';
+import 'package:codeview/goproxy/ui/stats_tab.dart';
+
+/// The GoProxy app inside codeview (drawer → GoProxy), laid out like
+/// GoProxy's own phone web UI: Overview, Stats, Sessions, PCs and More
+/// (Accounts, Routing, Models, Settings, Request log, sign-ins, MCP, log).
+class GoProxyScreen extends StatefulWidget {
+  const GoProxyScreen({
+    super.key,
+    required this.controller,
+    required this.onOpenPc,
+    this.onImportPcs,
+    this.onOpenWebUi,
+    this.onOpenUrl,
+    this.pollEvery = const Duration(seconds: 15),
+  });
+
+  final GoProxyController controller;
+
+  /// Opens a Remote PC's opencode web UI in codeview.
+  final Future<void> Function(GpMachine machine) onOpenPc;
+
+  /// Imports / updates every PC (asks the admin password itself).
+  final Future<String?> Function()? onImportPcs;
+
+  /// Opens GoProxy's own web UI as a codeview tab.
+  final VoidCallback? onOpenWebUi;
+
+  /// Opens any link (Open-Design activation page) as a codeview tab.
+  final ValueChanged<String>? onOpenUrl;
+
+  /// Snapshot refresh interval while the screen is open.
+  final Duration pollEvery;
+
+  @override
+  State<GoProxyScreen> createState() => _GoProxyScreenState();
+}
+
+class _GoProxyScreenState extends State<GoProxyScreen> {
+  int _tab = 0;
+  Timer? _poll;
+  StreamSubscription<String>? _notices;
+
+  GoProxyController get _gp => widget.controller;
+
+  @override
+  void initState() {
+    super.initState();
+    // After the first frame: refresh() notifies listeners right away.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _gp.refresh());
+    // Live events (GoProxy's SSE stream); the poll is the fallback.
+    _gp.startLive();
+    _notices = _gp.notices.listen((text) {
+      if (mounted) gpSnack(context, text);
+    });
+    _poll = Timer.periodic(widget.pollEvery, (_) {
+      if (!_gp.live) _gp.refresh();
+    });
+  }
+
+  @override
+  void dispose() {
+    _poll?.cancel();
+    _notices?.cancel();
+    _gp.stopLive();
+    super.dispose();
+  }
+
+  void _push(Widget page) =>
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: ListenableBuilder(
+          listenable: _gp,
+          builder: (context, _) {
+            final s = _gp.state;
+            final (text, color) = _gp.error != null
+                ? ('Core unreachable', theme.colorScheme.error)
+                : s == null
+                ? ('Connecting…', theme.colorScheme.outline)
+                : s.paused
+                ? ('Routing paused', Colors.amber.shade700)
+                : ('Proxy running :${s.proxyPort}', Colors.green.shade600);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('GoProxy'),
+                Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: color,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      text,
+                      key: const Key('goproxy-core-status'),
+                      style: theme.textTheme.labelSmall,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      _gp.live ? '· live' : '',
+                      key: const Key('goproxy-live'),
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: Colors.green.shade600,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Re-check quotas',
+            icon: const Icon(Icons.sync_rounded),
+            onPressed: () async {
+              await gpCall(context, _gp.api.recheckQuotas);
+              await _gp.refresh();
+              if (context.mounted) gpSnack(context, 'Quotas re-checked');
+            },
+          ),
+          if (widget.onOpenWebUi != null)
+            IconButton(
+              tooltip: 'Open GoProxy web UI',
+              icon: const Icon(Icons.open_in_browser_rounded),
+              onPressed: widget.onOpenWebUi,
+            ),
+        ],
+      ),
+      body: IndexedStack(
+        index: _tab,
+        children: [
+          OverviewTab(controller: _gp, active: _tab == 0),
+          StatsTab(controller: _gp, active: _tab == 1),
+          SessionsTab(controller: _gp, active: _tab == 2),
+          PcListTab(
+            controller: _gp,
+            onOpenPc: widget.onOpenPc,
+            onImportPcs: widget.onImportPcs,
+          ),
+          _MoreTab(
+            onOpen: _push,
+            controller: _gp,
+            onOpenUrl: widget.onOpenUrl,
+            onOpenWebUi: widget.onOpenWebUi,
+          ),
+        ],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab,
+        onDestinationSelected: (i) => setState(() => _tab = i),
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.dashboard_outlined),
+            selectedIcon: Icon(Icons.dashboard_rounded),
+            label: 'Overview',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.insights_outlined),
+            selectedIcon: Icon(Icons.insights_rounded),
+            label: 'Stats',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.forum_outlined),
+            selectedIcon: Icon(Icons.forum_rounded),
+            label: 'Sessions',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.computer_outlined),
+            selectedIcon: Icon(Icons.computer_rounded),
+            label: 'PCs',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.more_horiz_rounded),
+            label: 'More',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MoreTab extends StatelessWidget {
+  const _MoreTab({
+    required this.onOpen,
+    required this.controller,
+    this.onOpenUrl,
+    this.onOpenWebUi,
+  });
+
+  final void Function(Widget page) onOpen;
+  final GoProxyController controller;
+  final ValueChanged<String>? onOpenUrl;
+  final VoidCallback? onOpenWebUi;
+
+  @override
+  Widget build(BuildContext context) {
+    final gp = controller;
+    Widget item(
+      String key,
+      IconData icon,
+      String title,
+      String subtitle,
+      Widget Function() page,
+    ) => ListTile(
+      key: Key('goproxy-more-$key'),
+      leading: Icon(icon),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => onOpen(page()),
+    );
+    return ListView(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      children: [
+        item(
+          'accounts',
+          Icons.account_balance_wallet_outlined,
+          'Accounts',
+          'Providers, groups, keys, VPN · API users',
+          () => AccountsPage(controller: gp, onOpenUrl: onOpenUrl),
+        ),
+        item(
+          'routing',
+          Icons.alt_route_rounded,
+          'Routing',
+          'Rules per model, pause, catalog refresh',
+          () => RoutingPage(controller: gp),
+        ),
+        item(
+          'models',
+          Icons.view_list_rounded,
+          'Models',
+          'Catalogs, best price, Show in opencode',
+          () => ModelsPage(controller: gp),
+        ),
+        item(
+          'settings',
+          Icons.settings_outlined,
+          'Settings',
+          'Switching, VPN, capture, opencode, tokens, backup…',
+          () => GpSettingsPage(controller: gp),
+        ),
+        const Divider(),
+        item(
+          'requests',
+          Icons.receipt_long_outlined,
+          'Request log',
+          'Newest requests · inspect · replay',
+          () => RequestLogPage(controller: gp),
+        ),
+        item(
+          'signins',
+          Icons.how_to_reg_outlined,
+          'opencode sign-ins',
+          'Approve or deny waiting sign-ins',
+          () => SigninsPage(controller: gp),
+        ),
+        item(
+          'mcp',
+          Icons.smart_toy_outlined,
+          'AI access to Remote PCs',
+          'MCP server and keys',
+          () => McpPage(controller: gp),
+        ),
+        item(
+          'log',
+          Icons.article_outlined,
+          'Daemon log',
+          'GoProxy\'s own log',
+          () => LogsPage(controller: gp),
+        ),
+        if (onOpenWebUi != null)
+          ListTile(
+            leading: const Icon(Icons.open_in_browser_rounded),
+            title: const Text('Open GoProxy web UI'),
+            subtitle: const Text('In a codeview tab'),
+            onTap: onOpenWebUi,
+          ),
+      ],
+    );
+  }
+}

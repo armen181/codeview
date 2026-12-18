@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- LAN servers are plain HTTP (also allowed via usesCleartextTraffic)
+         or HTTPS with self-signed certificates. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <!-- Certificates the user installs on the device (Settings >
+                 Security > Install CA certificate — the same cert they
+                 added to desktop Chrome). This is the ONLY trust signal
+                 that also covers Service Workers: code-server's extension
+                 panels (e.g. the Codex chat webview) REQUIRE a worker,
+                 and worker script/resource fetches bypass
+                 WebViewClient.onReceivedSslError, so the app's accept-all
+                 handler can never proceed them. With the cert installed,
+                 panels work exactly like in Chrome. -->
+            <certificates src="user" />
+            <!-- The LAN CA that signs the VS Code server's certificate
+                 (res/raw/codex_lan_ca.crt, public cert only). Embedded so
+                 Service Worker fetches — which bypass the webview's
+                 accept-all handler — are trusted with NO manual install
+                 step. Covers every host the CA signs, which is exactly
+                 this user's LAN servers. Valid to Dec 2028; if the server
+                 cert is ever re-issued by a new CA, replace the raw file. -->
+            <certificates src="@raw/codex_lan_ca" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

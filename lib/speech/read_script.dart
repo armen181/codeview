@@ -1,0 +1,49 @@
+import 'dart:convert';
+
+import 'package:codeview/speech/insert_script.dart';
+
+/// Builds the JavaScript that reads the current text of the OpenCode
+/// composer (read-only — the page is never modified by this script).
+///
+/// Returns a JSON string `{ok, text}` (or `{ok: false, reason}` when the
+/// composer is not on the page), mirroring the insert script's shape.
+String buildReadScript() {
+  return '''
+(() => {
+  const el = document.querySelector('$kOpencodeComposerSelector');
+  if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
+  return JSON.stringify({ok: true, text: el.textContent});
+})();
+''';
+}
+
+/// Outcome of running a read script in the webview.
+class ReadResult {
+  const ReadResult.ok(this.text) : ok = true;
+
+  const ReadResult.failed() : ok = false, text = null;
+
+  final bool ok;
+  final String? text;
+}
+
+/// Parses the value returned by the webview for a read script.
+///
+/// WebView's evaluateJavascript JSON-encodes the result, so an object
+/// arrives as a JSON string; some platforms double-encode strings. Both
+/// shapes are handled here (same as [parseInsertResult]).
+ReadResult parseReadResult(dynamic raw) {
+  if (raw == null) return const ReadResult.failed();
+  dynamic decoded = raw;
+  try {
+    decoded = jsonDecode(raw as String);
+    // Double-encoded (JSON inside a JSON string) — decode again.
+    if (decoded is String) decoded = jsonDecode(decoded);
+  } catch (_) {
+    return const ReadResult.failed();
+  }
+  if (decoded is Map && decoded['ok'] == true && decoded['text'] is String) {
+    return ReadResult.ok(decoded['text'] as String);
+  }
+  return const ReadResult.failed();
+}

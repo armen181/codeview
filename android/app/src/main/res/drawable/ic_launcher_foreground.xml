@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- codeview "C_" mark on the 108dp adaptive canvas: a blocky "C" (9dp
+     bars, opencode's frame weight) with a prompt cursor inside — near-white blocks (opencode #F8F8F8).
+     Shifted 1.5dp right for optical balance; every corner stays inside the
+     66dp safe zone (max radius 32.9dp). Keep in sync with the legacy SVG in
+     tool/render_launcher_icon.sh. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFF8F8F8"
+        android:pathData="M34.5,30H76.5V39H34.5Z M34.5,39H43.5V69H34.5Z M34.5,69H76.5V78H34.5Z M52.5,60H64.5V66H52.5Z" />
+</vector>

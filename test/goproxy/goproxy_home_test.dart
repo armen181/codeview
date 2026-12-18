@@ -1,0 +1,259 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:codeview/data/server_store.dart';
+import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/goproxy/goproxy_client.dart';
+import 'package:codeview/goproxy/goproxy_connection.dart';
+import 'package:codeview/goproxy/goproxy_controller.dart';
+import 'package:codeview/goproxy/goproxy_models.dart';
+import 'package:codeview/goproxy/ui/goproxy_screen.dart';
+import 'package:codeview/models/server.dart';
+import 'package:codeview/screens/home_screen.dart';
+import 'package:codeview/widgets/webview_controls.dart';
+
+Widget _fakeWebView(Server server, WebViewControls? controls) =>
+    ColoredBox(key: ValueKey('webview-${server.id}'), color: Colors.black);
+
+class _FakeGoProxy extends GoProxyClient {
+  _FakeGoProxy() : super(adminUrl: 'http://gp');
+  int stateCalls = 0;
+  bool paused = false;
+
+  @override
+  Future<GpState> state() async {
+    stateCalls++;
+    return GpState.fromJson({
+      'version': '1.0.0',
+      'routing': {'paused': paused},
+      'health5m': {'level': 'green', 'requests': 7},
+      'accounts': [
+        {
+          'id': 'a',
+          'name': 'A',
+          'enabled': true,
+          'state': 'ok',
+          'quota': {
+            'rolling': {'percent': 82.4},
+            'weekly': {'percent': 40.0},
+          },
+        },
+        {'id': 'b', 'name': 'B', 'enabled': true, 'state': 'ok'},
+      ],
+    });
+  }
+
+  @override
+  Future<String?> webUiPassword(String id, {String? adminPassword}) async =>
+      'web-ui-pw';
+
+  @override
+  Future<List<GpMachine>> machines() async => GpMachine.listFromJson({
+    'machines': [
+      {
+        'id': 'm1',
+        'name': 'Office PC',
+        'host': '192.168.1.30',
+        'confirmed': true,
+        'status': {
+          'online': true,
+          'checked': '2026-12-18T11:00:00Z',
+          'opencodeVersion': '2.5.3',
+          'webUIHost': '0.0.0.0',
+          'webUIOn': true,
+        },
+      },
+    ],
+  });
+}
+
+Future<void> _openDrawer(WidgetTester tester) async {
+  await tester.timedDragFrom(
+    const Offset(180, 100),
+    const Offset(130, 0),
+    const Duration(milliseconds: 300),
+  );
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  late SettingsStore settingsStore;
+  late ServerStore serverStore;
+  late _FakeGoProxy fake;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    settingsStore = SettingsStore();
+    serverStore = ServerStore();
+    fake = _FakeGoProxy();
+  });
+
+  Future<GoProxyController> pumpHome(
+    WidgetTester tester, {
+    bool connected = true,
+    List<Server> servers = const [],
+  }) async {
+    if (connected) {
+      await settingsStore.setGoProxy(
+        const GoProxyConnection(
+          adminUrl: 'http://gp:4881',
+          proxyUrl: 'http://gp:4880',
+          deviceToken: 'gpx_1',
+        ),
+      );
+    }
+    await serverStore.save(servers);
+    final controller = GoProxyController(
+      store: settingsStore,
+      clientFor: (_) => fake,
+      webClientFor: (_, _) => fake,
+      login: (url, user, password) async =>
+          const GoProxyLogin(token: 'sess', mustChangePassword: false),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          store: serverStore,
+          settingsStore: settingsStore,
+          webViewBuilder: _fakeWebView,
+          goProxyController: controller,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    return controller;
+  }
+
+  testWidgets('drawer: no GoProxy row until connected', (tester) async {
+    await pumpHome(
+      tester,
+      connected: false,
+      servers: const [Server(id: 'a', name: 'A', url: 'http://a:1')],
+    );
+    await _openDrawer(tester);
+    expect(find.byKey(const Key('goproxy-drawer-row')), findsNothing);
+  });
+
+  testWidgets('drawer: live GoProxy summary, refreshed when it opens; tap '
+      'opens the GoProxy screen', (tester) async {
+    await pumpHome(
+      tester,
+      servers: const [Server(id: 'a', name: 'A', url: 'http://a:1')],
+    );
+    final before = fake.stateCalls;
+    await _openDrawer(tester);
+    expect(fake.stateCalls, greaterThan(before));
+    expect(find.byKey(const Key('goproxy-drawer-row')), findsOneWidget);
+    // The summary is the GoProxy button's tooltip (the dot shows health).
+    expect(
+      find.byWidgetPredicate(
+        (w) =>
+            w is Tooltip && (w.message ?? '').contains('2 of 2 accounts free'),
+      ),
+      findsOneWidget,
+    );
+
+    await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+    await tester.pumpAndSettle();
+    expect(find.byType(GoProxyScreen), findsOneWidget);
+  });
+
+  testWidgets('Open on an imported PC switches to its server', (tester) async {
+    await pumpHome(
+      tester,
+      servers: const [
+        Server(id: 'a', name: 'A', url: 'http://a:1'),
+        Server(
+          id: 'goproxy-m1',
+          name: 'Office PC',
+          url: 'http://192.168.1.30:49374',
+          password: 'p',
+        ),
+      ],
+    );
+    await _openDrawer(tester);
+    await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PCs').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-open-pc-m1')));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(GoProxyScreen), findsNothing);
+    // The PC's server is now the visible one.
+    final stack = tester.widget<IndexedStack>(find.byType(IndexedStack).first);
+    expect(stack.index, 1);
+  });
+
+  // Bug: deleting the last server left the active index at -1; importing
+  // the Remote PCs then filled the list, and every frame read
+  // _servers[-1] ("RangeError: Only valid value is 0: -1").
+  testWidgets('importing Remote PCs after the last server was deleted', (
+    tester,
+  ) async {
+    await pumpHome(
+      tester,
+      servers: const [Server(id: 'a', name: 'A', url: 'http://a:1')],
+    );
+    await _openDrawer(tester);
+    await tester.tap(find.byIcon(Icons.more_vert).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('server-delete')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete'));
+    await tester.pumpAndSettle();
+    expect(await serverStore.load(), isEmpty);
+
+    await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PCs').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-import-all')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('goproxy-admin-password')),
+      'adminpw',
+    );
+    await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final saved = await serverStore.load();
+    expect(saved.single.id, 'goproxy-m1');
+    expect(saved.single.password, 'web-ui-pw');
+    expect(find.byKey(const ValueKey('webview-goproxy-m1')), findsOneWidget);
+  });
+
+  testWidgets('drawer: the active account\'s 5 h and 7 d usage on GoProxy', (
+    tester,
+  ) async {
+    await pumpHome(
+      tester,
+      servers: const [Server(id: 'x', name: 'X', url: 'http://x:1')],
+    );
+    await _openDrawer(tester);
+    final item = find.byKey(const Key('goproxy-drawer-row'));
+    Finder inItem(String text) =>
+        find.descendant(of: item, matching: find.text(text));
+    expect(inItem('5h 82%'), findsOneWidget);
+    expect(inItem('7d 40%'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is Tooltip && (w.message ?? '').startsWith('A · 5h 82%'),
+      ),
+      findsOneWidget,
+    );
+
+    fake.paused = true;
+    await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _openDrawer(tester);
+    expect(inItem('paused'), findsOneWidget);
+  });
+}
