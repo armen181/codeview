@@ -1,17 +1,121 @@
 # codeview
 
-A new Flutter project.
+An Android app for working with coding agents from your phone. It opens the
+web UIs of your **opencode**, **Kimi Code** and **VS Code (code-server)**
+servers full screen, one per server, and adds what a phone is missing:
+push-to-talk dictation, an AI assistant that edits what you dictated, a VPN
+client, and a native client for [GoProxy](https://github.com/armen181/go-proxy).
 
-## Getting Started
+Built with Flutter for Android 7.0+ (API 24). Made for daily use on a
+Samsung Galaxy Fold (cover and inner screen).
 
-This project is a starting point for a Flutter application.
+## Install
 
-A few resources to get you started if this is your first Flutter project:
+Download `codeview-vX.Y.Z.apk` from
+[Releases](https://github.com/armen181/codeview/releases) and open it on the
+phone (allow installing from your browser or file manager when Android asks).
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+## What it does
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+### Servers
+
+- Each server is a full-screen webview of its web UI, rendered exactly as
+  served. Swipe right from the top area to open the server list, swipe at
+  the bottom to move to the next server.
+- Server types: **opencode** (HTTP Basic login, filled in automatically),
+  **Kimi Code** (token), **VS Code / code-server** (password form login) and
+  plain web pages.
+- The left menu lists the servers one per line (name and address); the ⋮
+  menu (or a long-press) edits, copies the address or deletes. Below the
+  list: reload, PC mode (desktop layout), text size, and a strip with the
+  VPN switch, GoProxy, the browser panel and Settings.
+- Links to other sites open as temporary tabs in the app, with a small
+  browser panel (back, forward, bookmarks, address field).
+- HTTPS: self-signed certificates are accepted only for local-network
+  hosts and your configured servers; public sites keep full validation.
+
+### opencode on a phone
+
+- The message box is never focused by the page itself (opening a session or
+  leaving a subagent no longer pops up the keyboard); tap it to type.
+- opencode's bottom bar (`+ / @ !`, Send/Stop) shows only while the message
+  box has text.
+- The dictation buttons slide away while an opencode bottom sheet is open.
+
+### Push-to-talk dictation
+
+- Hold the mic button on the right edge to dictate into opencode's message
+  box; release to insert. A live preview shows what was heard.
+- Recognition is online (Google's speech service), works on any Android
+  device, with your chosen languages. Long dictations are fine.
+
+### AI editing assistant
+
+- When the message box already has text, a dictated sentence can be an
+  editing instruction instead ("fix the grammar", "make the last line a
+  question"). An LLM rewrites the text; light fixes apply by themselves
+  (with Undo), bigger changes show a card to accept, refine by voice or
+  reject. The AI never answers your message, it only edits it.
+- Providers: GoProxy, OpenAI, Anthropic, Gemini, DeepSeek, OpenRouter,
+  Ollama, LM Studio, vLLM, any OpenAI-compatible endpoint. Settings has a
+  "Test connection" button.
+
+### VPN
+
+- Built-in OpenVPN client: import an `.ovpn` profile with its user name and
+  password; the servers wait for the tunnel when the VPN is on. The VPN
+  notification has a Disconnect button.
+
+### GoProxy
+
+Connect once in **Settings → GoProxy** with the GoProxy address and admin
+password (the password is used once and never stored; codeview keeps its
+own device token). Then:
+
+- the left menu shows GoProxy's health and the active account's 5-hour and
+  7-day usage;
+- your Remote PCs whose opencode web UI is on the network are added as
+  servers, with their password filled in;
+- AI editing can go through GoProxy with its own API user;
+- the GoProxy screen has everything of GoProxy's web UI: overview,
+  statistics, sessions, Remote PCs (setup, models, web UI, a terminal),
+  accounts, users, routing, models, settings, request log, sign-ins, MCP
+  keys and the daemon log.
+
+### Settings
+
+Voice Input · Gestures · VPN · Display (keep the screen awake) ·
+AI Editing · GoProxy.
+
+## Privacy
+
+Everything stays on the phone, in the app's private storage: server
+passwords and tokens, the AI API key, VPN credentials and the GoProxy device
+token (stored unencrypted, like browser-saved passwords). Dictated audio is
+sent to Google's speech service; text sent for AI editing goes to the AI
+provider you configured. There is no analytics and no account.
+
+## Build from source
+
+Requires Flutter 3.44 (stable) and the Android SDK.
+
+```bash
+flutter pub get
+flutter analyze
+dart format --output=none --set-exit-if-changed .
+flutter test
+flutter build apk --release
+```
+
+Release APKs are signed with the debug keystore, as are local builds.
+On-device integration tests and helper scripts are described in
+[AGENTS.md](AGENTS.md).
+
+## Releases
+
+Pull requests run the checks only. Pushing a version tag (`vX.Y.Z`) builds
+one signed APK and publishes it as that release:
+
+```bash
+git tag v1.0.1 && git push origin v1.0.1
+```
