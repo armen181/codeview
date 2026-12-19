@@ -141,7 +141,10 @@ void main() {
         editorHandlesInput: true,
       );
       expect(script, contains("new ClipboardEvent('paste'"));
-      expect(script, contains("setData('text/plain', \"line one\\nline two\")"));
+      expect(
+        script,
+        contains("setData('text/plain', \"line one\\nline two\")"),
+      );
       expect(script, isNot(contains("execCommand('insertText'")));
       // One line keeps execCommand.
       expect(
