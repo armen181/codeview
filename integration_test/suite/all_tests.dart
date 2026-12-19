@@ -7,6 +7,7 @@
 import 'auth_auto_login_test.dart' as auth_auto_login;
 import 'drawer_controls_test.dart' as drawer_controls;
 import 'drawer_gesture_test.dart' as drawer_gesture;
+import 'dsh_sign_in_test.dart' as dsh_sign_in;
 import 'external_link_test.dart' as external_link;
 import 'redirect_test.dart' as redirect;
 import 'server_edit_delete_test.dart' as edit_delete;
@@ -30,4 +31,5 @@ void main() {
   webview_back.main();
   external_link.main();
   redirect.main();
+  dsh_sign_in.main();
 }

@@ -167,7 +167,15 @@ flutter build apk --debug
   (confirmed, checked, online, `webUIHost` 0.0.0.0, `webUIOn`) become
   OpenCode servers `http://host:<webUIPort|49374>` with the web UI
   password (Basic auth user `opencode`); stable id `goproxy-<pcId>`, an
-  existing server at that address is updated, never duplicated. AI
+  existing server at that address is updated, never duplicated; a PC
+  whose DSH web UI answers on the LAN also becomes a DSH server
+  `http://<dshListen>/` (see DSH servers). The PC page's DSH section runs
+  GoProxy's `dsh-setup|dsh-update|dsh-restart|dsh-disconnect` jobs; Set up
+  DSH (and Setup OpenCode) give AI access to Remote PCs — "All PCs, also
+  ones added later" (`mcpAllMachines`, detected from
+  `/api/openapi.json`; an older GoProxy gets every current PC id) —
+  turning GoProxy's MCP server on when it is off; a finished DSH setup or
+  restart re-imports the PCs. AI
   editing via GoProxy: API user `codeview` (token regenerated if it
   exists), provider `goproxy`, endpoint = proxy URL. GoProxy writes unset
   times as year 1 — parsers treat that as null. Full web-UI parity lives
@@ -188,23 +196,50 @@ flutter build apk --debug
   `test/goproxy/` (fakes subclass `GoProxyClient`; tests using real
   sockets after `TestWidgetsFlutterBinding` must reset
   `HttpOverrides.global = null`).
-- OpenCode composer helper (`lib/opencode/composer_script.dart`, injected
-  at document start + after each load, OpenCode servers only): (1) the
-  page may NOT focus the composer by itself (opencode does on session open
-  / leaving a subagent, which pops the phone keyboard) — programmatic
-  `focus()` is ignored and other focus is dropped unless the user touched
-  the composer in the last second or codeview's insert set
-  `__codeviewAllowComposerFocus`; (2) the touch bar (`+ / @ !`,
-  Send/Stop) is hidden unless the composer holds text (class
-  `codeview-composer-has-text` on `<html>`). There is no bar button. Only
-  the helper's own style element and that one class are added.
-- Composer edits (insert/read/replace) target only the app's own PTT
-  composer element (`kOpencodeComposerSelector`: current opencode's
-  `div[data-component="composer-editor"]`, older servers'
-  `div[data-component="prompt-input"]`); the webview pages themselves are
-  never modified. When opencode redesigns its composer, PTT reports
-  "Could not insert the recognized text" — re-check the selector against
-  the served bundle.
+- Page profiles (`lib/pages/page_profile.dart`): every chat-page feature
+  reads the server type's `PageProfile` — opencode (`kOpencodeProfile`)
+  and DSH (`kDshProfile`); VS Code and plain pages have none and get NO
+  scripts. A profile says where the composer is, where a touch counts as
+  the user's (`touchSelector`), which buttons to hide until it has text,
+  which menus/sheets push the PTT dock aside, and whether the composer is
+  a rich-text editor that handles input itself (`editorHandlesInput`).
+- Composer helper (`lib/opencode/composer_script.dart`, injected at
+  document start + after each load, profile pages only): (1) the page may
+  NOT focus the composer by itself (opencode does on session open /
+  leaving a subagent, DSH when its + is tapped — the phone keyboard pops
+  up) — programmatic `focus()` is ignored and other focus is dropped
+  unless the user touched the composer (DSH: its whole composer card) in
+  the last second or codeview's insert set
+  `__codeviewAllowComposerFocus`; (2) the profile's buttons are hidden
+  unless the composer holds text (class `codeview-composer-has-text` on
+  `<html>`): opencode's touch bar (`+ / @ !`, Send/Stop), DSH's card row
+  (+, access mode, model, Send) — DSH's row stays while "Stop
+  generating" shows. Only the helper's own style element and that one
+  class are added.
+- Composer edits (insert/read/replace) target only the profile's
+  composer element: opencode `div[data-component="composer-editor"]`
+  (older servers `div[data-component="prompt-input"]`); DSH
+  `div[data-composer-input]`. DSH's composer is a Lexical editor: it keeps
+  its own selection and applies `execCommand` itself, so the insert sends
+  a synthetic `selectionchange` first and NO input event (one typed the
+  text twice), clears with a `beforeinput` delete (`execCommand('delete')`
+  is ignored), and auto-send presses Enter ~150 ms later (right away it
+  sends nothing). When a page redesigns its composer, PTT reports "Could
+  not insert the recognized text" — re-check the profile against the
+  served bundle (DSH: `dsh-client-ui-conversation`).
+- DSH servers (`ServerType.dsh`, `lib/dsh/`): only the address is stored.
+  DSH's web UI answers a page without its cookie with a plain 401 (no
+  Basic challenge); `ServerWebView` shows "Signing in to DSH…" and
+  `DshSignIn` gets the PC's current login link from GoProxy
+  (`POST /api/machines/{id}/dsh/login`, web login — remembered admin
+  password, else a prompt), loaded once through the recreate path
+  (`signInLink`). DSH's cookie (30 days, survives DSH restarts) is bound
+  to host:port: when the link's address differs, the server's URL follows
+  it first. One automatic try per server per minute, else a notice (Try
+  again, paste DSH's own link, Open GoProxy). The link is NEVER stored or
+  logged; a rebuilt view never reloads it. Imported DSH servers have the
+  id `goproxy-dsh-<pcId>` and the name `<PC> · DSH`; DSH bound to the PC
+  only (`dshLocalOnly`, 127.0.0.1) is not openable.
 
 ## Releases (GitHub)
 
@@ -257,6 +292,11 @@ re-challenge (401 twice, then accept); the test proves the stored opencode
 password auto-submits across both challenges (page renders, no manual
 dialog) and that a wrong stored password surfaces the manual dialog (the
 direct check gets 401) instead of looping.
+
+`dsh_sign_in_test.dart` is in the suite: the mock's `/dsh/` models DSH's
+web UI (401 without its cookie, `?token=` sets the cookie and redirects);
+a DSH server not linked to GoProxy must show the sign-in notice, and a
+pasted login link must sign in and render the page.
 
 `ptt_long_hold_test.dart` is standalone (not in `all_tests.dart`): holds
 the PTT button for 35 real seconds and asserts the session stays listening

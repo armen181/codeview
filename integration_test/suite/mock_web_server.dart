@@ -18,6 +18,7 @@ class MockWebServer {
     this.composerTexts,
     this._auth,
     this._vscode,
+    this._dsh,
   );
 
   final HttpServer _server;
@@ -39,6 +40,15 @@ class MockWebServer {
 
   /// Mutable code-server login counters (see `/login`).
   final _VscodeCounters _vscode;
+
+  /// Mutable DSH counters (see `/dsh/`).
+  final _DshCounters _dsh;
+
+  /// How many times `/dsh/` answered "sign in" (401).
+  int get dshUnauthorized => _dsh.unauthorized;
+
+  /// How many times DSH's login link (`/dsh/?token=`) was used.
+  int get dshTokenUses => _dsh.tokenUses;
 
   /// How many login-form POSTs `/vscodelogin` received (proof the app
   /// signed into code-server with the stored password before first load).
@@ -63,6 +73,10 @@ class MockWebServer {
   static const String page2Marker = 'MOCK-PAGE-2';
   static const String authOkMarker = 'AUTH-OK';
   static const String vscodeIdeMarker = 'VSCODE-IDE-OK';
+  static const String dshPageMarker = 'DSH-PAGE-OK';
+
+  /// The launch token of the mock DSH (`/dsh/?token=…` signs in).
+  static const String dshLoginToken = 'mock-dsh-token';
 
   /// Session value the mock `/vscodelogin` grants (mirrors code-server's
   /// `code-server-session` cookie name, which is what the app looks for).
@@ -97,6 +111,7 @@ class MockWebServer {
     // instance getters read the same object.
     final auth = _AuthCounters(authUsername);
     final vscode = _VscodeCounters();
+    final dshCounters = _DshCounters();
 
     Future<Response> handle(Request request) async {
       // shelf's Request.url.path is handler-relative (no leading slash);
@@ -276,6 +291,46 @@ class MockWebServer {
             401,
             headers: {'www-authenticate': 'Basic realm="$authUsername"'},
           );
+        case '/dsh/':
+          // A DeepSeek Harness web UI (dsh-client-connection's BrowserAuth):
+          // the one-time login link `?token=` sets the cookie and redirects
+          // to `./`; without the cookie every page load is a plain 401 (no
+          // Basic challenge). The page has DSH's composer card.
+          final token = request.requestedUri.queryParameters['token'];
+          if (token == MockWebServer.dshLoginToken) {
+            dshCounters.tokenUses++;
+            return Response(
+              303,
+              headers: {
+                'location': './',
+                'set-cookie':
+                    'dsh-auth-mock=ok; Path=/dsh/; HttpOnly; SameSite=Strict',
+              },
+            );
+          }
+          if (token == null &&
+              (request.headers['cookie'] ?? '').contains('dsh-auth-mock=ok')) {
+            return Response.ok(
+              '<!DOCTYPE html><html><head><title>DSH mock</title></head>'
+              '<body><h1>${MockWebServer.dshPageMarker}</h1>'
+              '<div data-composer-card="true" tabindex="-1">'
+              '<div data-composer-input="true" role="textbox" '
+              'contenteditable="true"></div>'
+              '<div data-model-compact=""><button aria-label="Send message">'
+              '↑</button></div></div>'
+              '<script>fetch("/api/loaded");</script>'
+              '</body></html>',
+              headers: {'content-type': 'text/html; charset=utf-8'},
+            );
+          }
+          dshCounters.unauthorized++;
+          return Response(
+            401,
+            body:
+                'dsh web authentication required; reopen the URL printed '
+                'by dsh web.\n',
+            headers: {'content-type': 'text/plain; charset=utf-8'},
+          );
         case '/api/loaded':
           return Response.ok('ok');
         case '/api/composer-text':
@@ -301,6 +356,7 @@ class MockWebServer {
       composerTexts,
       auth,
       vscode,
+      dshCounters,
     );
   }
 
@@ -331,4 +387,10 @@ class _AuthCounters {
 class _VscodeCounters {
   int posts = 0;
   int accepted = 0;
+}
+
+/// Mutable counters for the mock DSH (`/dsh/`).
+class _DshCounters {
+  int unauthorized = 0;
+  int tokenUses = 0;
 }

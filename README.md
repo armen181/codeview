@@ -47,18 +47,19 @@ phone (allow installing from your browser or file manager when Android asks).
 - HTTPS: self-signed certificates are accepted only for local-network
   hosts and your configured servers; public sites keep full validation.
 
-### opencode on a phone
+### opencode and DSH on a phone
 
 - The message box is never focused by the page itself (opening a session or
   leaving a subagent no longer pops up the keyboard); tap it to type.
-- opencode's bottom bar (`+ / @ !`, Send/Stop) shows only while the message
-  box has text.
-- The dictation buttons slide away while an opencode bottom sheet is open.
+- The buttons under the message box (opencode's `+ / @ !`, Send/Stop; DSH's
+  +, access mode, model, Send) show only while it has text; DSH keeps them
+  while Stop is shown.
+- The dictation buttons slide away while a bottom sheet or menu is open.
 
 ### Push-to-talk dictation
 
-- Hold the mic button on the right edge to dictate into opencode's message
-  box; release to insert. A live preview shows what was heard.
+- Hold the mic button on the right edge to dictate into the opencode or DSH
+  message box; release to insert. A live preview shows what was heard.
 - Recognition is online (Google's speech service), works on any Android
   device, with your chosen languages. Long dictations are fine.
 
@@ -84,13 +85,18 @@ phone (allow installing from your browser or file manager when Android asks).
 ### GoProxy
 
 Connect once in **Settings → GoProxy** with the GoProxy address and admin
-password (the password is used once and never stored; codeview keeps its
-own device token). Then:
+password. codeview keeps its own device token; the admin password is kept
+only when you tick "Remember on this phone", encrypted with a key in the
+phone's keystore. Then:
 
 - the left menu shows GoProxy's health and the active account's 5-hour and
   7-day usage;
 - your Remote PCs whose opencode web UI is on the network are added as
-  servers, with their password filled in;
+  servers, with their password filled in, and each PC's DeepSeek Harness
+  (DSH) web UI next to it; DSH signs in by itself through GoProxy;
+- a PC's page sets up, updates, restarts or disconnects DSH, and gives DSH
+  and opencode on the PC AI access to all your Remote PCs (MCP), PCs added
+  later included;
 - AI editing can go through GoProxy with its own API user;
 - the GoProxy screen has everything of GoProxy's web UI: overview,
   statistics, sessions, Remote PCs (setup, models, web UI, a terminal),
