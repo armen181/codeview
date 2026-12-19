@@ -9,7 +9,20 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/pc_pages.dart';
 
+/// DSH on the PC: not installed (empty), installed, connected, openable.
+Map<String, Object?> _dshTop = const {};
+Map<String, Object?> _dshStatus = const {};
+
+const _dshInstalled = {
+  'dshVersion': '0.3.0-rc.4',
+  'dshNode': 'v24.11.1',
+  'dshService': 'active',
+  'dshListen': '192.168.1.30:3080',
+  'dshWebOn': true,
+};
+
 Map<String, Object?> _pcJson({bool confirmed = true, bool changed = false}) => {
+  ..._dshTop,
   'id': 'm1',
   'name': 'Office',
   'host': '192.168.1.30',
@@ -30,6 +43,7 @@ Map<String, Object?> _pcJson({bool confirmed = true, bool changed = false}) => {
     'connected': true,
     'webUIHost': '0.0.0.0',
     'webUIOn': true,
+    ..._dshStatus,
   },
 };
 
@@ -42,6 +56,22 @@ class _Fake extends GoProxyClient {
   int jobPolls = 0;
   bool recentPassword = false;
   bool mcpRecheck = false;
+  bool allPcsSupported = true;
+  bool mcpEnabled = true;
+
+  @override
+  Future<bool> supportsAllPcsMcp() async => allPcsSupported;
+
+  @override
+  Future<GpMcp> mcp() async =>
+      GpMcp(enabled: mcpEnabled, url: 'http://gp:4880/mcp', keys: const []);
+
+  @override
+  Future<GpMcp> setMcp({required bool enabled, String? password}) async {
+    calls.add('mcp-on $enabled admin=${password ?? '-'}');
+    mcpEnabled = enabled;
+    return GpMcp(enabled: enabled, url: 'http://gp:4880/mcp', keys: const []);
+  }
 
   @override
   Future<List<GpMachine>> machines() async => [
@@ -98,6 +128,12 @@ class _Fake extends GoProxyClient {
     Map<String, Object?> body = const {},
   }) async {
     calls.add('action $action ${body['password']} ${body['defaultModel']}');
+    if (body.containsKey('mcpAllMachines')) {
+      calls.add(
+        'mcp-all ${body['mcpAllMachines']} '
+        'admin=${body['adminPassword'] ?? '-'}',
+      );
+    }
     if (body.containsKey('mcpMachines')) {
       calls.add(
         'mcp ${body['mcpMachines']} admin=${body['adminPassword'] ?? '-'}',
@@ -160,6 +196,8 @@ void main() {
   late List<String> logins;
 
   setUp(() async {
+    _dshTop = const {};
+    _dshStatus = const {};
     SharedPreferences.setMockInitialValues({});
     final store = SettingsStore();
     await store.setGoProxy(
@@ -183,7 +221,11 @@ void main() {
     await gp.load();
   });
 
-  Future<void> pumpPage(WidgetTester tester) async {
+  Future<void> pumpPage(
+    WidgetTester tester, {
+    Future<void> Function(GpMachine machine)? onOpenDsh,
+    Future<String?> Function()? onImportPcs,
+  }) async {
     tester.view.physicalSize = const Size(1080, 2600);
     tester.view.devicePixelRatio = 2.6;
     addTearDown(tester.view.reset);
@@ -199,6 +241,8 @@ void main() {
                       controller: gp,
                       machineId: 'm1',
                       onOpenPc: (_) async {},
+                      onOpenDsh: onOpenDsh,
+                      onImportPcs: onImportPcs,
                       jobPollEvery: const Duration(milliseconds: 100),
                     ),
                   ),
@@ -417,5 +461,192 @@ void main() {
     await tester.tap(find.byKey(const Key('goproxy-addpc-done')));
     await tester.pumpAndSettle();
     expect(result?.id, 'm1');
+  });
+
+  group('DeepSeek Harness (DSH)', () {
+    Future<void> tapKey(WidgetTester tester, String key) async {
+      final f = find.byKey(Key(key));
+      await scrollTo(tester, f);
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> startDialog(WidgetTester tester) async {
+      final start = find.byKey(const Key('goproxy-dsh-start'));
+      await tester.ensureVisible(start);
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('DSH section shows Set up DSH for a PC without DSH', (
+      tester,
+    ) async {
+      await pumpPage(tester);
+      final setup = find.byKey(const Key('goproxy-pc-dsh-setup'));
+      await scrollTo(tester, setup);
+      expect(
+        find.descendant(of: setup, matching: find.text('Set up DSH')),
+        findsOneWidget,
+      );
+      expect(find.text('Not installed'), findsOneWidget);
+      expect(find.byKey(const Key('goproxy-pc-dsh-update')), findsNothing);
+    });
+
+    testWidgets('Connect to GoProxy when installed but not connected', (
+      tester,
+    ) async {
+      _dshStatus = {..._dshInstalled, 'dshConnected': false};
+      await pumpPage(tester);
+      final setup = find.byKey(const Key('goproxy-pc-dsh-setup'));
+      await scrollTo(tester, setup);
+      expect(
+        find.descendant(of: setup, matching: find.text('Connect to GoProxy')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('not connected to GoProxy'), findsOneWidget);
+      expect(find.text('Web UI on 192.168.1.30:3080'), findsOneWidget);
+    });
+
+    testWidgets('Open DSH calls onOpenDsh when openable', (tester) async {
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      final opened = <String>[];
+      await pumpPage(tester, onOpenDsh: (m) async => opened.add(m.id));
+      await tapKey(tester, 'goproxy-pc-dsh-open');
+      expect(opened, ['m1']);
+    });
+
+    testWidgets('Set up DSH sends mcpAllMachines when GoProxy supports it', (
+      tester,
+    ) async {
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      expect(find.text('Set up DSH'), findsWidgets);
+      final all = tester.widget<CheckboxListTile>(
+        find.byKey(const Key('goproxy-dsh-mcp-all')),
+      );
+      expect(all.value, isTrue);
+      await startDialog(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action dsh-setup null kimi-k3'));
+      expect(fake.calls, contains('mcp-all true admin=adminpw'));
+      expect(fake.calls.where((c) => c.startsWith('mcp-on')), isEmpty);
+      expect(find.byKey(const Key('goproxy-job-panel')), findsOneWidget);
+    });
+
+    testWidgets('falls back to every confirmed PC id when it does not', (
+      tester,
+    ) async {
+      fake.allPcsSupported = false;
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      expect(
+        find.text('This GoProxy gives access to the PCs it has now.'),
+        findsOneWidget,
+      );
+      await startDialog(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('mcp [m1, m2] admin=adminpw'));
+      expect(fake.calls.where((c) => c.startsWith('mcp-all')), isEmpty);
+    });
+
+    testWidgets('turns MCP on first when it is off', (tester) async {
+      fake.mcpEnabled = false;
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      await startDialog(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      final on = fake.calls.indexOf('mcp-on true admin=adminpw');
+      final setup = fake.calls.indexOf('action dsh-setup null kimi-k3');
+      expect(on, greaterThanOrEqualTo(0));
+      expect(setup, greaterThan(on));
+    });
+
+    testWidgets('No access on a PC without access sends no mcp fields', (
+      tester,
+    ) async {
+      fake.mcpEnabled = false;
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      await tester.tap(find.byKey(const Key('goproxy-dsh-mcp-all')));
+      await tester.pump();
+      await startDialog(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action dsh-setup null kimi-k3'));
+      expect(
+        fake.calls.where((c) => c.startsWith('mcp')),
+        isEmpty,
+        reason: '${fake.calls}',
+      );
+    });
+
+    testWidgets('only the ticked PCs', (tester) async {
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      await tester.tap(find.byKey(const Key('goproxy-dsh-mcp-all')));
+      await tester.pump();
+      await tester.tap(find.byKey(const Key('goproxy-dsh-mcp-m2')));
+      await tester.pump();
+      await startDialog(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('mcp [m2] admin=adminpw'));
+    });
+
+    testWidgets('successful dsh-setup job imports the PCs', (tester) async {
+      var imports = 0;
+      await pumpPage(
+        tester,
+        onImportPcs: () async {
+          imports++;
+          return 'added Office · DSH';
+        },
+      );
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      await startDialog(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pumpAndSettle();
+      expect(imports, 1);
+      expect(find.text('added Office · DSH'), findsOneWidget);
+    });
+
+    testWidgets('Disconnect asks first', (tester) async {
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-disconnect');
+      expect(find.byKey(const Key('gp-confirm-ok')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('gp-confirm-ok')));
+      await tester.pumpAndSettle();
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action dsh-disconnect null null'));
+    });
+
+    testWidgets('Restart web UI and Update DSH run as jobs', (tester) async {
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-restart');
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action dsh-restart null null'));
+    });
+
+    testWidgets('opencode Setup offers All PCs', (tester) async {
+      await pumpPage(tester);
+      await tester.tap(find.byKey(const Key('goproxy-pc-setup')));
+      await tester.pumpAndSettle();
+      final all = find.byKey(const Key('goproxy-setup-mcp-all'));
+      expect(tester.widget<CheckboxListTile>(all).value, isFalse);
+      await tester.tap(all);
+      await tester.pump();
+      expect(find.byKey(const Key('goproxy-setup-mcp-m2')), findsNothing);
+      await tester.enterText(
+        find.byKey(const Key('goproxy-setup-password')),
+        'webpass123',
+      );
+      final start = find.byKey(const Key('goproxy-setup-start'));
+      await tester.ensureVisible(start);
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('mcp-all true admin=adminpw'));
+    });
   });
 }

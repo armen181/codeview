@@ -78,11 +78,15 @@ class PcListTab extends StatefulWidget {
     required this.controller,
     required this.onOpenPc,
     this.onImportPcs,
+    this.onOpenDsh,
   });
 
   final GoProxyController controller;
   final Future<void> Function(GpMachine machine) onOpenPc;
   final Future<String?> Function()? onImportPcs;
+
+  /// Opens the PC's DSH web UI in codeview (importing it first when needed).
+  final Future<void> Function(GpMachine machine)? onOpenDsh;
 
   @override
   State<PcListTab> createState() => _PcListTabState();
@@ -150,8 +154,13 @@ class _PcListTabState extends State<PcListTab> {
   Future<void> _openPage(GpMachine m) async {
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) =>
-            PcPage(controller: _gp, machineId: m.id, onOpenPc: widget.onOpenPc),
+        builder: (_) => PcPage(
+          controller: _gp,
+          machineId: m.id,
+          onOpenPc: widget.onOpenPc,
+          onOpenDsh: widget.onOpenDsh,
+          onImportPcs: widget.onImportPcs,
+        ),
       ),
     );
     await _load();
@@ -317,6 +326,12 @@ class _PcListTabState extends State<PcListTab> {
                                 onPressed: () => widget.onOpenPc(m),
                                 child: const Text('Open'),
                               ),
+                            if (m.dshOpenable && widget.onOpenDsh != null)
+                              FilledButton.tonal(
+                                key: Key('goproxy-open-dsh-${m.id}'),
+                                onPressed: () => widget.onOpenDsh!(m),
+                                child: const Text('DSH'),
+                              ),
                           ],
                         ),
                       ],
@@ -342,12 +357,21 @@ class PcPage extends StatefulWidget {
     required this.controller,
     required this.machineId,
     required this.onOpenPc,
+    this.onOpenDsh,
+    this.onImportPcs,
     this.jobPollEvery = const Duration(seconds: 3),
   });
 
   final GoProxyController controller;
   final String machineId;
   final Future<void> Function(GpMachine machine) onOpenPc;
+
+  /// Opens the PC's DSH web UI in codeview (importing it first when needed).
+  final Future<void> Function(GpMachine machine)? onOpenDsh;
+
+  /// Re-imports the Remote PCs into codeview (after DSH setup or restart,
+  /// so the drawer has the DSH server); returns a summary.
+  final Future<String?> Function()? onImportPcs;
   final Duration jobPollEvery;
 
   @override
@@ -363,6 +387,10 @@ class _PcPageState extends State<PcPage> {
   String _jobLabel = '';
   GpJob? _job;
   Timer? _jobTimer;
+
+  /// The running job changes where DSH's web UI is: re-import when it
+  /// finishes well.
+  bool _importAfterJob = false;
 
   // Models section.
   GpMachineModels? _models;
@@ -473,8 +501,9 @@ class _PcPageState extends State<PcPage> {
 
   Future<void> _startJob(
     String label,
-    Future<String> Function(GoProxyClient web, String? password) start,
-  ) async {
+    Future<String> Function(GoProxyClient web, String? password) start, {
+    bool importAfter = false,
+  }) async {
     if (_busy) {
       gpSnack(context, 'Another action is running on this PC');
       return;
@@ -485,6 +514,7 @@ class _PcPageState extends State<PcPage> {
       _jobId = jobId;
       _jobLabel = label;
       _job = null;
+      _importAfterJob = importAfter;
     });
     _jobTimer?.cancel();
     _jobTimer = Timer.periodic(widget.jobPollEvery, (_) => _pollJob());
@@ -514,6 +544,11 @@ class _PcPageState extends State<PcPage> {
         await _load();
         if (_models != null) await _loadModels();
         _gp.refresh();
+        if (job.ok && _importAfterJob && widget.onImportPcs != null) {
+          _importAfterJob = false;
+          final summary = await widget.onImportPcs!();
+          if (summary != null && mounted) gpSnack(context, summary);
+        }
       }
     } on GoProxyException catch (e) {
       if (mounted && e.status == 404) {
@@ -576,7 +611,12 @@ class _PcPageState extends State<PcPage> {
     if (m == null) return;
     if (_models == null) await _loadModels();
     if (!mounted) return;
-    final pcs = await gpCall(context, _gp.api.machines) ?? const <GpMachine>[];
+    final pcs = [
+      for (final x
+          in await gpCall(context, _gp.api.machines) ?? const <GpMachine>[])
+        if (x.confirmed) x,
+    ];
+    final allSupported = await _gp.api.supportsAllPcsMcp();
     if (!mounted) return;
     final result = await showDialog<_SetupChoice>(
       context: context,
@@ -584,17 +624,20 @@ class _PcPageState extends State<PcPage> {
         machine: m,
         models: _models,
         hasPassword: m.webUiLan || m.webUiHost == '0.0.0.0',
-        pcs: [
-          for (final x in pcs)
-            if (x.confirmed) x,
-        ],
+        pcs: pcs,
+        allSupported: allSupported,
       ),
     );
     if (result == null || !mounted) return;
-    final mcp = result.mcpMachines;
-    await _startJob(
-      'Setup OpenCode',
-      (web, adminPassword) => web.startMachineAction(
+    final mcp = _mcpFields(
+      result.mcp,
+      hadAccess: m.mcpAllMachines || m.mcpMachines.isNotEmpty,
+      allSupported: allSupported,
+      allPcIds: [for (final x in pcs) x.id],
+    );
+    await _startJob('Setup OpenCode', (web, adminPassword) async {
+      if (result.mcp.gives) await _ensureMcpOn(web, adminPassword);
+      return web.startMachineAction(
         widget.machineId,
         'setup',
         body: {
@@ -602,23 +645,92 @@ class _PcPageState extends State<PcPage> {
           'port': result.port,
           'defaultModel': result.defaultModel,
           // AI access to Remote PCs: makes (or with [] removes) the PC's
-          // own MCP key; GoProxy's re-check reads adminPassword (the body's
-          // password is the web UI password).
-          'mcpMachines': ?mcp,
-          if (mcp != null && mcp.isNotEmpty) 'adminPassword': ?adminPassword,
+          // own MCP key; GoProxy's re-check reads adminPassword (the
+          // body's password is the web UI password).
+          ...mcp,
+          if (result.mcp.gives) 'adminPassword': ?adminPassword,
         },
+      );
+    });
+  }
+
+  /// GoProxy's MCP server must be on before a setup can make an MCP key:
+  /// turned on here (codeview configures the access by itself).
+  Future<void> _ensureMcpOn(GoProxyClient web, String? password) async {
+    final mcp = await web.mcp();
+    if (mcp.enabled) return;
+    await web.setMcp(enabled: true, password: password);
+    if (mounted) {
+      gpSnack(context, 'Turned on AI access to Remote PCs (MCP) in GoProxy.');
+    }
+  }
+
+  /// Set up DSH (also "Connect to GoProxy"): install when missing, connect,
+  /// default model, web UI, AI access to Remote PCs — one job.
+  Future<void> _dshSetup() async {
+    final m = _m;
+    if (m == null) return;
+    if (_models == null) await _loadModels();
+    if (!mounted) return;
+    final pcs = [
+      for (final x
+          in await gpCall(context, _gp.api.machines) ?? const <GpMachine>[])
+        if (x.confirmed) x,
+    ];
+    final allSupported = await _gp.api.supportsAllPcsMcp();
+    if (!mounted) return;
+    final result = await showDialog<_DshSetupChoice>(
+      context: context,
+      builder: (_) => _DshSetupDialog(
+        machine: m,
+        models: _models,
+        pcs: pcs,
+        allSupported: allSupported,
       ),
+    );
+    if (result == null || !mounted) return;
+    final mcp = _mcpFields(
+      result.mcp,
+      hadAccess: m.dshMcpAllMachines || m.dshMcpMachines.isNotEmpty,
+      allSupported: allSupported,
+      allPcIds: [for (final x in pcs) x.id],
+    );
+    await _startJob(
+      m.dshInstalled && !m.dshConnected
+          ? 'Connect DSH to GoProxy'
+          : 'Set up DSH',
+      (web, adminPassword) async {
+        if (result.mcp.gives) await _ensureMcpOn(web, adminPassword);
+        return web.startMachineAction(
+          widget.machineId,
+          'dsh-setup',
+          body: {
+            'port': result.port,
+            'localOnly': result.localOnly,
+            if (result.defaultModel.isNotEmpty)
+              'defaultModel': result.defaultModel,
+            ...mcp,
+            if (result.mcp.gives) 'adminPassword': ?adminPassword,
+          },
+        );
+      },
+      importAfter: true,
     );
   }
 
-  Future<void> _single(String action, String label, {String? confirm}) async {
+  Future<void> _single(
+    String action,
+    String label, {
+    String? confirm,
+    bool importAfter = false,
+  }) async {
     if (confirm != null &&
         !await gpConfirm(
           context,
           title: label,
           body: confirm,
           ok: label,
-          danger: action == 'disconnect',
+          danger: action.endsWith('disconnect'),
         )) {
       return;
     }
@@ -626,6 +738,7 @@ class _PcPageState extends State<PcPage> {
     await _startJob(
       label,
       (web, _) => web.startMachineAction(widget.machineId, action),
+      importAfter: importAfter,
     );
   }
 
@@ -760,6 +873,7 @@ class _PcPageState extends State<PcPage> {
                   _overview(m),
                   if (_jobId != null) _jobPanel(),
                   _opencodeSection(m),
+                  _dshSection(m),
                   _modelsSection(m),
                   _webUiSection(m),
                   _usageSection(m),
@@ -1125,6 +1239,126 @@ class _PcPageState extends State<PcPage> {
     );
   }
 
+  Widget _dshSection(GpMachine m) {
+    final usable = m.online && m.confirmed && !_busy;
+    final installed = m.dshInstalled;
+    final status = m.checked == null
+        ? 'Not checked yet'
+        : !m.online
+        ? 'Offline'
+        : !installed
+        ? 'Not installed'
+        : m.dshConnected
+        ? 'Connected to GoProxy · '
+              '${m.dshLastUsed == null ? 'not used yet' : 'last used ${fmtAgo(m.dshLastUsed!)}'}'
+        : 'Installed ${m.dshVersion}'
+              '${m.dshNode.isEmpty ? '' : ' · Node ${m.dshNode}'}'
+              ' · not connected to GoProxy';
+    final web = !installed || !m.online
+        ? null
+        : m.dshOpenable
+        ? 'Web UI on ${m.dshListen}'
+        : m.dshLocalOnly || _loopbackListen(m.dshListen)
+        ? 'Web UI only on the PC itself'
+        : 'Web UI not running';
+    final open = installed && m.dshConnected && m.dshOpenable;
+    final setupLabel = installed && !m.dshConnected
+        ? 'Connect to GoProxy'
+        : open
+        ? 'Set up again'
+        : 'Set up DSH';
+    final setupButton = open
+        ? OutlinedButton.icon(
+            key: const Key('goproxy-pc-dsh-setup'),
+            onPressed: usable ? _dshSetup : null,
+            icon: const Icon(Icons.auto_fix_high_rounded),
+            label: Text(setupLabel),
+          )
+        : FilledButton.icon(
+            key: const Key('goproxy-pc-dsh-setup'),
+            onPressed: usable ? _dshSetup : null,
+            icon: const Icon(Icons.auto_fix_high_rounded),
+            label: Text(setupLabel),
+          );
+    return _card(
+      'DeepSeek Harness (DSH)',
+      open: true,
+      children: [
+        Text(status),
+        if (web != null) Text(web),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            if (open)
+              FilledButton.icon(
+                key: const Key('goproxy-pc-dsh-open'),
+                onPressed: widget.onOpenDsh == null
+                    ? null
+                    : () => widget.onOpenDsh!(m),
+                icon: const Icon(Icons.open_in_new_rounded),
+                label: const Text('Open DSH'),
+              ),
+            setupButton,
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Installs DeepSeek Harness with its own Node (about 1.1 GB), '
+          'connects it to GoProxy, sets its default model, gives it AI '
+          'access to Remote PCs and runs its web UI.',
+          style: Theme.of(context).textTheme.labelSmall,
+        ),
+        if (installed) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: [
+              OutlinedButton(
+                key: const Key('goproxy-pc-dsh-update'),
+                onPressed: usable
+                    ? () =>
+                          _single('dsh-update', 'Update DSH', importAfter: true)
+                    : null,
+                child: const Text('Update DSH'),
+              ),
+              OutlinedButton(
+                key: const Key('goproxy-pc-dsh-restart'),
+                onPressed: usable
+                    ? () => _single(
+                        'dsh-restart',
+                        'Restart web UI',
+                        importAfter: true,
+                      )
+                    : null,
+                child: const Text('Restart web UI'),
+              ),
+              OutlinedButton(
+                key: const Key('goproxy-pc-dsh-disconnect'),
+                onPressed: usable
+                    ? () => _single(
+                        'dsh-disconnect',
+                        'Disconnect',
+                        confirm:
+                            "Stops DSH's web UI and removes GoProxy's "
+                            'provider and key from DSH. DSH and its chats '
+                            'stay.',
+                      )
+                    : null,
+                child: Text(
+                  'Disconnect',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
   Widget _modelsSection(GpMachine m) {
     final models = _models;
     final usable = m.online && m.confirmed && !_busy;
@@ -1453,20 +1687,114 @@ class _PcPageState extends State<PcPage> {
 
 // ---- Setup OpenCode dialog -------------------------------------------------------
 
-class _SetupChoice {
-  const _SetupChoice(
-    this.password,
-    this.port,
-    this.defaultModel,
-    this.mcpMachines,
+bool _loopbackListen(String listen) {
+  final host = Uri.tryParse('http://$listen')?.host ?? '';
+  return host == 'localhost' || host.startsWith('127.') || host == '::1';
+}
+
+/// AI access to Remote PCs (MCP) chosen in a setup dialog: all PCs (PCs
+/// added later included), or the ticked ones (none = no access).
+class _McpChoice {
+  const _McpChoice({required this.all, required this.pcs});
+
+  final bool all;
+  final Set<String> pcs;
+
+  bool get gives => all || pcs.isNotEmpty;
+}
+
+/// The setup request's MCP fields: all PCs (on a GoProxy without all-PCs
+/// keys: every PC it has now), the ticked ones, `[]` to take the access
+/// away, or nothing to leave it as it is.
+Map<String, Object?> _mcpFields(
+  _McpChoice choice, {
+  required bool hadAccess,
+  required bool allSupported,
+  required List<String> allPcIds,
+}) {
+  if (choice.all) {
+    return allSupported ? {'mcpAllMachines': true} : {'mcpMachines': allPcIds};
+  }
+  if (choice.pcs.isNotEmpty) return {'mcpMachines': choice.pcs.toList()};
+  if (hadAccess) return {'mcpMachines': <String>[]};
+  return const {};
+}
+
+/// "AI access to Remote PCs" in a setup dialog.
+class _McpAccessPicker extends StatelessWidget {
+  const _McpAccessPicker({
+    required this.keyPrefix,
+    required this.agent,
+    required this.pcs,
+    required this.all,
+    required this.picked,
+    required this.allSupported,
+    required this.onAll,
+    required this.onPick,
+  });
+
+  final String keyPrefix;
+
+  /// Who gets the access ("DSH on Office").
+  final String agent;
+  final List<GpMachine> pcs;
+  final bool all;
+  final Set<String> picked;
+  final bool allSupported;
+  final ValueChanged<bool> onAll;
+  final void Function(String id, bool on) onPick;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text(
+        'AI access to Remote PCs',
+        style: TextStyle(fontWeight: FontWeight.w700),
+      ),
+      CheckboxListTile(
+        key: Key('$keyPrefix-all'),
+        dense: true,
+        contentPadding: EdgeInsets.zero,
+        value: all,
+        title: Text(
+          allSupported ? 'All PCs, also ones added later' : 'All PCs',
+        ),
+        subtitle: allSupported
+            ? null
+            : const Text('This GoProxy gives access to the PCs it has now.'),
+        onChanged: (v) => onAll(v == true),
+      ),
+      if (!all)
+        for (final pc in pcs)
+          CheckboxListTile(
+            key: Key('$keyPrefix-${pc.id}'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            value: picked.contains(pc.id),
+            title: Text(pc.name),
+            subtitle: Text(pc.host),
+            onChanged: (v) => onPick(pc.id, v == true),
+          ),
+      Text(
+        '$agent can list these PCs, run commands on them and get short SSH '
+        'logins, with its own key. codeview turns on AI access to Remote PCs '
+        '(MCP) in GoProxy when it is off. Untick all to take the access '
+        'away.',
+        style: Theme.of(context).textTheme.labelSmall,
+      ),
+    ],
   );
+}
+
+class _SetupChoice {
+  const _SetupChoice(this.password, this.port, this.defaultModel, this.mcp);
 
   final String password;
   final int port;
   final String defaultModel;
-
-  /// PCs for the PC's own MCP key; [] takes access away; null = unchanged.
-  final List<String>? mcpMachines;
+  final _McpChoice mcp;
 }
 
 class _SetupDialog extends StatefulWidget {
@@ -1475,6 +1803,7 @@ class _SetupDialog extends StatefulWidget {
     required this.models,
     required this.hasPassword,
     this.pcs = const [],
+    this.allSupported = false,
   });
 
   final GpMachine machine;
@@ -1483,6 +1812,9 @@ class _SetupDialog extends StatefulWidget {
 
   /// Confirmed Remote PCs, for AI access through MCP.
   final List<GpMachine> pcs;
+
+  /// GoProxy can make keys for all PCs, PCs added later included.
+  final bool allSupported;
 
   @override
   State<_SetupDialog> createState() => _SetupDialogState();
@@ -1501,6 +1833,7 @@ class _SetupDialogState extends State<_SetupDialog> {
   }();
   String? _problem;
   late final Set<String> _mcp = {...widget.machine.mcpMachines};
+  late bool _mcpAll = widget.machine.mcpAllMachines;
 
   @override
   Widget build(BuildContext context) {
@@ -1561,28 +1894,16 @@ class _SetupDialogState extends State<_SetupDialog> {
             ),
             if (widget.pcs.isNotEmpty) ...[
               const SizedBox(height: 16),
-              const Text(
-                'AI access to Remote PCs',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              for (final pc in widget.pcs)
-                CheckboxListTile(
-                  key: Key('goproxy-setup-mcp-${pc.id}'),
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  value: _mcp.contains(pc.id),
-                  title: Text(pc.name),
-                  subtitle: Text(pc.host),
-                  onChanged: (v) => setState(
-                    () => v == true ? _mcp.add(pc.id) : _mcp.remove(pc.id),
-                  ),
-                ),
-              Text(
-                'opencode on ${widget.machine.name} can list the ticked PCs, '
-                'run commands on them and get short SSH logins, with its own '
-                'key. Needs AI access to Remote PCs (MCP) on in GoProxy. '
-                'Untick all to take the access away.',
-                style: Theme.of(context).textTheme.labelSmall,
+              _McpAccessPicker(
+                keyPrefix: 'goproxy-setup-mcp',
+                agent: 'opencode on ${widget.machine.name}',
+                pcs: widget.pcs,
+                all: _mcpAll,
+                picked: _mcp,
+                allSupported: widget.allSupported,
+                onAll: (v) => setState(() => _mcpAll = v),
+                onPick: (id, on) =>
+                    setState(() => on ? _mcp.add(id) : _mcp.remove(id)),
               ),
             ],
             if (_problem != null)
@@ -1618,14 +1939,186 @@ class _SetupDialogState extends State<_SetupDialog> {
               setState(() => _problem = 'Enter a valid port');
               return;
             }
-            // A list only when there is something to give or take away.
-            final had = widget.machine.mcpMachines.isNotEmpty;
             Navigator.of(context).pop(
               _SetupChoice(
                 pw,
                 port,
                 _model,
-                _mcp.isNotEmpty || had ? _mcp.toList() : null,
+                _McpChoice(
+                  all: widget.pcs.isNotEmpty && _mcpAll,
+                  pcs: _mcpAll ? const {} : {..._mcp},
+                ),
+              ),
+            );
+          },
+          child: const Text('Start'),
+        ),
+      ],
+    );
+  }
+}
+
+class _DshSetupChoice {
+  const _DshSetupChoice({
+    required this.port,
+    required this.localOnly,
+    required this.defaultModel,
+    required this.mcp,
+  });
+
+  final int port;
+  final bool localOnly;
+  final String defaultModel;
+  final _McpChoice mcp;
+}
+
+/// Set up DSH: web UI port and reach, default model, AI access to Remote
+/// PCs (all PCs by default).
+class _DshSetupDialog extends StatefulWidget {
+  const _DshSetupDialog({
+    required this.machine,
+    required this.models,
+    required this.pcs,
+    required this.allSupported,
+  });
+
+  final GpMachine machine;
+  final GpMachineModels? models;
+
+  /// Confirmed Remote PCs, for AI access through MCP.
+  final List<GpMachine> pcs;
+  final bool allSupported;
+
+  @override
+  State<_DshSetupDialog> createState() => _DshSetupDialogState();
+}
+
+class _DshSetupDialogState extends State<_DshSetupDialog> {
+  late final _port = TextEditingController(
+    text: '${widget.machine.dshPortOrDefault}',
+  );
+  late bool _lan = !widget.machine.dshLocalOnly;
+  late String _model = () {
+    final m = widget.models;
+    if (m == null || m.items.isEmpty) return '';
+    if (m.defaultModel.isNotEmpty) return m.defaultModel;
+    if (m.suggested.isNotEmpty) return m.suggested;
+    return m.items.first.id;
+  }();
+  late bool _mcpAll =
+      widget.machine.dshMcpAllMachines || widget.machine.dshMcpMachines.isEmpty;
+  late final Set<String> _mcp = {...widget.machine.dshMcpMachines};
+  String? _problem;
+
+  @override
+  void dispose() {
+    _port.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = [...?widget.models?.items]
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+    final theme = Theme.of(context);
+    return AlertDialog(
+      title: const Text('Set up DSH'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '1. Install DSH and its own Node (about 1.1 GB) when missing\n'
+              '2. Connect it to GoProxy\n3. Set its default model\n'
+              '4. Run its web UI',
+            ),
+            const SizedBox(height: 12),
+            if (items.isNotEmpty)
+              DropdownButtonFormField<String>(
+                key: const Key('goproxy-dsh-model'),
+                initialValue: _model.isEmpty ? null : _model,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Default model',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (final x in items)
+                    DropdownMenuItem(value: x.id, child: Text(x.name)),
+                ],
+                onChanged: (v) => setState(() => _model = v ?? _model),
+              ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('goproxy-dsh-port'),
+              controller: _port,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Web UI port',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            SwitchListTile(
+              key: const Key('goproxy-dsh-lan'),
+              contentPadding: EdgeInsets.zero,
+              value: _lan,
+              title: const Text('Reachable from the local network'),
+              subtitle: _lan
+                  ? null
+                  : Text(
+                      "codeview can't open DSH then.",
+                      style: TextStyle(color: theme.colorScheme.error),
+                    ),
+              onChanged: (v) => setState(() => _lan = v),
+            ),
+            if (widget.pcs.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              _McpAccessPicker(
+                keyPrefix: 'goproxy-dsh-mcp',
+                agent: 'DSH on ${widget.machine.name}',
+                pcs: widget.pcs,
+                all: _mcpAll,
+                picked: _mcp,
+                allSupported: widget.allSupported,
+                onAll: (v) => setState(() => _mcpAll = v),
+                onPick: (id, on) =>
+                    setState(() => on ? _mcp.add(id) : _mcp.remove(id)),
+              ),
+            ],
+            if (_problem != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(
+                  _problem!,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          key: const Key('goproxy-dsh-start'),
+          onPressed: () {
+            final port = int.tryParse(_port.text.trim());
+            if (port == null || port < 1 || port > 65535) {
+              setState(() => _problem = 'Enter a valid port');
+              return;
+            }
+            Navigator.of(context).pop(
+              _DshSetupChoice(
+                port: port,
+                localOnly: !_lan,
+                defaultModel: _model,
+                mcp: _McpChoice(
+                  all: widget.pcs.isNotEmpty && _mcpAll,
+                  pcs: _mcpAll ? const {} : {..._mcp},
+                ),
               ),
             );
           },

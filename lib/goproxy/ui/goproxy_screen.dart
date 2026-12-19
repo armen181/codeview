@@ -25,6 +25,7 @@ class GoProxyScreen extends StatefulWidget {
     required this.controller,
     required this.onOpenPc,
     this.onImportPcs,
+    this.onOpenDsh,
     this.onOpenWebUi,
     this.onOpenUrl,
     this.pollEvery = const Duration(seconds: 15),
@@ -37,6 +38,9 @@ class GoProxyScreen extends StatefulWidget {
 
   /// Imports / updates every PC (asks the admin password itself).
   final Future<String?> Function()? onImportPcs;
+
+  /// Opens a PC's DSH web UI in codeview (importing it first when needed).
+  final Future<void> Function(GpMachine machine)? onOpenDsh;
 
   /// Opens GoProxy's own web UI as a codeview tab.
   final VoidCallback? onOpenWebUi;
@@ -162,6 +166,7 @@ class _GoProxyScreenState extends State<GoProxyScreen> {
             controller: _gp,
             onOpenPc: widget.onOpenPc,
             onImportPcs: widget.onImportPcs,
+            onOpenDsh: widget.onOpenDsh,
           ),
           _MoreTab(
             onOpen: _push,
