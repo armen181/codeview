@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 
-/// In-process HTTP server that stands in for a kimi/opencode web UI.
+/// In-process HTTP server that stands in for an opencode web UI.
 ///
 /// Runs inside the test process ON the device; the app's webview loads
 /// its pages over 127.0.0.1 loopback (cleartext HTTP is enabled in the

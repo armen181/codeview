@@ -18,7 +18,7 @@ void main() {
   test('basicAuthUsername maps password types, null otherwise', () {
     expect(basicAuthUsername(ServerType.opencode), 'opencode');
     expect(basicAuthUsername(ServerType.vscode), 'vscode');
-    expect(basicAuthUsername(ServerType.kimi), isNull);
+    expect(basicAuthUsername(ServerType.dsh), isNull);
     expect(basicAuthUsername(ServerType.web), isNull);
   });
 

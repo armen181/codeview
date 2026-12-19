@@ -168,6 +168,10 @@ class _HomeScreenState extends State<HomeScreen>
   /// and question cards, Undo toast).
   final AiBubbleController _aiBubble = AiBubbleController();
 
+  /// DSH login links waiting to be loaded once (server id → link): from
+  /// the server form (a pasted link). Never persisted.
+  final _signInLinks = <String, Uri>{};
+
   /// The server the running/last AI flow belongs to: the bubble closes
   /// when the user switches away, and edits only land on this server.
   String? _aiFlowServerId;
@@ -1791,26 +1795,32 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _addServer() async {
-    final server = await showServerFormSheet(context);
-    if (server == null) return;
+    final result = await showServerFormSheet(context);
+    if (result == null) return;
     if (!mounted) return;
+    final server = result.server;
     setState(() {
       _servers = [..._servers, server];
       _activeIndex = _servers.length - 1;
+      final link = result.signInLink;
+      if (link != null) _signInLinks[server.id] = link;
     });
     _syncControlsZoom();
     await _persist();
   }
 
   Future<void> _editServer(Server server) async {
-    final updated = await showServerFormSheet(context, existing: server);
-    if (updated == null) return;
+    final result = await showServerFormSheet(context, existing: server);
+    if (result == null) return;
     if (!mounted) return;
+    final updated = result.server;
     setState(() {
       _servers = [
         for (final s in _servers)
           if (s.id == server.id) updated else s,
       ];
+      final link = result.signInLink;
+      if (link != null) _signInLinks[server.id] = link;
     });
     await _persist();
   }
@@ -2305,7 +2315,7 @@ class _EmptyState extends StatelessWidget {
           Text('No servers yet', style: theme.textTheme.titleLarge),
           const SizedBox(height: 8),
           Text(
-            'Add a kimi, opencode or VS Code web UI to start browsing.',
+            'Add an opencode, DSH or VS Code web UI to start browsing.',
             style: theme.textTheme.bodyMedium,
             textAlign: TextAlign.center,
           ),
@@ -3025,7 +3035,7 @@ class _ServerRowState extends State<_ServerRow> {
     if (s.temporary) return Icons.public;
     return switch (s.type) {
       ServerType.opencode => Icons.terminal_rounded,
-      ServerType.kimi => Icons.chat_bubble_outline_rounded,
+      ServerType.dsh => Icons.smart_toy_outlined,
       ServerType.vscode => Icons.code_rounded,
       ServerType.web => Icons.public,
     };

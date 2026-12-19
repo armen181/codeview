@@ -8,7 +8,7 @@ void main() {
   testWidgets('create: save returns trimmed Server, cancel returns null', (
     tester,
   ) async {
-    Server? result;
+    ServerFormResult? result;
     final marker = UniqueKey();
 
     await tester.pumpWidget(
@@ -34,7 +34,7 @@ void main() {
     expect(find.text('Add server'), findsOneWidget);
 
     // invalid url -> validation error, nothing pops
-    await tester.enterText(find.byKey(serverNameFieldKey), 'Kimi');
+    await tester.enterText(find.byKey(serverNameFieldKey), 'OpenCode');
     await tester.enterText(find.byKey(serverUrlFieldKey), 'not a url');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
@@ -47,15 +47,14 @@ void main() {
     // valid input -> pops with Server
     await tester.enterText(
       find.byKey(serverUrlFieldKey),
-      '  http://host:58627  ',
+      '  http://host:4096  ',
     );
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(result, isNotNull);
-    expect(result!.name, 'Kimi');
-    expect(result!.url, 'http://host:58627');
-    expect(result!.token, isNull);
-    expect(result!.password, isNull);
+    expect(result!.server.name, 'OpenCode');
+    expect(result!.server.url, 'http://host:4096');
+    expect(result!.server.password, isNull);
 
     // cancel path
     result = null;
@@ -67,7 +66,7 @@ void main() {
   });
 
   testWidgets('edit: prefills fields and keeps the id', (tester) async {
-    Server? result;
+    ServerFormResult? result;
     final marker = UniqueKey();
     final existing = Server(
       id: '42',
@@ -108,25 +107,24 @@ void main() {
 
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(result!.id, '42');
-    expect(result!.name, 'Old');
-    expect(result!.url, 'http://old:1');
-    expect(result!.token, isNull);
-    expect(result!.password, isNull);
+    expect(result!.server.id, '42');
+    expect(result!.server.name, 'Old');
+    expect(result!.server.url, 'http://old:1');
+    expect(result!.server.password, isNull);
 
     // Runtime flags are preserved by an edit (regression: saving used to
     // silently reset pcMode/temporary because the fresh Server omitted
     // them and the home screen replaced the record wholesale).
-    expect(result!.pcMode, isTrue);
-    expect(result!.temporary, isTrue);
-    expect(result!.zoomPortrait, 125);
-    expect(result!.zoomLandscape, 90);
+    expect(result!.server.pcMode, isTrue);
+    expect(result!.server.temporary, isTrue);
+    expect(result!.server.zoomPortrait, 125);
+    expect(result!.server.zoomLandscape, 90);
   });
 
   testWidgets('opencode: password field saves, prefills and clears', (
     tester,
   ) async {
-    Server? result;
+    ServerFormResult? result;
     final marker = UniqueKey();
     final existing = Server(
       id: '7',
@@ -162,7 +160,6 @@ void main() {
 
     // OpenCode type selected; only the password field is shown.
     expect(find.byKey(serverPasswordFieldKey), findsOneWidget);
-    expect(find.byKey(serverTokenFieldKey), findsNothing);
     expect(
       tester
           .widget<TextFormField>(find.byKey(serverPasswordFieldKey))
@@ -176,10 +173,9 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
-    expect(result!.id, '7');
-    expect(result!.type, ServerType.opencode);
-    expect(result!.password, 'new-pass');
-    expect(result!.token, isNull);
+    expect(result!.server.id, '7');
+    expect(result!.server.type, ServerType.opencode);
+    expect(result!.server.password, 'new-pass');
 
     // Clearing the password -> null (no auto-login).
     result = null;
@@ -188,11 +184,11 @@ void main() {
     await tester.enterText(find.byKey(serverPasswordFieldKey), '');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect(result!.password, isNull);
+    expect(result!.server.password, isNull);
   });
 
   testWidgets('vscode: password field saves with vscode type', (tester) async {
-    Server? result;
+    ServerFormResult? result;
     final marker = UniqueKey();
 
     await tester.pumpWidget(
@@ -216,11 +212,10 @@ void main() {
     await tester.tap(find.byKey(marker));
     await tester.pumpAndSettle();
 
-    // Switch to VS Code -> password field (no token field).
+    // Switch to VS Code -> password field.
     await tester.tap(find.text('VS Code'));
     await tester.pumpAndSettle();
     expect(find.byKey(serverPasswordFieldKey), findsOneWidget);
-    expect(find.byKey(serverTokenFieldKey), findsNothing);
 
     await tester.enterText(find.byKey(serverNameFieldKey), 'VS Code');
     await tester.enterText(
@@ -231,23 +226,17 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
 
-    expect(result!.type, ServerType.vscode);
-    expect(result!.name, 'VS Code');
-    expect(result!.password, 'Test-pass-12');
-    expect(result!.token, isNull);
+    expect(result!.server.type, ServerType.vscode);
+    expect(result!.server.name, 'VS Code');
+    expect(result!.server.password, 'Test-pass-12');
   });
 
-  testWidgets('kimi: token field instead of password', (tester) async {
-    Server? result;
+  Future<void> openForm(
+    WidgetTester tester,
+    void Function(ServerFormResult?) onResult, {
+    Server? existing,
+  }) async {
     final marker = UniqueKey();
-    final existing = Server(
-      id: '9',
-      name: 'Kimi',
-      url: 'http://host:58627',
-      type: ServerType.kimi,
-      token: 'tok-123',
-    );
-
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -255,12 +244,9 @@ void main() {
             child: Builder(
               builder: (context) => TextButton(
                 key: marker,
-                onPressed: () async {
-                  result = await showServerFormSheet(
-                    context,
-                    existing: existing,
-                  );
-                },
+                onPressed: () async => onResult(
+                  await showServerFormSheet(context, existing: existing),
+                ),
                 child: const Text('open'),
               ),
             ),
@@ -268,73 +254,52 @@ void main() {
         ),
       ),
     );
-
     await tester.tap(find.byKey(marker));
     await tester.pumpAndSettle();
+  }
 
-    // Kimi type selected: token field shown, no password field.
-    expect(find.byKey(serverTokenFieldKey), findsOneWidget);
-    expect(find.byKey(serverPasswordFieldKey), findsNothing);
-    expect(
-      tester
-          .widget<TextFormField>(find.byKey(serverTokenFieldKey))
-          .controller!
-          .text,
-      'tok-123',
-    );
-
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
-    expect(result!.type, ServerType.kimi);
-    expect(result!.token, 'tok-123');
-    expect(result!.password, isNull);
+  testWidgets('no Kimi choice', (tester) async {
+    await openForm(tester, (_) {});
+    expect(find.text('Kimi'), findsNothing);
+    expect(find.text('DSH'), findsOneWidget);
   });
 
-  testWidgets('type selector switches between token and password fields', (
-    tester,
-  ) async {
-    Server? result;
-    final marker = UniqueKey();
+  testWidgets(
+    'DSH with a pasted login link saves the clean address and returns the link',
+    (tester) async {
+      ServerFormResult? result;
+      await openForm(tester, (r) => result = r);
+      await tester.tap(find.text('DSH'));
+      await tester.pumpAndSettle();
+      // DSH has no password.
+      expect(find.byKey(serverPasswordFieldKey), findsNothing);
+      await tester.enterText(find.byKey(serverNameFieldKey), 'DSH');
+      await tester.enterText(
+        find.byKey(serverUrlFieldKey),
+        'http://192.0.2.5:3080/?token=abc',
+      );
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(result!.server.type, ServerType.dsh);
+      expect(result!.server.url, 'http://192.0.2.5:3080/');
+      expect(result!.server.password, isNull);
+      expect(result!.signInLink.toString(), contains('token=abc'));
+    },
+  );
 
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Center(
-            child: Builder(
-              builder: (context) => TextButton(
-                key: marker,
-                onPressed: () async {
-                  result = await showServerFormSheet(context);
-                },
-                child: const Text('open'),
-              ),
-            ),
-          ),
-        ),
-      ),
+  testWidgets('DSH with a plain address has no sign-in link', (tester) async {
+    ServerFormResult? result;
+    await openForm(tester, (r) => result = r);
+    await tester.tap(find.text('DSH'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(serverNameFieldKey), 'DSH');
+    await tester.enterText(
+      find.byKey(serverUrlFieldKey),
+      'http://192.0.2.5:3080/',
     );
-
-    await tester.tap(find.byKey(marker));
-    await tester.pumpAndSettle();
-
-    // Default is opencode -> password field.
-    expect(find.byKey(serverPasswordFieldKey), findsOneWidget);
-    expect(find.byKey(serverTokenFieldKey), findsNothing);
-
-    // Switch to Kimi -> token field.
-    await tester.tap(find.text('Kimi'));
-    await tester.pumpAndSettle();
-    expect(find.byKey(serverTokenFieldKey), findsOneWidget);
-    expect(find.byKey(serverPasswordFieldKey), findsNothing);
-
-    await tester.enterText(find.byKey(serverNameFieldKey), 'Kimi');
-    await tester.enterText(find.byKey(serverUrlFieldKey), 'http://h:58627');
-    await tester.enterText(find.byKey(serverTokenFieldKey), 'tok-abc');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-
-    expect(result!.type, ServerType.kimi);
-    expect(result!.token, 'tok-abc');
-    expect(result!.password, isNull);
+    expect(result!.server.url, 'http://192.0.2.5:3080/');
+    expect(result!.signInLink, isNull);
   });
 }

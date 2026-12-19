@@ -44,7 +44,7 @@ void main() {
   });
 
   test('only OpenCode servers get it', () {
-    for (final type in [ServerType.kimi, ServerType.vscode, ServerType.web]) {
+    for (final type in [ServerType.vscode, ServerType.web]) {
       expect(opencodeComposerScript(type), isNull);
     }
     expect(opencodeComposerScript(ServerType.opencode), script);
@@ -69,7 +69,7 @@ void main() {
       scripts.single.injectionTime,
       UserScriptInjectionTime.AT_DOCUMENT_START,
     );
-    for (final type in [ServerType.kimi, ServerType.vscode, ServerType.web]) {
+    for (final type in [ServerType.vscode, ServerType.web]) {
       expect(serverUserScripts(type), isEmpty);
     }
   });

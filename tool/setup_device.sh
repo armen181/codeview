@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the real kimi/opencode servers into the device prefs (for manual
+# Writes the real opencode server into the device prefs (for manual
 # testing), then leaves a launchable app on the device. The clean reinstall
 # is guaranteed on both success and failure — a failing run still replaces
 # the black-screen test-instrumented APK.

@@ -1,13 +1,14 @@
 /// The backend a server points at — drives which auth fields the form
 /// shows and how the webview authenticates.
 enum ServerType {
-  /// Kimi Code (`kimi server run`): auth is a single API token, entered in
-  /// the web UI's login form.
-  kimi,
-
   /// OpenCode (`opencode web`): HTTP Basic auth — the username is always
   /// `opencode`, only the password is stored.
   opencode,
+
+  /// DeepSeek Harness web UI (`dsh --profile web`): a 30-day cookie from
+  /// its one-time login link (`/?token=…`). Nothing is stored: codeview
+  /// gets a fresh link from GoProxy when DSH asks (`lib/dsh/`).
+  dsh,
 
   /// VS Code web UI: password-only auth like opencode — the username is
   /// always `vscode`, only the password is stored.
@@ -18,14 +19,14 @@ enum ServerType {
   web,
 }
 
-/// A remote kimi/opencode web UI endpoint shown in its own webview.
+/// A remote web UI endpoint (opencode, DSH, VS Code, or a plain page)
+/// shown in its own webview.
 class Server {
   const Server({
     required this.id,
     required this.name,
     required this.url,
     this.type = ServerType.opencode,
-    this.token,
     this.password,
     this.zoomPortrait = 100,
     this.zoomLandscape = 100,
@@ -37,14 +38,12 @@ class Server {
     required String name,
     required String url,
     ServerType type = ServerType.opencode,
-    String? token,
     String? password,
   }) => Server(
     id: DateTime.now().microsecondsSinceEpoch.toString(),
     name: name.trim(),
     url: url.trim(),
     type: type,
-    token: _normalize(token),
     password: _normalize(password),
   );
 
@@ -52,11 +51,7 @@ class Server {
     id: json['id'] as String,
     name: json['name'] as String,
     url: json['url'] as String,
-    // Old entries (pre-type) default to opencode; their 'password' maps
-    // straight across, 'username' is dropped (opencode's username is
-    // always 'opencode').
-    type: ServerType.values.asNameMap()[json['type']] ?? ServerType.opencode,
-    token: json['token'] as String?,
+    type: _typeOf(json['type']),
     password: json['password'] as String?,
     // Legacy single 'zoomPercent' applies to BOTH orientations until the
     // user changes one of them.
@@ -76,9 +71,6 @@ class Server {
   final String name;
   final String url;
   final ServerType type;
-
-  /// Kimi API token (type == kimi). Null (or empty) means "ask at login".
-  final String? token;
 
   /// Server password (type == opencode or type == vscode). For opencode
   /// the username is fixed ('opencode', HTTP Basic); for VS Code the
@@ -112,7 +104,6 @@ class Server {
     'zoomLandscape': zoomLandscape,
     'pcMode': pcMode,
     'temporary': temporary,
-    if (token != null) 'token': token,
     if (password != null) 'password': password,
   };
 
@@ -122,20 +113,27 @@ class Server {
     int? zoomPortrait,
     int? zoomLandscape,
     bool? pcMode,
-    String? token,
     String? password,
   }) => Server(
     id: id,
     name: name ?? this.name,
     url: url ?? this.url,
     type: type,
-    token: token ?? this.token,
     password: password ?? this.password,
     zoomPortrait: zoomPortrait ?? this.zoomPortrait,
     zoomLandscape: zoomLandscape ?? this.zoomLandscape,
     pcMode: pcMode ?? this.pcMode,
     temporary: temporary,
   );
+
+  /// Old entries (pre-type) default to opencode; their 'password' maps
+  /// straight across, 'username' is dropped (opencode's username is
+  /// always 'opencode'). Kimi servers (removed) become plain pages so
+  /// nothing the user saved vanishes; their token is dropped.
+  static ServerType _typeOf(Object? name) {
+    if (name == 'kimi') return ServerType.web;
+    return ServerType.values.asNameMap()[name] ?? ServerType.opencode;
+  }
 
   static String? _normalize(String? value) {
     final trimmed = value?.trim() ?? '';
@@ -149,7 +147,6 @@ class Server {
       other.name == name &&
       other.url == url &&
       other.type == type &&
-      other.token == token &&
       other.password == password &&
       other.zoomPortrait == zoomPortrait &&
       other.zoomLandscape == zoomLandscape &&
@@ -162,7 +159,6 @@ class Server {
     name,
     url,
     type,
-    token,
     password,
     zoomPortrait,
     zoomLandscape,

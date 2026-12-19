@@ -1,16 +1,29 @@
 import 'package:flutter/material.dart';
 
+import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/models/server.dart';
 
 /// Stable field keys — the integration suite and tests select fields by
 /// these, never by index.
 const Key serverNameFieldKey = Key('server-name');
 const Key serverUrlFieldKey = Key('server-url');
-const Key serverTokenFieldKey = Key('server-token');
 const Key serverPasswordFieldKey = Key('server-password');
 
-Future<Server?> showServerFormSheet(BuildContext context, {Server? existing}) {
-  return showModalBottomSheet<Server>(
+/// What the form saved: the server, and — for a DSH server whose URL was
+/// pasted as DSH's login link — that link, to be loaded ONCE for sign-in
+/// (never stored).
+class ServerFormResult {
+  const ServerFormResult(this.server, {this.signInLink});
+
+  final Server server;
+  final Uri? signInLink;
+}
+
+Future<ServerFormResult?> showServerFormSheet(
+  BuildContext context, {
+  Server? existing,
+}) {
+  return showModalBottomSheet<ServerFormResult>(
     context: context,
     isScrollControlled: true,
     useSafeArea: true,
@@ -34,7 +47,6 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
   final _formKey = GlobalKey<FormState>();
   late final TextEditingController _name;
   late final TextEditingController _url;
-  late final TextEditingController _token;
   late final TextEditingController _password;
   late ServerType _type;
   bool _obscurePassword = true;
@@ -44,7 +56,6 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
     super.initState();
     _name = TextEditingController(text: widget.existing?.name ?? '');
     _url = TextEditingController(text: widget.existing?.url ?? '');
-    _token = TextEditingController(text: widget.existing?.token ?? '');
     _password = TextEditingController(text: widget.existing?.password ?? '');
     _type = widget.existing?.type ?? ServerType.opencode;
   }
@@ -53,7 +64,6 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
   void dispose() {
     _name.dispose();
     _url.dispose();
-    _token.dispose();
     _password.dispose();
     super.dispose();
   }
@@ -73,16 +83,16 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
 
   void _save() {
     if (!_formKey.currentState!.validate()) return;
+    // A DSH login link pasted as the URL: keep the clean address, load the
+    // link once.
+    final link = _type == ServerType.dsh ? parseDshLoginLink(_url.text) : null;
     final server = Server(
       id:
           widget.existing?.id ??
           DateTime.now().microsecondsSinceEpoch.toString(),
       name: _name.text.trim(),
-      url: _url.text.trim(),
+      url: link != null ? dshServerBase(link) : _url.text.trim(),
       type: _type,
-      token: _type == ServerType.kimi && _token.text.trim().isNotEmpty
-          ? _token.text.trim()
-          : null,
       password:
           (_type == ServerType.opencode || _type == ServerType.vscode) &&
               _password.text.isNotEmpty
@@ -95,7 +105,7 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
       pcMode: widget.existing?.pcMode ?? false,
       temporary: widget.existing?.temporary ?? false,
     );
-    Navigator.of(context).pop(server);
+    Navigator.of(context).pop(ServerFormResult(server, signInLink: link));
   }
 
   @override
@@ -118,14 +128,14 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
               SegmentedButton<ServerType>(
                 segments: const [
                   ButtonSegment(
-                    value: ServerType.kimi,
-                    label: Text('Kimi'),
-                    icon: Icon(Icons.auto_awesome),
-                  ),
-                  ButtonSegment(
                     value: ServerType.opencode,
                     label: Text('OpenCode'),
                     icon: Icon(Icons.code),
+                  ),
+                  ButtonSegment(
+                    value: ServerType.dsh,
+                    label: Text('DSH'),
+                    icon: Icon(Icons.smart_toy_outlined),
                   ),
                   ButtonSegment(
                     value: ServerType.vscode,
@@ -151,27 +161,22 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
               TextFormField(
                 key: serverUrlFieldKey,
                 controller: _url,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: 'URL',
-                  hintText: 'http://192.168.1.10:58627',
-                  border: OutlineInputBorder(),
+                  hintText: _type == ServerType.dsh
+                      ? 'http://192.168.1.10:3080/'
+                      : 'http://192.168.1.10:4096',
+                  helperText: _type == ServerType.dsh
+                      ? "DSH's web UI, or paste DSH's login link to sign in"
+                      : null,
+                  helperMaxLines: 2,
+                  border: const OutlineInputBorder(),
                 ),
                 keyboardType: TextInputType.url,
                 validator: _validateUrl,
               ),
               const SizedBox(height: 12),
-              if (_type == ServerType.kimi)
-                TextFormField(
-                  key: serverTokenFieldKey,
-                  controller: _token,
-                  decoration: const InputDecoration(
-                    labelText: 'Token (optional)',
-                    helperText: 'The API token from `kimi server run`',
-                    border: OutlineInputBorder(),
-                  ),
-                  autocorrect: false,
-                )
-              else
+              if (_type != ServerType.dsh)
                 TextFormField(
                   key: serverPasswordFieldKey,
                   controller: _password,

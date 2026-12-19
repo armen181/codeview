@@ -72,7 +72,6 @@ void main() {
     expect(saved, hasLength(1));
     expect(saved.first.type, ServerType.vscode);
     expect(saved.first.password, 'Test-pass-12');
-    expect(saved.first.token, isNull);
   });
 
   testWidgets('VS Code server survives an app restart with its password', (
@@ -140,9 +139,8 @@ void main() {
     await tester.tap(find.byKey(const Key('server-edit')));
     await tester.pumpAndSettle();
 
-    // Password is prefilled, VS Code segment selected (no token field).
+    // Password is prefilled, VS Code segment selected.
     expect(find.byKey(serverPasswordFieldKey), findsOneWidget);
-    expect(find.byKey(serverTokenFieldKey), findsNothing);
     expect(
       tester
           .widget<TextFormField>(find.byKey(serverPasswordFieldKey))

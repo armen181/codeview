@@ -32,7 +32,7 @@ void main() {
   });
 
   test('only OpenCode servers get the watcher', () {
-    for (final type in [ServerType.kimi, ServerType.vscode, ServerType.web]) {
+    for (final type in [ServerType.vscode, ServerType.web]) {
       expect(opencodeBottomSheetScript(type), isNull);
     }
     expect(

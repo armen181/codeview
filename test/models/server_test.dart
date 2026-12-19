@@ -4,41 +4,51 @@ import 'package:codeview/models/server.dart';
 
 void main() {
   test('create generates a non-empty id and trims fields', () {
-    final s = Server.create(name: '  Kimi  ', url: '  http://host:58627  ');
+    final s = Server.create(name: '  DSH  ', url: '  http://host:3080  ');
     expect(s.id, isNotEmpty);
-    expect(s.name, 'Kimi');
-    expect(s.url, 'http://host:58627');
+    expect(s.name, 'DSH');
+    expect(s.url, 'http://host:3080');
     expect(s.type, ServerType.opencode);
   });
 
-  test('create normalizes empty credentials to null', () {
+  test('create normalizes an empty password to null', () {
     final s = Server.create(
-      name: 'Kimi',
-      url: 'http://host:58627',
-      type: ServerType.kimi,
-      token: '  ',
+      name: 'OpenCode',
+      url: 'http://host:4096',
       password: '',
     );
-    expect(s.token, isNull);
     expect(s.password, isNull);
   });
 
   test('json round-trip preserves all fields', () {
-    final s = Server(id: '1', name: 'Kimi', url: 'http://host:58627');
+    final s = Server(id: '1', name: 'OpenCode', url: 'http://host:58627');
     expect(Server.fromJson(s.toJson()), s);
   });
 
-  test('json round-trip preserves type, token and password', () {
-    final kimi = Server(
-      id: '1',
-      name: 'Kimi',
-      url: 'http://host:58627',
-      type: ServerType.kimi,
-      token: 'Test-pass-12',
+  test('dsh round-trips', () {
+    final dsh = Server.create(
+      name: 'D',
+      url: 'http://192.0.2.5:3080/',
+      type: ServerType.dsh,
     );
-    expect(Server.fromJson(kimi.toJson()), kimi);
-    expect(Server.fromJson(kimi.toJson()).token, 'Test-pass-12');
+    expect(Server.fromJson(dsh.toJson()), dsh);
+    expect(dsh.toJson()['type'], 'dsh');
+    expect(dsh.password, isNull);
+  });
 
+  test('kimi entries load as plain web pages', () {
+    final old = Server.fromJson({
+      'id': '1',
+      'name': 'K',
+      'url': 'http://x:58627',
+      'type': 'kimi',
+      'token': 't',
+    });
+    expect(old.type, ServerType.web);
+    expect(old.toJson().containsKey('token'), isFalse);
+  });
+
+  test('json round-trip preserves type and password', () {
     final opencode = Server(
       id: '2',
       name: 'OpenCode',
@@ -67,9 +77,9 @@ void main() {
   test('zoomPortrait/zoomLandscape round-trip and clamp to 50-200', () {
     final s = Server(
       id: '4',
-      name: 'Kimi',
+      name: 'DSH',
       url: 'http://h:1',
-      type: ServerType.kimi,
+      type: ServerType.dsh,
       zoomPortrait: 125,
       zoomLandscape: 150,
     );
@@ -114,7 +124,7 @@ void main() {
   });
 
   test('copyWith updates each orientation independently', () {
-    final s = Server(id: '1', name: 'Kimi', url: 'http://a:1');
+    final s = Server(id: '1', name: 'OpenCode', url: 'http://a:1');
     expect(s.copyWith(zoomPortrait: 150).zoomPortrait, 150);
     expect(s.copyWith(zoomPortrait: 150).zoomLandscape, 100);
     expect(s.zoomPortrait, 100);
@@ -132,18 +142,16 @@ void main() {
   test('copyWith replaces name and url but keeps id, type and credentials', () {
     final s = Server(
       id: '1',
-      name: 'Kimi',
+      name: 'VS Code',
       url: 'http://a:1',
-      type: ServerType.kimi,
-      token: 't',
+      type: ServerType.vscode,
       password: 'p',
     );
     final s2 = s.copyWith(name: 'OpenCode', url: 'http://b:2');
     expect(s2.id, '1');
     expect(s2.name, 'OpenCode');
     expect(s2.url, 'http://b:2');
-    expect(s2.type, ServerType.kimi);
-    expect(s2.token, 't');
+    expect(s2.type, ServerType.vscode);
     expect(s2.password, 'p');
   });
 
@@ -158,7 +166,6 @@ void main() {
     final s2 = s.copyWith(password: 'Test-pass-12');
     expect(s2.password, 'Test-pass-12');
     expect(s2.id, '1');
-    expect(s2.token, isNull);
     // The change round-trips through JSON (persisted to the store).
     expect(Server.fromJson(s2.toJson()).password, 'Test-pass-12');
     // The original server is untouched.

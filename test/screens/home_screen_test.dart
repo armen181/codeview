@@ -111,7 +111,7 @@ void main() {
 
     await tester.tap(find.text('Add server'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byKey(serverNameFieldKey), 'Kimi');
+    await tester.enterText(find.byKey(serverNameFieldKey), 'Alpha');
     await tester.enterText(find.byKey(serverUrlFieldKey), 'http://host:58627');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
@@ -125,11 +125,11 @@ void main() {
 
     // the new server appears in the drawer
     await _openDrawer(tester);
-    expect(find.text('Kimi'), findsOneWidget);
+    expect(find.text('Alpha'), findsOneWidget);
 
     final saved = await store.load();
     expect(saved, hasLength(1));
-    expect(saved.first.name, 'Kimi');
+    expect(saved.first.name, 'Alpha');
   });
 
   testWidgets('two servers: drawer select switches IndexedStack index', (
@@ -138,7 +138,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     await store.save([
-      Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+      Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
       Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
     ]);
     await tester.pumpWidget(
@@ -163,7 +163,7 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(store: store, webViewBuilder: fakeWebView),
@@ -182,7 +182,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     await store.save([
-      Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+      Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
       Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
     ]);
     await tester.pumpWidget(
@@ -216,7 +216,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final store = ServerStore();
       await store.save([
-        Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+        Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
         Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
       ]);
       await tester.pumpWidget(
@@ -273,7 +273,7 @@ void main() {
     fakeWebViewStateCount = 0;
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://old:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://old:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(store: store, webViewBuilder: statefulFakeWebView),
@@ -302,7 +302,7 @@ void main() {
   testWidgets('drawer swipe works only in the top zone', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(store: store, webViewBuilder: fakeWebView),
@@ -348,7 +348,7 @@ void main() {
     // Move the drawer zone to 40%..70% of the screen height.
     await settingsStore.setDrawerZoneTop(40);
     await settingsStore.setDrawerZoneHeight(30);
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
@@ -387,7 +387,7 @@ void main() {
     final settingsStore = SettingsStore();
     // A very short swipe distance: 5% of 800 width = 40px.
     await settingsStore.setDrawerSwipe(5);
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
@@ -419,7 +419,7 @@ void main() {
     // Commit at 10% of the width (80px) instead of the default 30%.
     await settingsStore.setSwitchSwipe(10);
     await store.save([
-      Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+      Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
       Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
     ]);
     await tester.pumpWidget(
@@ -456,7 +456,7 @@ void main() {
     fakeWebViewControlEvents.clear();
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(store: store, webViewBuilder: statefulFakeWebView),
@@ -540,7 +540,7 @@ void main() {
     await store.save([
       Server(
         id: 'a',
-        name: 'Kimi',
+        name: 'Alpha',
         url: 'http://a:1',
         zoomPortrait: 125,
         zoomLandscape: 125,
@@ -574,7 +574,7 @@ void main() {
     expect(saved.firstWhere((s) => s.id == 'a').zoomLandscape, 125);
 
     // Switch back to 'a' — its 125% comes back.
-    await tester.tap(find.text('Kimi'));
+    await tester.tap(find.text('Alpha'));
     await tester.pumpAndSettle();
     await _openDrawer(tester);
     expect(find.text('125%'), findsOneWidget);
@@ -652,7 +652,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     await store.save([
-      Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+      Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
       Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
     ]);
     await tester.pumpWidget(
@@ -690,7 +690,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
       final store = ServerStore();
       await store.save([
-        Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+        Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
         Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
         Server(id: 'c', name: 'Third', url: 'http://c:3'),
       ]);
@@ -756,7 +756,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     await store.save([
-      Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+      Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
       Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
     ]);
     await tester.pumpWidget(
@@ -790,7 +790,7 @@ void main() {
     );
 
     // Back to 'a' — pc mode still on.
-    await tester.tap(find.text('Kimi'));
+    await tester.tap(find.text('Alpha'));
     await tester.pumpAndSettle();
     await _openDrawer(tester);
     expect(
@@ -803,7 +803,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     await store.save([
-      Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+      Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
       Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
     ]);
     await tester.pumpWidget(
@@ -833,7 +833,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     await store.save([
-      Server(id: 'a', name: 'Kimi', url: 'http://a:1'),
+      Server(id: 'a', name: 'Alpha', url: 'http://a:1'),
       Server(id: 'b', name: 'OpenCode', url: 'http://b:2'),
     ]);
     await tester.pumpWidget(
@@ -882,7 +882,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
@@ -940,7 +940,12 @@ void main() {
         url: 'http://a:1',
         type: ServerType.opencode,
       ),
-      Server(id: 'b', name: 'Kimi', url: 'http://b:2', type: ServerType.kimi),
+      Server(
+        id: 'b',
+        name: 'VS Code',
+        url: 'http://b:2',
+        type: ServerType.vscode,
+      ),
     ]);
     await tester.pumpWidget(
       MaterialApp(
@@ -971,10 +976,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('voice-input-button')), findsOneWidget);
 
-    // Switch to the kimi server via the drawer -> the mic button
+    // Switch to the VS Code server via the drawer -> the mic button
     // disappears.
     await _openDrawer(tester);
-    await tester.tap(find.text('Kimi'));
+    await tester.tap(find.text('VS Code'));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('voice-input-button')), findsNothing);
 
@@ -1122,7 +1127,7 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     var pops = 0;
@@ -1158,7 +1163,7 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1183,7 +1188,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final bookmarksStore = BookmarksStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
@@ -1233,7 +1238,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final bookmarksStore = BookmarksStore();
-    await store.save([Server(id: 'a', name: 'Kimi', url: 'http://a:1')]);
+    await store.save([Server(id: 'a', name: 'Alpha', url: 'http://a:1')]);
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(

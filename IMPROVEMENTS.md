@@ -243,7 +243,7 @@ index delta, animated commit) for programmatic switches too.
 - **Release signing:** `build.gradle.kts` signs release with the debug key —
   set up a real keystore before shipping.
 - **Server list:** drag-to-reorder (persist order), active-server indicator
-  dot, favicon-ish type icon (kimi/opencode/web), temp-tab badge.
+  dot, favicon-ish type icon (opencode/DSH/web), temp-tab badge.
 - **Banner:** shrink to ~1.5 s hold; skip entirely when switching back to the
   previous server repeatedly.
 - **Theme:** follow system only; consider an in-app override (light/dark) —

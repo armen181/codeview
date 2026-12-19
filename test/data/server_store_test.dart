@@ -16,7 +16,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final servers = [
-      Server(id: '1', name: 'Kimi', url: 'http://a:1'),
+      Server(id: '1', name: 'OpenCode', url: 'http://a:1'),
       Server(id: '2', name: 'OpenCode', url: 'http://b:2'),
     ];
     await store.save(servers);
@@ -34,20 +34,13 @@ void main() {
         type: ServerType.opencode,
         password: 'Test-pass-12',
       ),
-      Server(
-        id: '3',
-        name: 'Kimi',
-        url: 'http://c:3',
-        type: ServerType.kimi,
-        token: 'tok-123',
-      ),
+      Server(id: '3', name: 'DSH', url: 'http://c:3', type: ServerType.dsh),
     ];
     await store.save(servers);
     final loaded = await store.load();
     expect(loaded[0].type, ServerType.opencode);
     expect(loaded[0].password, 'Test-pass-12');
-    expect(loaded[1].type, ServerType.kimi);
-    expect(loaded[1].token, 'tok-123');
+    expect(loaded[1].type, ServerType.dsh);
   });
 
   test('corrupt stored json falls back to empty list', () async {

@@ -102,9 +102,9 @@ void main() {
   test('every skipped PC says why; other servers stay untouched', () {
     const other = Server(
       id: 'k',
-      name: 'Kimi',
+      name: 'VS Code',
       url: 'http://h:1',
-      type: ServerType.kimi,
+      type: ServerType.vscode,
     );
     final plan = planPcImport(
       existing: const [other],

@@ -1,7 +1,7 @@
 # AGENTS.md — codeview
 
 Android-only Flutter app: full-screen webview (flutter_inappwebview) of
-kimi/opencode web UIs, one webview per server, swipe-in drawer to manage
+opencode, DeepSeek Harness (DSH) and VS Code web UIs, one webview per server, swipe-in drawer to manage
 servers. No content modification by design — webviews render pages as served.
 
 ## Environment
@@ -236,7 +236,7 @@ Run (device id defaults to 20d3e710):
 ```bash
 export PATH="$HOME/Documents/flutter/bin:$PATH"
 tool/run_device_suite.sh [device_id]   # all tests + clean APK reinstall
-REAL_SERVER_PASSWORD=... tool/setup_device.sh [device_id]  # write real kimi/opencode servers into prefs + clean reinstall (password never in the repo)
+REAL_SERVER_PASSWORD=... tool/setup_device.sh [device_id]  # write the real opencode server into prefs + clean reinstall (password never in the repo)
 tool/install_clean.sh [device_id]      # just reinstall a launchable debug APK
 AI_API_KEY=sk-... tool/setup_ai.sh [device_id]  # write AI editing settings into prefs (defaults: official DeepSeek, deepseek-chat; override with AI_PROVIDER/AI_MODEL/AI_ENDPOINT)
 ```
@@ -246,7 +246,7 @@ AI_API_KEY=sk-... tool/setup_ai.sh [device_id]  # write AI editing settings into
 > `install_clean.sh`; run it manually after any bare `flutter test -d`.
 
 `setup_real_servers_test.dart` is standalone (not in `all_tests.dart`) —
-it writes the real servers (Kimi Real :58627, OpenCode Real :4096) into
+it writes the real server (OpenCode Real :4096) into
 the device prefs without pumping the app (live webviews corrupt runs).
 `setup_ai_settings_test.dart` is standalone too (writes AI settings,
 called by `tool/setup_ai.sh`).

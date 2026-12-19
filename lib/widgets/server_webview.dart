@@ -27,8 +27,8 @@ const String kOpencodeUsername = 'opencode';
 const String kVscodeUsername = 'vscode';
 
 /// Fixed HTTP Basic username for password-based server types, or null
-/// when the type has no automatic login (kimi uses a token form, plain
-/// web pages authenticate manually via the dialog). For VS Code this is
+/// when the type has no automatic Basic login (DSH signs in with its login
+/// link, `lib/dsh/`; plain web pages authenticate manually via the dialog). For VS Code this is
 /// only a fallback — code-server signs in via its login form (see
 /// `vscode_login.dart`).
 String? basicAuthUsername(ServerType type) {
@@ -37,7 +37,7 @@ String? basicAuthUsername(ServerType type) {
       return kOpencodeUsername;
     case ServerType.vscode:
       return kVscodeUsername;
-    case ServerType.kimi:
+    case ServerType.dsh:
     case ServerType.web:
       return null;
   }
@@ -533,37 +533,6 @@ class ServerWebViewState extends State<ServerWebView> {
     );
   }
 
-  /// Auto-fills the kimi web UI's token login form (best effort).
-  ///
-  /// Kimi's web client is a SPA: on the login screen it shows an input
-  /// with placeholder "Token" and stores the entered value. The input is
-  /// filled with the stored token using React's native setter (so the SPA
-  /// sees the change) and the form is submitted. If the UI ever changes,
-  /// this silently no-ops and the user logs in manually — sessions then
-  /// persist in localStorage either way.
-  void _maybeAutoLoginKimi() {
-    final token = widget.server.token;
-    if (widget.server.type != ServerType.kimi || token == null) return;
-    final escaped = token.replaceAll("'", "\\'");
-    _controller
-        ?.evaluateJavascript(
-          source:
-              '''
-(() => {
-  const el = document.querySelector('input[placeholder="Token"]');
-  if (!el) return;
-  const setter = Object.getOwnPropertyDescriptor(
-    window.HTMLInputElement.prototype, 'value').set;
-  setter.call(el, '$escaped');
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  const btn = document.querySelector('button[type="submit"], form button');
-  if (btn) btn.click();
-})();
-''',
-        )
-        .catchError((Object _) {});
-  }
-
   @override
   Widget build(BuildContext context) {
     if (!_vscodeSessionReady) {
@@ -611,7 +580,6 @@ class ServerWebViewState extends State<ServerWebView> {
           onLoadStop: (controller, url) {
             widget.onLoadProgress?.call(100);
             if (!_loadFailed) lastLoadedAt = DateTime.now();
-            _maybeAutoLoginKimi();
             _applyPcModeViewport();
             _applyCryptoSubtlePolyfill();
             _applySafeAreaTopFix();

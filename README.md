@@ -1,8 +1,8 @@
 # codeview
 
 An Android app for working with coding agents from your phone. It opens the
-web UIs of your **opencode**, **Kimi Code** and **VS Code (code-server)**
-servers full screen, one per server, and adds what a phone is missing:
+web UIs of your **opencode**, **DeepSeek Harness (DSH)** and **VS Code
+(code-server)** servers full screen, one per server, and adds what a phone is missing:
 push-to-talk dictation, an AI assistant that edits what you dictated, a VPN
 client, and a native client for [GoProxy](https://github.com/armen181/go-proxy).
 
@@ -35,7 +35,8 @@ phone (allow installing from your browser or file manager when Android asks).
   served. Swipe right from the top area to open the server list, swipe at
   the bottom to move to the next server.
 - Server types: **opencode** (HTTP Basic login, filled in automatically),
-  **Kimi Code** (token), **VS Code / code-server** (password form login) and
+  **DSH** (DeepSeek Harness; signs in with DSH's login link, renewed through
+  GoProxy by itself), **VS Code / code-server** (password form login) and
   plain web pages.
 - The left menu lists the servers one per line (name and address); the ⋮
   menu (or a long-press) edits, copies the address or deletes. Below the
