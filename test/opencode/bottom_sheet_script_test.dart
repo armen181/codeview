@@ -33,10 +33,10 @@ void main() {
 
   test('only OpenCode servers get the watcher', () {
     for (final type in [ServerType.vscode, ServerType.web]) {
-      expect(opencodeBottomSheetScript(type), isNull);
+      expect(bottomSheetScriptFor(type), isNull);
     }
     expect(
-      opencodeBottomSheetScript(ServerType.opencode),
+      bottomSheetScriptFor(ServerType.opencode),
       buildBottomSheetWatchScript(),
     );
   });

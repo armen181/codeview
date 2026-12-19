@@ -1,21 +1,13 @@
 import 'dart:convert';
 
 import 'package:codeview/opencode/composer_script.dart';
+import 'package:codeview/pages/page_profile.dart';
 
-/// Selector of the OpenCode chat composer's editable element.
-///
-/// Current opencode renders `<form data-component=composer>` →
-/// `<div data-component=composer-scroll>` → `<div
-/// data-component=composer-editor role=textbox contenteditable>`; the
-/// placeholder is a SIBLING of the editor, so the editor's textContent is
-/// only the user's text. Older opencode versions (still running on some
-/// servers) render `div[data-component="prompt-input"]` instead — both
-/// match, and only one exists on a page.
-const String kOpencodeComposerSelector =
-    'div[data-component="composer-editor"], '
-    'div[data-component="prompt-input"]';
+export 'package:codeview/pages/page_profile.dart'
+    show kOpencodeComposerSelector;
 
-/// Builds the JavaScript that inserts [text] into the OpenCode composer.
+/// Builds the JavaScript that inserts [text] into the chat composer
+/// ([composerSelector]: the page profile's; opencode's by default).
 ///
 /// The composer is a contenteditable div, so insertion goes through the
 /// DOM Selection API + `document.execCommand('insertText')` (Chromium
@@ -39,6 +31,7 @@ String buildInsertScript({
   bool replace = false,
   bool keepFocus = true,
   bool autoSend = false,
+  String composerSelector = kOpencodeComposerSelector,
 }) {
   final encoded = jsonEncode(text);
   // Replace = select everything and let insertText overwrite the
@@ -59,7 +52,7 @@ String buildInsertScript({
       : '';
   return '''
 (() => {
-  const el = document.querySelector('$kOpencodeComposerSelector');
+  const el = document.querySelector('$composerSelector');
   if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
   // codeview's own focus passes the composer focus guard
   // (composer_script.dart).

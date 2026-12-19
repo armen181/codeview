@@ -1,21 +1,20 @@
 import 'package:codeview/models/server.dart';
+import 'package:codeview/pages/page_profile.dart';
+
+export 'package:codeview/pages/page_profile.dart' show kOpenBottomSheetSelector;
 
 /// JavaScript handler name the watcher reports through (ServerWebView
-/// registers it for OpenCode servers).
+/// registers it for pages whose profile has a sheet selector).
 const String kBottomSheetHandler = 'codeviewBottomSheet';
 
-/// opencode's bottom sheets ("More…", the model picker, …) are one
-/// shared drawer: `[data-slot="mobile-drawer-content"]`, marked
-/// `data-closing` / `data-closed` while it animates away.
-const String kOpenBottomSheetSelector =
-    '[data-slot="mobile-drawer-content"]:not([data-closing]):not([data-closed])';
-
-/// Builds the READ-ONLY watcher that tells the app whether an opencode
-/// bottom sheet is open (so the PTT dock can slide out of its way). It
+/// Builds the READ-ONLY watcher that tells the app whether a menu or
+/// sheet matching [selector] (opencode's by default) is open (so the PTT dock can slide out of its way). It
 /// only reads the DOM — never changes it — installs itself once per page,
 /// and batches checks per animation frame (opencode mutates the DOM
 /// constantly while an agent streams).
-String buildBottomSheetWatchScript() =>
+String buildBottomSheetWatchScript([
+  String selector = kOpenBottomSheetSelector,
+]) =>
     '''
 (() => {
   if (window.__codeviewSheetWatch) return;
@@ -24,7 +23,7 @@ String buildBottomSheetWatchScript() =>
   let queued = false;
   const check = () => {
     queued = false;
-    const open = !!document.querySelector('$kOpenBottomSheetSelector');
+    const open = !!document.querySelector('$selector');
     if (open === last) return;
     last = open;
     if (window.flutter_inappwebview) {
@@ -45,7 +44,9 @@ String buildBottomSheetWatchScript() =>
 })();
 ''';
 
-/// The watcher for a server of [type], or null when it is not an
-/// OpenCode UI (other pages are never touched).
-String? opencodeBottomSheetScript(ServerType type) =>
-    type == ServerType.opencode ? buildBottomSheetWatchScript() : null;
+/// The watcher for a server of [type], or null when its page profile has
+/// no sheet selector (other pages are never touched).
+String? bottomSheetScriptFor(ServerType type) {
+  final selector = pageProfileFor(type)?.sheetSelector;
+  return selector == null ? null : buildBottomSheetWatchScript(selector);
+}

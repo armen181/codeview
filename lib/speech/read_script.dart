@@ -1,16 +1,17 @@
 import 'dart:convert';
 
-import 'package:codeview/speech/insert_script.dart';
+import 'package:codeview/pages/page_profile.dart';
 
-/// Builds the JavaScript that reads the current text of the OpenCode
-/// composer (read-only — the page is never modified by this script).
+/// Builds the JavaScript that reads the current text of the chat composer
+/// ([composerSelector]: the page profile's; opencode's by default) —
+/// read-only, the page is never modified by this script.
 ///
 /// Returns a JSON string `{ok, text}` (or `{ok: false, reason}` when the
 /// composer is not on the page), mirroring the insert script's shape.
-String buildReadScript() {
+String buildReadScript({String composerSelector = kOpencodeComposerSelector}) {
   return '''
 (() => {
-  const el = document.querySelector('$kOpencodeComposerSelector');
+  const el = document.querySelector('$composerSelector');
   if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
   return JSON.stringify({ok: true, text: el.textContent});
 })();

@@ -1,8 +1,8 @@
 import 'package:codeview/models/server.dart';
-import 'package:codeview/speech/insert_script.dart';
+import 'package:codeview/pages/page_profile.dart';
 
-/// opencode's touch bar (`+ / @ !`, Send/Stop) on touch screens.
-const String kOpencodeTouchBarSelector = '[data-slot="composer-touch-bar"]';
+export 'package:codeview/pages/page_profile.dart'
+    show kOpencodeTouchBarSelector;
 
 /// Class set on `<html>` while the composer holds text: the touch bar is
 /// shown only then.
@@ -15,7 +15,8 @@ const String kComposerFocusAllowFlag = '__codeviewAllowComposerFocus';
 /// Id of the helper's single style element.
 const String kComposerStyleId = 'codeview-composer-style';
 
-/// Builds the OpenCode composer helper, installed once per page (document
+/// Builds the composer helper of [profile] (opencode's by default),
+/// installed once per page (document
 /// start, and again after each load — it is idempotent):
 ///
 /// - **No auto-focus.** opencode focuses the composer by itself when a
@@ -31,12 +32,21 @@ const String kComposerStyleId = 'codeview-composer-style';
 ///
 /// The page's content is never changed: only its own style element and
 /// the one class on `<html>`.
-String buildComposerHelperScript() =>
-    '''
+String buildComposerHelperScript([PageProfile profile = kOpencodeProfile]) {
+  final hide = profile.hideUntilTextSelector;
+  final hideRule = hide == null
+      ? ''
+      : '''
+  const style = document.createElement('style');
+  style.id = '$kComposerStyleId';
+  style.appendChild(document.createTextNode(
+    'html:not(.$kComposerHasTextClass) $hide{display:none !important}'));
+  (document.head || document.documentElement).appendChild(style);''';
+  return '''
 (() => {
   if (window.__codeviewComposerHelper) return 'ok';
   window.__codeviewComposerHelper = true;
-  const SEL = '$kOpencodeComposerSelector';
+  const SEL = '${profile.composerSelector}';
   const inComposer = (el) => !!(el && el.closest && el.closest(SEL));
 
   // ---- no auto-focus ----
@@ -58,12 +68,7 @@ String buildComposerHelperScript() =>
 
   // ---- touch bar only while the composer has text ----
   // At document start <html> may not exist yet.
-  const start = () => {
-  const style = document.createElement('style');
-  style.id = '$kComposerStyleId';
-  style.appendChild(document.createTextNode(
-    'html:not(.$kComposerHasTextClass) $kOpencodeTouchBarSelector{display:none !important}'));
-  (document.head || document.documentElement).appendChild(style);
+  const start = () => {$hideRule
   let queued = false;
   const check = () => {
     queued = false;
@@ -89,8 +94,11 @@ String buildComposerHelperScript() =>
   return 'ok';
 })();
 ''';
+}
 
-/// The helper for a server of [type], or null when it is not an OpenCode
-/// UI (other pages are never touched).
-String? opencodeComposerScript(ServerType type) =>
-    type == ServerType.opencode ? buildComposerHelperScript() : null;
+/// The helper for a server of [type], or null when the type has no page
+/// profile (VS Code and plain pages are never touched).
+String? composerHelperScriptFor(ServerType type) {
+  final profile = pageProfileFor(type);
+  return profile == null ? null : buildComposerHelperScript(profile);
+}

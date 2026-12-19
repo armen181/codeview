@@ -45,9 +45,9 @@ void main() {
 
   test('only OpenCode servers get it', () {
     for (final type in [ServerType.vscode, ServerType.web]) {
-      expect(opencodeComposerScript(type), isNull);
+      expect(composerHelperScriptFor(type), isNull);
     }
-    expect(opencodeComposerScript(ServerType.opencode), script);
+    expect(composerHelperScriptFor(ServerType.opencode), script);
   });
 
   test('codeview\'s insert is allowed to focus the composer', () {

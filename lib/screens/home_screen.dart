@@ -23,6 +23,7 @@ import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_screen.dart';
 import 'package:codeview/models/bookmark.dart';
 import 'package:codeview/models/server.dart';
+import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/platform/app_restart.dart' as app_restart;
 import 'package:codeview/platform/screen_awake.dart';
 import 'package:codeview/screens/server_form_sheet.dart';
@@ -268,6 +269,7 @@ class _HomeScreenState extends State<HomeScreen>
     _speech = SpeechController(
       service: _speechService,
       evaluate: _evaluateVoiceScript,
+      composerSelector: () => _composerSelector,
       processResult: _processVoiceResult,
       onError: _showVoiceMessage,
     );
@@ -760,12 +762,19 @@ class _HomeScreenState extends State<HomeScreen>
           VpnConnectionState.disconnected => 'Disconnected',
         };
 
-  /// The mic button is only useful on OpenCode pages (its composer is the
-  /// element we inject into).
-  bool get _voiceButtonVisible =>
-      _voiceEnabled &&
-      _servers.isNotEmpty &&
-      _servers[_activeIndex].type == ServerType.opencode;
+  /// The active page's profile: where dictation and AI editing type, or
+  /// null for pages without a chat composer (VS Code, plain pages).
+  PageProfile? get _activeProfile =>
+      _servers.isEmpty || _activeIndex >= _servers.length
+      ? null
+      : pageProfileFor(_servers[_activeIndex].type);
+
+  String get _composerSelector =>
+      _activeProfile?.composerSelector ?? kOpencodeComposerSelector;
+
+  /// The mic button is only useful on pages with a chat composer (the
+  /// element dictation types into).
+  bool get _voiceButtonVisible => _voiceEnabled && _activeProfile != null;
 
   void _voiceStart([PttMode mode = PttMode.smart]) {
     _pressFeedback();
@@ -814,7 +823,12 @@ class _HomeScreenState extends State<HomeScreen>
     PttMode mode,
   ) async {
     Future<bool> insert() => _evaluateVoiceScript(
-      buildInsertScript(text: text, keepFocus: autoFocus, autoSend: autoSend),
+      buildInsertScript(
+        text: text,
+        keepFocus: autoFocus,
+        autoSend: autoSend,
+        composerSelector: _composerSelector,
+      ),
     );
     switch (routeDictation(
       awaitingVoice: _aiBubble.awaitingVoice,
@@ -923,7 +937,9 @@ class _HomeScreenState extends State<HomeScreen>
     if (_servers.isEmpty || _activeIndex >= _servers.length) return null;
     final server = _servers[_activeIndex];
     final key = _webViewKeys['${server.id}|${server.url}|${server.pcMode}'];
-    return key?.currentState?.evaluateText(buildReadScript());
+    return key?.currentState?.evaluateText(
+      buildReadScript(composerSelector: _composerSelector),
+    );
   }
 
   Future<AiEditOutcome> _analyzeAiEdit(
@@ -967,7 +983,12 @@ class _HomeScreenState extends State<HomeScreen>
   /// message and never grabs focus — an applied edit is for review, not
   /// for firing.
   Future<bool> _applyAiEdit(String text) => _evaluateVoiceScript(
-    buildInsertScript(text: text, replace: true, keepFocus: false),
+    buildInsertScript(
+      text: text,
+      replace: true,
+      keepFocus: false,
+      composerSelector: _composerSelector,
+    ),
   );
 
   Future<AiEditPopupResult> _showAiEditPopup(AiEditPreview preview) async {

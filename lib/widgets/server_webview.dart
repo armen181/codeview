@@ -8,6 +8,7 @@ import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/opencode/bottom_sheet_script.dart';
 import 'package:codeview/opencode/composer_script.dart';
+import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/speech/insert_script.dart';
 import 'package:codeview/speech/read_script.dart';
 import 'package:codeview/utils/basic_auth_guard.dart';
@@ -58,7 +59,7 @@ const int _pcModeViewportWidth = 980;
 /// gets its composer helper (no auto-focus of the message box, touch bar
 /// only while it holds text); other pages get none.
 UnmodifiableListView<UserScript> serverUserScripts(ServerType type) {
-  final source = opencodeComposerScript(type);
+  final source = composerHelperScriptFor(type);
   return UnmodifiableListView([
     if (source != null)
       UserScript(
@@ -486,9 +487,12 @@ class ServerWebViewState extends State<ServerWebView> {
     });
   }
 
-  /// Installs the read-only bottom-sheet watcher (OpenCode pages only).
+  bool get _watchesSheets =>
+      pageProfileFor(widget.server.type)?.sheetSelector != null;
+
+  /// Installs the read-only sheet watcher (pages whose profile has one).
   void _watchBottomSheets() {
-    final source = opencodeBottomSheetScript(widget.server.type);
+    final source = bottomSheetScriptFor(widget.server.type);
     if (source == null || _controller == null) return;
     _controller?.evaluateJavascript(source: source).catchError((Object _) {});
   }
@@ -497,7 +501,7 @@ class ServerWebViewState extends State<ServerWebView> {
   /// text) — also a document-start user script; this repeats it after a
   /// load in case the platform ran no document-start script (idempotent).
   void _applyComposerHelper() {
-    final source = opencodeComposerScript(widget.server.type);
+    final source = composerHelperScriptFor(widget.server.type);
     if (source == null || _controller == null) return;
     _controller?.evaluateJavascript(source: source).catchError((Object _) {});
   }
@@ -640,8 +644,9 @@ class ServerWebViewState extends State<ServerWebView> {
           initialUserScripts: serverUserScripts(widget.server.type),
           onWebViewCreated: (controller) {
             _controller = controller;
-            // The page's bottom-sheet watcher reports here (OpenCode only).
-            if (widget.server.type == ServerType.opencode) {
+            // The page's sheet watcher reports here (pages whose profile
+            // has a sheet selector).
+            if (_watchesSheets) {
               controller.addJavaScriptHandler(
                 handlerName: kBottomSheetHandler,
                 callback: (args) {
@@ -660,7 +665,7 @@ class ServerWebViewState extends State<ServerWebView> {
             _currentUrl = url;
             _setFailed(false);
             // A new page has no sheet open.
-            if (widget.server.type == ServerType.opencode) {
+            if (_watchesSheets) {
               widget.onBottomSheetChanged?.call(false);
             }
           },
