@@ -42,4 +42,8 @@ void main() {
     // No token or ticket is ever baked into the page.
     expect(html, isNot(contains('ticket=')));
   });
+
+  test('a renderer Android stops is handled (the app is not killed)', () {
+    expect(terminalWebViewSettings().useOnRenderProcessGone, isTrue);
+  });
 }

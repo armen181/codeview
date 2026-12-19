@@ -16,29 +16,19 @@ typedef GoProxyConnectFn =
       required String deviceName,
     });
 
-typedef GoProxyLoginFn =
-    Future<GoProxyLogin> Function(
-      String adminUrl,
-      String username,
-      String password,
-    );
-
 /// Imports GoProxy's Remote PCs into codeview's servers (HomeScreen owns
 /// the list). [session] is a WEB session client.
 typedef GoProxyImportFn =
     Future<PcImportPlan> Function(GoProxyClient session, String? adminPassword);
 
-Future<GoProxyLogin> _defaultLogin(String adminUrl, String user, String pw) =>
-    GoProxyClient(adminUrl: adminUrl).login(user, pw);
-
-/// Settings > GoProxy: connect once (admin password used and forgotten),
-/// import the Remote PCs' opencode web UIs, wire AI editing, disconnect.
+/// Settings > GoProxy: connect once (the admin password is kept on the
+/// phone, encrypted, only when "Remember" is ticked), import the Remote
+/// PCs' opencode web UIs, wire AI editing, disconnect.
 class GoProxySettingsTab extends StatefulWidget {
   const GoProxySettingsTab({
     super.key,
     required this.controller,
     this.connect = connectGoProxy,
-    this.login = _defaultLogin,
     this.onImportPcs,
     this.configureAi,
     this.onOpenWebUi,
@@ -51,7 +41,6 @@ class GoProxySettingsTab extends StatefulWidget {
 
   final GoProxyController controller;
   final GoProxyConnectFn connect;
-  final GoProxyLoginFn login;
 
   /// Null hides the import (Settings opened without the server list).
   final GoProxyImportFn? onImportPcs;
@@ -73,6 +62,7 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
   final _password = TextEditingController();
   bool _importPcs = true;
   bool _useForAi = true;
+  bool _rememberPassword = true;
   bool _busy = false;
   bool _showPassword = false;
 
@@ -136,6 +126,7 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
     _password.clear();
     await _gp.setConnection(result.connection);
     _log.add((true, 'Connected — codeview has its own device token'));
+    if (_rememberPassword) await _gp.rememberPassword(password);
     if (_importPcs && widget.onImportPcs != null) {
       await _importWith(
         GoProxyClient(
@@ -168,21 +159,26 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
     }
   }
 
-  Future<void> _reimport() async {
-    final password = await _askAdminPassword();
-    if (password == null || !mounted) return;
-    await _run(() async {
-      final c = _gp.connection;
-      final login = await widget.login(c.adminUrl, c.username, password);
-      await _importWith(
-        GoProxyClient(adminUrl: c.adminUrl, token: login.token),
-        password,
-      );
-    });
-  }
+  /// Re-import with GoProxy's web login: the remembered admin password,
+  /// else asked (see [GoProxyController.withWeb]).
+  Future<void> _reimport() => _run(() async {
+    final plan = await _gp.withWeb(_askWhileIdle, widget.onImportPcs!);
+    if (plan != null) _log.add((true, 'Remote PCs: ${plan.summary}'));
+  });
 
-  Future<String?> _askAdminPassword() =>
-      askGoProxyAdminPassword(context, username: _gp.connection.username);
+  /// The admin-password prompt, with the progress bar hidden while it is
+  /// open (nothing is running until the password is in).
+  Future<GoProxyPassword?> _askWhileIdle() async {
+    setState(() => _busy = false);
+    try {
+      return await askGoProxyAdminPassword(
+        context,
+        username: _gp.connection.username,
+      );
+    } finally {
+      if (mounted) setState(() => _busy = true);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -255,7 +251,7 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
       enableSuggestions: false,
       decoration: InputDecoration(
         labelText: 'Admin password',
-        helperText: 'Used once to create codeview\'s own token — never stored',
+        helperText: 'Creates codeview\'s own token',
         border: const OutlineInputBorder(),
         suffixIcon: IconButton(
           icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
@@ -276,6 +272,16 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
           'that signs in by itself.',
         ),
       ),
+    CheckboxListTile(
+      key: const Key('goproxy-remember-password'),
+      contentPadding: EdgeInsets.zero,
+      value: _rememberPassword,
+      onChanged: (v) => setState(() => _rememberPassword = v ?? false),
+      title: const Text('Remember the admin password on this phone'),
+      subtitle: const Text(
+        'Encrypted. The terminal and PC changes then don\'t ask for it.',
+      ),
+    ),
     CheckboxListTile(
       key: const Key('goproxy-use-ai'),
       contentPadding: EdgeInsets.zero,
@@ -327,9 +333,7 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
           key: 'goproxy-reimport',
           icon: Icons.computer_rounded,
           title: 'Import Remote PCs',
-          subtitle:
-              'Add or update the PCs\' opencode web UIs (asks the admin '
-              'password, not stored).',
+          subtitle: 'Add or update the PCs\' opencode web UIs.',
           onTap: _reimport,
         ),
       _action(
@@ -349,6 +353,29 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
               'web login.',
           onTap: () => widget.onOpenWebUi!(c.adminUrl),
         ),
+      ListTile(
+        contentPadding: EdgeInsets.zero,
+        leading: Icon(
+          _gp.passwordRemembered ? Icons.key_rounded : Icons.key_off_rounded,
+        ),
+        title: Text(
+          _gp.passwordRemembered
+              ? 'Admin password remembered'
+              : 'Admin password not remembered',
+        ),
+        subtitle: Text(
+          _gp.passwordRemembered
+              ? 'Encrypted on this phone; used for the terminal and PC changes.'
+              : 'Asked when a step needs it ("Remember" keeps it).',
+        ),
+        trailing: _gp.passwordRemembered
+            ? TextButton(
+                key: const Key('goproxy-forget-password'),
+                onPressed: _gp.forgetPassword,
+                child: const Text('Forget'),
+              )
+            : null,
+      ),
       const SizedBox(height: 8),
       OutlinedButton.icon(
         key: const Key('goproxy-disconnect'),

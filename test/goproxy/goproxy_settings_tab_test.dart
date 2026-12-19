@@ -28,6 +28,22 @@ class _FakeClient extends GoProxyClient {
   Future<void> revokeDeviceToken(String id) async => revoked.add(id);
 }
 
+class _MemoryVault implements GoProxyPasswordVault {
+  String? saved;
+
+  @override
+  Future<bool> has() async => saved != null;
+
+  @override
+  Future<String?> read() async => saved;
+
+  @override
+  Future<void> write(String password) async => saved = password;
+
+  @override
+  Future<void> clear() async => saved = null;
+}
+
 const _conn = GoProxyConnection(
   adminUrl: 'http://192.168.1.20:4881',
   proxyUrl: 'http://192.168.1.20:4880',
@@ -190,20 +206,26 @@ void main() {
     expect(find.byKey(const Key('goproxy-connect')), findsOneWidget);
   });
 
-  testWidgets('connected: re-import asks the admin password, logs in once, '
-      'never stores it', (tester) async {
+  testWidgets('connected: re-import asks the admin password, logs in once; '
+      'only kept when remembered', (tester) async {
+    final vault = _MemoryVault();
+    String? loginUser, loginPassword, importPassword, importSession;
+    controller = GoProxyController(
+      store: store,
+      clientFor: (_) => client,
+      vault: vault,
+      login: (adminUrl, username, password) async {
+        loginUser = username;
+        loginPassword = password;
+        return const GoProxyLogin(token: 'sess2', mustChangePassword: false);
+      },
+    );
     await store.setGoProxy(_conn);
     await controller.load();
-    String? loginUser, loginPassword, importPassword, importSession;
     await pump(
       tester,
       GoProxySettingsTab(
         controller: controller,
-        login: (adminUrl, username, password) async {
-          loginUser = username;
-          loginPassword = password;
-          return const GoProxyLogin(token: 'sess2', mustChangePassword: false);
-        },
         onImportPcs: (session, adminPassword) async {
           importSession = session.token;
           importPassword = adminPassword;
@@ -217,6 +239,7 @@ void main() {
       find.byKey(const Key('goproxy-admin-password')),
       'pw2',
     );
+    await tester.tap(find.byKey(const Key('goproxy-admin-password-remember')));
     await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
     await tester.pumpAndSettle();
     expect(loginUser, 'admin');
@@ -224,10 +247,104 @@ void main() {
     expect(importSession, 'sess2');
     expect(importPassword, 'pw2');
     expect(find.textContaining('added Office PC'), findsOneWidget);
+    expect(vault.saved, isNull); // "Remember" was unticked
     final prefs = await SharedPreferences.getInstance();
     expect(
       prefs.getKeys().map(prefs.get).whereType<String>(),
       isNot(contains('pw2')),
     );
+  });
+
+  testWidgets('connect remembers the admin password (encrypted) when ticked; '
+      'Forget drops it', (tester) async {
+    final vault = _MemoryVault();
+    controller = GoProxyController(
+      store: store,
+      clientFor: (_) => client,
+      vault: vault,
+    );
+    await controller.load();
+    await pump(
+      tester,
+      GoProxySettingsTab(
+        controller: controller,
+        connect:
+            ({
+              required address,
+              required username,
+              required password,
+              required deviceName,
+            }) async => const GoProxyConnectResult(
+              connection: _conn,
+              sessionToken: 'sess',
+            ),
+        configureAi: (connection) async => 'm',
+      ),
+    );
+    expect(
+      tester
+          .widget<CheckboxListTile>(
+            find.byKey(const Key('goproxy-remember-password')),
+          )
+          .value,
+      isTrue,
+    );
+    await tester.enterText(
+      find.byKey(const Key('goproxy-address')),
+      '192.168.1.20',
+    );
+    await tester.enterText(find.byKey(const Key('goproxy-password')), 'pw');
+    await tester.tap(find.byKey(const Key('goproxy-connect')));
+    await tester.pumpAndSettle();
+    expect(vault.saved, 'pw');
+    expect(find.textContaining('Admin password remembered'), findsOneWidget);
+
+    await tester.ensureVisible(
+      find.byKey(const Key('goproxy-forget-password')),
+    );
+    await tester.tap(find.byKey(const Key('goproxy-forget-password')));
+    await tester.pumpAndSettle();
+    expect(vault.saved, isNull);
+    expect(controller.passwordRemembered, isFalse);
+    expect(
+      find.textContaining('Admin password not remembered'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('connect with "remember" unticked keeps nothing', (tester) async {
+    final vault = _MemoryVault();
+    controller = GoProxyController(
+      store: store,
+      clientFor: (_) => client,
+      vault: vault,
+    );
+    await controller.load();
+    await pump(
+      tester,
+      GoProxySettingsTab(
+        controller: controller,
+        connect:
+            ({
+              required address,
+              required username,
+              required password,
+              required deviceName,
+            }) async => const GoProxyConnectResult(
+              connection: _conn,
+              sessionToken: 'sess',
+            ),
+        configureAi: (connection) async => 'm',
+      ),
+    );
+    await tester.enterText(
+      find.byKey(const Key('goproxy-address')),
+      '192.168.1.20',
+    );
+    await tester.enterText(find.byKey(const Key('goproxy-password')), 'pw');
+    await tester.tap(find.byKey(const Key('goproxy-remember-password')));
+    await tester.tap(find.byKey(const Key('goproxy-connect')));
+    await tester.pumpAndSettle();
+    expect(vault.saved, isNull);
   });
 }

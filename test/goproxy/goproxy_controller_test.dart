@@ -26,6 +26,22 @@ class _FakeClient extends GoProxyClient {
   Future<void> revokeDeviceToken(String id) async => revoked.add(id);
 }
 
+class _MemoryVault implements GoProxyPasswordVault {
+  String? saved;
+
+  @override
+  Future<bool> has() async => saved != null;
+
+  @override
+  Future<String?> read() async => saved;
+
+  @override
+  Future<void> write(String password) async => saved = password;
+
+  @override
+  Future<void> clear() async => saved = null;
+}
+
 const _conn = GoProxyConnection(
   adminUrl: 'http://gp:4881',
   proxyUrl: 'http://gp:4880',
@@ -151,9 +167,9 @@ void main() {
 
     test('asks once, then reuses the session in memory', () async {
       var asked = 0;
-      Future<String?> ask() async {
+      Future<GoProxyPassword?> ask() async {
         asked++;
-        return 'pw';
+        return const GoProxyPassword('pw');
       }
 
       final first = await c.withWeb(ask, (web, password) async => web.token);
@@ -183,18 +199,21 @@ void main() {
     test(
       '"password required" asks again and re-runs with the password',
       () async {
-        await c.withWeb(() async => 'pw', (web, password) async => 0);
+        await c.withWeb(
+          () async => const GoProxyPassword('pw'),
+          (web, password) async => 0,
+        );
         final seen = <String?>[];
-        final result = await c.withWeb(() async => 'pw2', (
-          web,
-          password,
-        ) async {
-          seen.add(password);
-          if (password == null) {
-            throw const GoProxyException(401, 'password required');
-          }
-          return 'ok';
-        });
+        final result = await c.withWeb(
+          () async => const GoProxyPassword('pw2'),
+          (web, password) async {
+            seen.add(password);
+            if (password == null) {
+              throw const GoProxyException(401, 'password required');
+            }
+            return 'ok';
+          },
+        );
         expect(result, 'ok');
         expect(seen, [null, 'pw2']);
         expect(logins, ['admin:pw']); // the session itself was fine
@@ -202,9 +221,15 @@ void main() {
     );
 
     test('an expired session logs in again once', () async {
-      await c.withWeb(() async => 'pw', (web, password) async => 0);
+      await c.withWeb(
+        () async => const GoProxyPassword('pw'),
+        (web, password) async => 0,
+      );
       final tokens = <String>[];
-      final result = await c.withWeb(() async => 'pw', (web, password) async {
+      final result = await c.withWeb(() async => const GoProxyPassword('pw'), (
+        web,
+        password,
+      ) async {
         tokens.add(web.token);
         if (web.token == 'sess1') {
           throw const GoProxyException(401, 'Invalid admin token.');
@@ -217,15 +242,170 @@ void main() {
 
     test('a wrong password is reported, not looped', () async {
       await expectLater(
-        c.withWeb(() async => 'bad', (web, password) async => 0),
+        c.withWeb(
+          () async => const GoProxyPassword('bad'),
+          (web, password) async => 0,
+        ),
         throwsA(isA<GoProxyException>()),
       );
       expect(logins, ['admin:bad']);
       expect(c.hasWebSession, isFalse);
     });
 
+    group('remembered admin password', () {
+      late _MemoryVault vault;
+
+      GoProxyController withVault() => GoProxyController(
+        store: store,
+        clientFor: (_) => _FakeClient(_state()),
+        vault: vault,
+        login: (adminUrl, user, password) async {
+          logins.add('$user:$password');
+          if (password == 'bad' || password == 'old') {
+            throw const GoProxyException(401, 'Invalid token.');
+          }
+          return GoProxyLogin(
+            token: 'sess${logins.length}',
+            mustChangePassword: false,
+          );
+        },
+      );
+
+      Future<GoProxyPassword?> never() async {
+        fail('must not ask: the remembered password is right');
+      }
+
+      setUp(() => vault = _MemoryVault());
+
+      test('is used instead of asking, after an app restart too', () async {
+        vault.saved = 'pw';
+        final gp = withVault();
+        await gp.load();
+        expect(gp.passwordRemembered, isTrue);
+        final token = await gp.withWeb(never, (web, password) async {
+          return web.token;
+        });
+        expect(token, 'sess1');
+        expect(logins, ['admin:pw']);
+      });
+
+      test('answers the 10-minute re-check (terminal) without asking', () {
+        return () async {
+          vault.saved = 'pw';
+          final gp = withVault();
+          await gp.load();
+          await gp.withWeb(never, (web, password) async => 0); // a session
+          final seen = <String?>[];
+          final ticket = await gp.withWeb(never, (web, password) async {
+            seen.add(password);
+            if (password == null) {
+              throw const GoProxyException(401, 'password required');
+            }
+            return 'ticket';
+          });
+          expect(ticket, 'ticket');
+          expect(seen, [null, 'pw']);
+        }();
+      });
+
+      test('a typed password is kept only when the user asks', () async {
+        final gp = withVault();
+        await gp.load();
+        await gp.withWeb(
+          () async => const GoProxyPassword('pw'),
+          (web, password) async => 0,
+        );
+        expect(vault.saved, isNull);
+        expect(gp.passwordRemembered, isFalse);
+
+        final gp2 = withVault();
+        await gp2.load();
+        await gp2.withWeb(
+          () async => const GoProxyPassword('pw', remember: true),
+          (web, password) async => 0,
+        );
+        expect(vault.saved, 'pw');
+        expect(gp2.passwordRemembered, isTrue);
+      });
+
+      test('a wrong typed password is never kept', () async {
+        final gp = withVault();
+        await gp.load();
+        await expectLater(
+          gp.withWeb(
+            () async => const GoProxyPassword('bad', remember: true),
+            (web, password) async => 0,
+          ),
+          throwsA(isA<GoProxyException>()),
+        );
+        expect(vault.saved, isNull);
+      });
+
+      test('an out-of-date one is forgotten at once and the user asked '
+          '(one failed login: GoProxy locks after 5)', () async {
+        vault.saved = 'old';
+        final gp = withVault();
+        await gp.load();
+        var asked = 0;
+        final token = await gp.withWeb(() async {
+          asked++;
+          return const GoProxyPassword('pw', remember: true);
+        }, (web, password) async => web.token);
+        expect(token, isNotNull);
+        expect(asked, 1);
+        expect(logins, ['admin:old', 'admin:pw']);
+        expect(vault.saved, 'pw');
+      });
+
+      test('one the terminal re-check rejects is forgotten too', () async {
+        vault.saved = 'pw';
+        final gp = withVault();
+        await gp.load();
+        await gp.withWeb(never, (web, password) async => 0); // a session
+        final seen = <String?>[];
+        final ticket = await gp.withWeb(
+          () async => const GoProxyPassword('new'),
+          (web, password) async {
+            seen.add(password);
+            if (password == null) {
+              throw const GoProxyException(401, 'password required');
+            }
+            if (password == 'pw') {
+              throw const GoProxyException(401, 'wrong password');
+            }
+            return 'ticket';
+          },
+        );
+        expect(ticket, 'ticket');
+        expect(seen, [null, 'pw', 'new']);
+        expect(vault.saved, isNull);
+        expect(gp.passwordRemembered, isFalse);
+      });
+
+      test('disconnect forgets it', () async {
+        vault.saved = 'pw';
+        final gp = withVault();
+        await gp.load();
+        await gp.disconnect();
+        expect(vault.saved, isNull);
+        expect(gp.passwordRemembered, isFalse);
+      });
+
+      test('forgetPassword clears it', () async {
+        vault.saved = 'pw';
+        final gp = withVault();
+        await gp.load();
+        await gp.forgetPassword();
+        expect(vault.saved, isNull);
+        expect(gp.passwordRemembered, isFalse);
+      });
+    });
+
     test('disconnect forgets the web session', () async {
-      await c.withWeb(() async => 'pw', (web, password) async => 0);
+      await c.withWeb(
+        () async => const GoProxyPassword('pw'),
+        (web, password) async => 0,
+      );
       expect(c.hasWebSession, isTrue);
       await c.disconnect();
       expect(c.hasWebSession, isFalse);

@@ -15,6 +15,7 @@ import 'package:codeview/data/server_store.dart';
 import 'package:codeview/data/settings_store.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
+import 'package:codeview/goproxy/goproxy_password_vault.dart';
 import 'package:codeview/goproxy/goproxy_import.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
@@ -143,7 +144,10 @@ class _HomeScreenState extends State<HomeScreen>
   /// GoProxy status (drawer row + GoProxy screen); see lib/goproxy/.
   late final GoProxyController _goProxy =
       widget.goProxyController ??
-      GoProxyController(store: widget.settingsStore);
+      GoProxyController(
+        store: widget.settingsStore,
+        vault: SealedGoProxyPasswordVault(store: widget.settingsStore),
+      );
 
   /// The AI assistant bubble next to the PTT dock (thinking pill, confirm
   /// and question cards, Undo toast).

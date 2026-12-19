@@ -6,55 +6,13 @@ import 'package:codeview/models/server.dart';
 import 'package:codeview/widgets/server_webview.dart';
 
 void main() {
-  test('stored opencode password auto-submits with the fixed username', () {
-    final response = autoAuthResponse(
-      storedPassword: 'Test-pass-12',
-      previousFailureCount: 0, // non-Android platforms
-    );
-    expect(response, isNotNull);
-    expect(response!.action, HttpAuthResponseAction.PROCEED);
-    expect(response.username, 'opencode');
-    expect(response.password, 'Test-pass-12');
-  });
+  // When the stored password is submitted: test/utils/basic_auth_guard_test.
 
-  test('Android first challenge carries count 1 and still auto-submits', () {
-    final response = autoAuthResponse(
-      storedPassword: 'Test-pass-12',
-      previousFailureCount: 1, // Android: incremented before the challenge
-    );
-    expect(response, isNotNull);
-    expect(response!.action, HttpAuthResponseAction.PROCEED);
-    expect(response.username, 'opencode');
-  });
-
-  test('session-expiry re-challenge (count 2) still auto-submits', () {
-    final response = autoAuthResponse(
-      storedPassword: 'Test-pass-12',
-      previousFailureCount: 2,
-    );
-    expect(response, isNotNull);
-    expect(response!.action, HttpAuthResponseAction.PROCEED);
-    expect(response.username, 'opencode');
-  });
-
-  test('repeat challenge (wrong stored password) does NOT auto-submit', () {
-    final response = autoAuthResponse(
-      storedPassword: 'Test-pass-12',
-      previousFailureCount: 3,
-    );
-    expect(response, isNull);
-  });
-
-  test('vscode password auto-submits with the vscode username', () {
-    final response = autoAuthResponse(
-      storedPassword: 'Test-pass-12',
-      previousFailureCount: 1,
-      username: kVscodeUsername,
-    );
-    expect(response, isNotNull);
-    expect(response!.action, HttpAuthResponseAction.PROCEED);
-    expect(response.username, 'vscode');
-    expect(response.password, 'Test-pass-12');
+  test('a renderer Android stops is handled (the app is not killed)', () {
+    for (final pcMode in [false, true]) {
+      final settings = serverWebViewSettings(pcMode: pcMode, textZoom: 100);
+      expect(settings.useOnRenderProcessGone, isTrue);
+    }
   });
 
   test('basicAuthUsername maps password types, null otherwise', () {
@@ -62,13 +20,6 @@ void main() {
     expect(basicAuthUsername(ServerType.vscode), 'vscode');
     expect(basicAuthUsername(ServerType.kimi), isNull);
     expect(basicAuthUsername(ServerType.web), isNull);
-  });
-
-  test('missing password never auto-submits', () {
-    expect(
-      autoAuthResponse(storedPassword: null, previousFailureCount: 0),
-      isNull,
-    );
   });
 
   test('untrusted certificates: LAN hosts proceed in every tab, a public '

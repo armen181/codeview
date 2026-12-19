@@ -43,6 +43,18 @@ flutter build apk --debug
   fetches bypass `onReceivedSslError`, so only platform-level trust loads
   them.
 - Webviews must never inject JS, rewrite URLs, or reformat content.
+- HTTP Basic auto-login (opencode, VS Code): `BasicAuthGuard`
+  (`lib/utils/basic_auth_guard.dart`) decides — NEVER the plugin's
+  `previousFailureCount` (on Android one static counter for all webviews,
+  reset only by a page load: a long opencode session's re-challenges added
+  up and the third opened the password dialog with a right password). The
+  stored password is submitted on every challenge; a burst (>2 within
+  10 s) checks it once against the server directly (`checkBasicAuth`):
+  401 → the dialog. Only ever sent to the configured server's host.
+- Webview renderer death is handled (`useOnRenderProcessGone` +
+  `onRenderProcessGone`, server pages and the terminal): unhandled,
+  Android kills the WHOLE app when it stops a renderer. The view is
+  rebuilt.
 - Sessions: live in the app-wide cookie jar (flutter_inappwebview 6.1.5 has no
   per-server data stores). Known limitation: two cookie-auth servers on the
   same host share cookies; revisit when inappwebview 7.x ships.
@@ -116,13 +128,21 @@ flutter build apk --debug
   `docs/API.md`). Admin API on :4881, proxy on :4880 (`parseGoProxyAddress`
   derives both from a bare host). Connect = ONE web login
   (`POST /api/auth/login {username,password}` → `{session}`) that mints
-  codeview's own device token (`POST /api/tokens`, `gpx_…`); only the
-  addresses, admin user name and that token are stored — NEVER the admin
-  password. Device token: state, stats, providers, failed, sessions,
+  codeview's own device token (`POST /api/tokens`, `gpx_…`). Stored: the
+  addresses, admin user name, that token, and — only when the user ticks
+  "Remember on this phone" (default on, in the connect form and the
+  password prompt) — the admin password ENCRYPTED with an Android Keystore
+  AES-GCM key (`SecretBox.kt` / `lib/data/secret_box.dart`,
+  `goproxy_password_vault.dart`; never plain text, unreadable after a
+  restore elsewhere). `withWeb` uses it before asking; one GoProxy
+  rejects is forgotten AT ONCE and the user asked (wrong passwords count
+  toward GoProxy's login lockout: never retry it). Forget: Settings →
+  GoProxy; Disconnect forgets it too. Device token: state, stats, providers, failed, sessions,
   machines (read), routing pause, clear errors, session pause/resume, API
   users. Web login ONLY (403 "web login required" for a device token):
-  Remote-PC writes, `webui/password`, MCP, opencode sign-ins — codeview
-  asks the admin password for those, uses it once, forgets it. Import
+  Remote-PC writes, `webui/password`, MCP, opencode sign-ins, the
+  terminal (plus GoProxy's 10-minute password re-check) — codeview uses
+  the remembered admin password, else asks. Import
   (`goproxy_import.dart`): PCs whose opencode web UI is openable
   (confirmed, checked, online, `webUIHost` 0.0.0.0, `webUIOn`) become
   OpenCode servers `http://host:<webUIPort|49374>` with the web UI
@@ -137,7 +157,12 @@ flutter build apk --debug
   GoProxy at `/vendor/xterm/`, ticket fetched natively — the terminal page
   is codeview's OWN page, not a server page). Web-login steps go through
   `GoProxyController.withWeb` (session in MEMORY only; "password required"
-  → ask + resend with `password`). Live updates: `GET /api/events` with
+  → remembered password or ask + resend with `password`). An open
+  terminal holds `BackgroundKeepAlive` (`lib/platform/keep_alive.dart` →
+  `KeepAliveService.kt`, foreground service type specialUse, quiet
+  "Terminal open: …" notification) so Android's background cleaner
+  (seen: exit reason KILL BACKGROUND) does not close it; GoProxy itself
+  still closes a terminal idle for 30 minutes. Live updates: `GET /api/events` with
   the device token while the GoProxy screen is open. Its netguard rejects
   Host names it doesn't know (421): connect by the PC's LAN IP. Tests:
   `test/goproxy/` (fakes subclass `GoProxyClient`; tests using real
@@ -210,8 +235,8 @@ called by `tool/setup_ai.sh`).
 for HTTP Basic auto-login. The mock's `/authpage` models a session-expiry
 re-challenge (401 twice, then accept); the test proves the stored opencode
 password auto-submits across both challenges (page renders, no manual
-dialog) and that a wrong stored password surfaces the manual dialog after
-the 3-challenge cap instead of looping.
+dialog) and that a wrong stored password surfaces the manual dialog (the
+direct check gets 401) instead of looping.
 
 `ptt_long_hold_test.dart` is standalone (not in `all_tests.dart`): holds
 the PTT button for 35 real seconds and asserts the session stays listening

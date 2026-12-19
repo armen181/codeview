@@ -13,13 +13,12 @@ import 'steps/webview_steps.dart';
 /// (the mock's /authpage models a server-side session expiry). The stored
 /// password must be auto-submitted across both challenges — only the
 /// manual [HttpAuthDialog] may appear when the stored password is
-/// genuinely wrong (after the 3-challenge cap), never when it is right.
+/// genuinely wrong (the server rejects it when checked directly, see
+/// BasicAuthGuard), never when it is right.
 ///
-/// TEST ORDER MATTERS: flutter_inappwebview keeps the HTTP-auth failure
-/// count in a process-wide static that resets only on a successful page
-/// load. The wrong-password test ends on the manual dialog (no page load),
-/// so it must run LAST — any auto-login test after it would inherit a
-/// count >= 3 and skip auto-submit.
+/// The app no longer uses flutter_inappwebview's failure count (a
+/// process-wide static that resets only on a page load), so the order of
+/// these tests no longer matters; the wrong-password test still runs last.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -92,7 +91,7 @@ void main() {
   );
 
   testWidgets(
-    'wrong stored password surfaces the manual dialog (challenge cap)',
+    'wrong stored password surfaces the manual dialog (no loop)',
     timeout: const Timeout(Duration(minutes: 3)),
     (tester) async {
       const password = 'secret123';
@@ -109,8 +108,9 @@ void main() {
       );
       addTearDown(h.dispose);
 
-      // Auto-submit keeps retrying the wrong password until the 3-challenge
-      // cap, THEN the manual dialog must appear (no infinite loop).
+      // The wrong password is submitted, re-challenged at once, checked
+      // against the server directly (401), THEN the manual dialog must
+      // appear (no infinite loop).
       await h.pumpUntil(
         () => find.byType(HttpAuthDialog).evaluate().isNotEmpty,
         timeout: const Duration(seconds: 30),

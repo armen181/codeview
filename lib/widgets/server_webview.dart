@@ -9,6 +9,7 @@ import 'package:codeview/opencode/bottom_sheet_script.dart';
 import 'package:codeview/opencode/composer_script.dart';
 import 'package:codeview/speech/insert_script.dart';
 import 'package:codeview/speech/read_script.dart';
+import 'package:codeview/utils/basic_auth_guard.dart';
 import 'package:codeview/utils/tls_trust.dart';
 import 'package:codeview/utils/urls.dart';
 import 'package:codeview/vscode/vscode_login.dart';
@@ -66,28 +67,23 @@ UnmodifiableListView<UserScript> serverUserScripts(ServerType type) {
   ]);
 }
 
-/// Decides the response to a Basic auth challenge.
-///
-/// The stored password is auto-submitted on every 401 challenge,
-/// including re-challenges after a server-side session expiry. The cap at
-/// 3 prevents an infinite loop when the stored password is genuinely wrong
-/// — in that case the manual dialog must surface instead. Note Android's
-/// plugin increments the failure count BEFORE building the challenge, so
-/// the first challenge already carries count 1 (other platforms pass 0).
-HttpAuthResponse? autoAuthResponse({
-  required String? storedPassword,
-  required int previousFailureCount,
-  String username = kOpencodeUsername,
-}) {
-  if (storedPassword != null && previousFailureCount < 3) {
-    return HttpAuthResponse(
-      action: HttpAuthResponseAction.PROCEED,
-      username: username,
-      password: storedPassword,
-    );
-  }
-  return null;
-}
+/// The settings every server webview is created with (and updated to for
+/// zoom changes): pinch disabled (the drawer percentage stays truthful),
+/// the per-server text size, the desktop user-agent + fit-to-width layout
+/// in PC mode, and renderer-death handling — unhandled, Android kills the
+/// whole app when it stops a webview renderer (memory pressure while in
+/// the background).
+InAppWebViewSettings serverWebViewSettings({
+  required bool pcMode,
+  required int textZoom,
+}) => InAppWebViewSettings(
+  supportZoom: false,
+  useWideViewPort: true,
+  loadWithOverviewMode: pcMode,
+  userAgent: pcMode ? kDesktopUserAgent : null,
+  textZoom: textZoom,
+  useOnRenderProcessGone: true,
+);
 
 /// Decides an HTTPS certificate error from [host] inside [server]'s
 /// webview: proceed on private networks (LAN servers commonly self-sign)
@@ -168,6 +164,18 @@ class ServerWebViewState extends State<ServerWebView> {
   InAppWebViewController? _controller;
   bool _loadFailed = false;
 
+  /// Answers Basic auth challenges with the stored password (or not).
+  late final BasicAuthGuard _authGuard = BasicAuthGuard(
+    serverHost: Uri.tryParse(widget.server.url)?.host ?? '',
+    check: (username, password) =>
+        checkBasicAuth(Uri.parse(widget.server.url), username, password),
+  );
+
+  /// Bumped when Android stopped the renderer: a new platform view is
+  /// created (keyed by this), loading [_restartUrl].
+  int _generation = 0;
+  Uri? _restartUrl;
+
   /// False while the code-server session login is in flight — the first
   /// page load waits for it so the session cookie is already in the jar
   /// (otherwise the IDE would bounce to the login form first).
@@ -221,15 +229,10 @@ class ServerWebViewState extends State<ServerWebView> {
         .catchError((Object _) {});
   }
 
-  /// The full settings for this webview — keeps pinch disabled (the
-  /// drawer percentage stays truthful), applies the per-server text size,
-  /// and switches to a desktop user-agent + fit-to-width layout in PC
-  /// mode. Reused for creation and for the zoom updates.
-  InAppWebViewSettings _settingsFor({int? textZoom}) => InAppWebViewSettings(
-    supportZoom: false,
-    useWideViewPort: true,
-    loadWithOverviewMode: widget.pcMode,
-    userAgent: widget.pcMode ? kDesktopUserAgent : null,
+  /// The full settings for this webview ([serverWebViewSettings]) —
+  /// reused for creation and for the zoom updates.
+  InAppWebViewSettings _settingsFor({int? textZoom}) => serverWebViewSettings(
+    pcMode: widget.pcMode,
     textZoom: textZoom ?? ((widget.controls?.zoom ?? 1.0) * 100).round(),
   );
 
@@ -444,6 +447,19 @@ class ServerWebViewState extends State<ServerWebView> {
         .catchError((Object _) {});
   }
 
+  /// Android stopped this page's renderer (memory pressure while the app
+  /// was in the background, or a renderer crash). Handled, the app lives
+  /// on: the view is rebuilt and loads the page it showed (the session
+  /// cookies and the HTTP auth cache live in the app, not the renderer).
+  void _rendererGone() {
+    if (!mounted) return;
+    setState(() {
+      _controller = null;
+      _restartUrl = _currentUrl;
+      _generation++;
+    });
+  }
+
   void _setFailed(bool failed) {
     if (mounted && failed != _loadFailed) setState(() => _loadFailed = failed);
   }
@@ -453,28 +469,33 @@ class ServerWebViewState extends State<ServerWebView> {
   /// The server answers 401 + WWW-Authenticate: Basic; without a handler
   /// the platform WebView cancels the challenge and the page fails with
   /// ERR_HTTP_RESPONSE_CODE_FAILURE. The stored password is submitted
-  /// automatically (the username is fixed per server type) on the first
-  /// challenge; on a repeat challenge (wrong password) or when none is
-  /// configured, a manual-login dialog is shown. A manual sign-in is
-  /// persisted back into the server configuration via [onManualAuth] so
-  /// future sessions auto-login (the username field is pre-filled — its
-  /// value is fixed per type and never stored).
+  /// automatically (the username is fixed per server type) — on every
+  /// challenge of a session, however long ([BasicAuthGuard]); when the
+  /// server rejects it, or none is configured, a manual-login dialog is
+  /// shown. A manual sign-in is persisted back into the server
+  /// configuration via [onManualAuth] so future sessions auto-login (the
+  /// username field is pre-filled — its value is fixed per type and never
+  /// stored).
   Future<HttpAuthResponse?> _onHttpAuthRequest(
     InAppWebViewController controller,
     URLAuthenticationChallenge challenge,
   ) async {
-    final previousFailures = challenge is HttpAuthenticationChallenge
-        ? challenge.previousFailureCount
-        : 0;
     final username = basicAuthUsername(widget.server.type);
-    final auto = username != null
-        ? autoAuthResponse(
-            storedPassword: widget.server.password,
-            previousFailureCount: previousFailures,
-            username: username,
-          )
-        : null;
-    if (auto != null) return auto;
+    final stored = widget.server.password;
+    if (username != null &&
+        stored != null &&
+        stored.isNotEmpty &&
+        await _authGuard.shouldSubmit(
+          host: challenge.protectionSpace.host,
+          username: username,
+          password: stored,
+        )) {
+      return HttpAuthResponse(
+        action: HttpAuthResponseAction.PROCEED,
+        username: username,
+        password: stored,
+      );
+    }
     if (!mounted) return HttpAuthResponse();
     final creds = await showHttpAuthDialog(
       context,
@@ -531,11 +552,14 @@ class ServerWebViewState extends State<ServerWebView> {
     return Stack(
       children: [
         InAppWebView(
+          key: ValueKey(_generation),
           // Navigation happens only through the first-load path: HomeScreen
           // keys this widget by server id|url, so a URL edit recreates the
           // view instead of re-navigating it (re-loading a live platform
           // view can be silently dropped).
-          initialUrlRequest: URLRequest(url: WebUri(widget.server.url)),
+          initialUrlRequest: URLRequest(
+            url: WebUri((_restartUrl ?? widget.server.url).toString()),
+          ),
           initialSettings: _settingsFor(),
           initialUserScripts: serverUserScripts(widget.server.type),
           onWebViewCreated: (controller) {
@@ -583,6 +607,7 @@ class ServerWebViewState extends State<ServerWebView> {
             _setFailed(true);
           },
           onReceivedHttpAuthRequest: _onHttpAuthRequest,
+          onRenderProcessGone: (controller, detail) => _rendererGone(),
           onReceivedServerTrustAuthRequest: (controller, challenge) async =>
               serverTrustResponse(
                 host: challenge.protectionSpace.host,

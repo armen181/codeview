@@ -30,6 +30,8 @@ class MainActivity : FlutterActivity() {
     private val vpnChannel = "codeview/vpn"
     private val displayChannel = "codeview/display"
     private val vpnNotificationChannel = "codeview/vpn-notification"
+    private val secretsChannel = "codeview/secrets"
+    private val keepAliveChannel = "codeview/keepalive"
 
     /** This activity's link for the VPN notification's Disconnect. */
     private var vpnNotificationDart: MethodChannel? = null
@@ -102,6 +104,42 @@ class MainActivity : FlutterActivity() {
             .also {
                 vpnNotificationDart = it
                 VpnNotificationActions.dartChannel = it
+            }
+
+        // Small secrets (the remembered GoProxy admin password), encrypted
+        // with a Keystore key — see SecretBox.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, secretsChannel)
+            .setMethodCallHandler { call, result ->
+                val value = call.arguments as? String
+                when {
+                    value == null -> result.notImplemented()
+                    call.method == "seal" -> try {
+                        result.success(SecretBox.seal(value))
+                    } catch (e: Exception) {
+                        result.error("seal", e.javaClass.simpleName, null)
+                    }
+                    call.method == "open" -> result.success(SecretBox.open(value))
+                    else -> result.notImplemented()
+                }
+            }
+
+        // An open Remote PC terminal keeps the app running in the background
+        // (KeepAliveService; Dart: lib/platform/keep_alive.dart).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, keepAliveChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> try {
+                        KeepAliveService.start(this, call.arguments as? String ?: "Terminal open")
+                        result.success(null)
+                    } catch (e: Exception) {
+                        result.error("start", e.javaClass.simpleName, null)
+                    }
+                    "stop" -> {
+                        KeepAliveService.stop(this)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
             }
 
         // Settings > Display > Keep screen awake. FLAG_KEEP_SCREEN_ON only

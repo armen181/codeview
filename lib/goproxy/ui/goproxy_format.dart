@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'package:codeview/goproxy/goproxy_controller.dart';
+
 String _span(Duration d) {
   if (d.inDays >= 1) return '${d.inDays}d';
   if (d.inHours >= 1) {
@@ -40,50 +42,67 @@ Color quotaColor(double percent, ColorScheme scheme) {
 }
 
 /// Asks GoProxy's admin password for a step that needs its web login.
-/// The value is used once by the caller and never stored.
-Future<String?> askGoProxyAdminPassword(
+/// "Remember on this phone" (on by default) keeps it, encrypted, so the
+/// steps that need it (terminal, Remote-PC changes, …) stop asking.
+Future<GoProxyPassword?> askGoProxyAdminPassword(
   BuildContext context, {
   required String username,
   String action = 'Import',
-}) {
+}) async {
   final field = TextEditingController();
-  return showDialog<String>(
+  var remember = true;
+  GoProxyPassword answer() => GoProxyPassword(field.text, remember: remember);
+  final result = await showDialog<GoProxyPassword>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('GoProxy admin password'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'This step needs GoProxy\'s web login. The password is used once '
-            'and not stored.',
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            key: const Key('goproxy-admin-password'),
-            controller: field,
-            obscureText: true,
-            autofocus: true,
-            decoration: InputDecoration(
-              labelText: 'Password for $username',
-              border: const OutlineInputBorder(),
+    builder: (context) => StatefulBuilder(
+      builder: (context, setState) => AlertDialog(
+        title: const Text('GoProxy admin password'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('This step needs GoProxy\'s web login.'),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('goproxy-admin-password'),
+              controller: field,
+              obscureText: true,
+              autofocus: true,
+              decoration: InputDecoration(
+                labelText: 'Password for $username',
+                border: const OutlineInputBorder(),
+              ),
+              onSubmitted: (_) => Navigator.of(context).pop(answer()),
             ),
-            onSubmitted: (v) => Navigator.of(context).pop(v),
+            const SizedBox(height: 4),
+            CheckboxListTile(
+              key: const Key('goproxy-admin-password-remember'),
+              value: remember,
+              onChanged: (v) => setState(() => remember = v ?? false),
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              dense: true,
+              title: const Text('Remember on this phone'),
+              subtitle: const Text(
+                'Encrypted; forget it in Settings → GoProxy',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('goproxy-admin-password-ok'),
+            onPressed: () => Navigator.of(context).pop(answer()),
+            child: Text(action),
           ),
         ],
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          key: const Key('goproxy-admin-password-ok'),
-          onPressed: () => Navigator.of(context).pop(field.text),
-          child: Text(action),
-        ),
-      ],
     ),
   );
+  // Not disposed: the dialog's exit animation still shows the field.
+  return result;
 }

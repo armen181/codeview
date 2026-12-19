@@ -48,6 +48,7 @@ class SettingsStore {
   static const String _goProxyDeviceTokenKey = 'goproxyDeviceToken';
   static const String _goProxyDeviceTokenIdKey = 'goproxyDeviceTokenId';
   static const String _goProxyUsernameKey = 'goproxyUsername';
+  static const String _goProxyPasswordSealedKey = 'goproxyAdminPasswordSealed';
 
   // ---- Debug overlay ------------------------------------------------------
 
@@ -336,6 +337,26 @@ class SettingsStore {
     await _saveString(_goProxyDeviceTokenKey, connection.deviceToken);
     await _saveString(_goProxyDeviceTokenIdKey, connection.deviceTokenId);
     await _saveString(_goProxyUsernameKey, connection.username);
+  }
+
+  /// GoProxy's admin password ENCRYPTED with the Android Keystore (see
+  /// `goproxy_password_vault.dart`) — this store never sees it in clear.
+  Future<String?> loadGoProxyPasswordSealed() async {
+    final value = await _loadString(_goProxyPasswordSealedKey, '');
+    return value.isEmpty ? null : value;
+  }
+
+  Future<void> setGoProxyPasswordSealed(String? sealed) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (sealed == null || sealed.isEmpty) {
+        await prefs.remove(_goProxyPasswordSealedKey);
+      } else {
+        await prefs.setString(_goProxyPasswordSealedKey, sealed);
+      }
+    } catch (_) {
+      // Storage unavailable: nothing is kept, the password is asked again.
+    }
   }
 
   Future<bool> _loadBool(String key, [bool defaultValue = false]) async {

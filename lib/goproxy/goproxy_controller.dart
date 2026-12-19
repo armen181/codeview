@@ -10,8 +10,32 @@ import 'package:codeview/goproxy/goproxy_connection.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/utils/tls_trust.dart';
 
+/// What the admin-password prompt returns.
+class GoProxyPassword {
+  const GoProxyPassword(this.value, {this.remember = false});
+
+  final String value;
+
+  /// Keep it on this phone (encrypted) so it is not asked again.
+  final bool remember;
+}
+
 /// Asks GoProxy's admin password (null = cancelled).
-typedef GoProxyPasswordPrompt = Future<String?> Function();
+typedef GoProxyPasswordPrompt = Future<GoProxyPassword?> Function();
+
+/// Keeps GoProxy's admin password on the phone when the user chose to
+/// (encrypted with an Android Keystore key: `goproxy_password_vault.dart`).
+abstract class GoProxyPasswordVault {
+  /// Whether one is kept (without decrypting it).
+  Future<bool> has();
+
+  /// The kept password; null when there is none or it cannot be decrypted.
+  Future<String?> read();
+
+  Future<void> write(String password);
+
+  Future<void> clear();
+}
 
 typedef GoProxyLoginCall =
     Future<GoProxyLogin> Function(
@@ -32,6 +56,7 @@ class GoProxyController extends ChangeNotifier {
     GoProxyClient Function(GoProxyConnection connection)? clientFor,
     GoProxyLoginCall? login,
     GoProxyClient Function(String adminUrl, String session)? webClientFor,
+    this._vault,
     this.liveRetry = const Duration(seconds: 3),
     this.liveRefreshGap = const Duration(seconds: 1),
   }) : _clientFor = clientFor ?? _defaultClient,
@@ -54,12 +79,39 @@ class GoProxyController extends ChangeNotifier {
   final GoProxyClient Function(GoProxyConnection) _clientFor;
   final GoProxyLoginCall _login;
   final GoProxyClient Function(String, String) _webClientFor;
+  final GoProxyPasswordVault? _vault;
 
   /// GoProxy web session (24 h absolute, 2 h idle) — MEMORY ONLY, never
-  /// stored; asked for again after an app restart.
+  /// stored; after an app restart a new one is made with the remembered
+  /// admin password, or by asking.
   String? _webSession;
 
   bool get hasWebSession => _webSession != null;
+
+  bool _passwordRemembered = false;
+
+  /// The admin password is kept on this phone (see [GoProxyPasswordVault]).
+  bool get passwordRemembered => _passwordRemembered;
+
+  /// Keeps [password] on this phone for the steps that need it.
+  Future<void> rememberPassword(String password) async {
+    final vault = _vault;
+    if (vault == null || password.isEmpty) return;
+    await vault.write(password);
+    _setRemembered(await vault.has());
+  }
+
+  /// Forgets the kept admin password (it is asked again when needed).
+  Future<void> forgetPassword() async {
+    await _vault?.clear();
+    _setRemembered(false);
+  }
+
+  void _setRemembered(bool value) {
+    if (_passwordRemembered == value) return;
+    _passwordRemembered = value;
+    notifyListeners();
+  }
 
   // ---- live updates (GET /api/events, Server-Sent Events) -----------------
 
@@ -231,6 +283,7 @@ class GoProxyController extends ChangeNotifier {
 
   Future<void> load() async {
     _connection = await store.loadGoProxy();
+    _passwordRemembered = await _vault?.has() ?? false;
     notifyListeners();
   }
 
@@ -254,6 +307,7 @@ class GoProxyController extends ChangeNotifier {
     }
     _webSession = null;
     stopLive();
+    await forgetPassword();
     await setConnection(const GoProxyConnection.none());
   }
 
@@ -261,52 +315,77 @@ class GoProxyController extends ChangeNotifier {
   /// token may not do (Remote-PC changes, terminal, MCP, users' sign-ins,
   /// settings that need the web login). Like GoProxy's own web UI:
   ///
-  /// - no session yet → [ask] the admin password, log in (kept in memory);
-  /// - `401 password required` (the 10-minute re-check) → ask again and
-  ///   re-run with the password, which [action] puts in its request body;
+  /// - no session yet → log in with the admin password;
+  /// - `401 password required` (the 10-minute re-check) → re-run with the
+  ///   password, which [action] puts in its request body;
   /// - session gone (expired, daemon restarted) → log in again, once.
   ///
-  /// Null when the user cancels the prompt. The password is never kept.
+  /// The password is the remembered one when there is one ([ask] is not
+  /// called), else [ask]ed. GoProxy rejecting the remembered one forgets
+  /// it at once and asks instead: never retried, as wrong passwords count
+  /// toward GoProxy's login lockout. A typed one is kept when the user
+  /// ticked "remember" and GoProxy took it. Null when the prompt is
+  /// cancelled.
   Future<T?> withWeb<T>(
     GoProxyPasswordPrompt ask,
     Future<T> Function(GoProxyClient web, String? password) action,
   ) async {
-    String? password;
+    final pw = _PasswordSource(this, ask);
     if (_webSession == null) {
-      password = await ask();
-      if (password == null || password.isEmpty) return null;
-      await _signIn(password);
+      if (!await pw.next()) return null;
+      if (!await _signInWith(pw)) return null;
     }
     var relogged = false;
     while (true) {
       try {
-        return await action(
+        final result = await action(
           _webClientFor(_connection.adminUrl, _webSession!),
-          password,
+          pw.value,
         );
+        await pw.accepted();
+        return result;
       } on GoProxyException catch (e) {
         final msg = e.message.toLowerCase();
-        if (e.status == 401 && msg.contains('password required')) {
-          if (password != null) rethrow;
-          password = await ask();
-          if (password == null || password.isEmpty) return null;
+        final unauthorized = e.status == 401;
+        if (unauthorized && msg.contains('password required')) {
+          if (pw.value != null) rethrow;
+          if (!await pw.next()) return null;
+          continue;
+        }
+        if (unauthorized && msg.contains('wrong password') && pw.saved) {
+          await forgetPassword();
+          if (!await pw.next()) return null;
           continue;
         }
         final sessionGone =
-            e.status == 401 &&
+            unauthorized &&
             !msg.contains('wrong password') &&
             !msg.contains('password required');
         if (sessionGone && !relogged) {
           relogged = true;
           _webSession = null;
-          password ??= await ask();
-          if (password == null || password.isEmpty) return null;
-          await _signIn(password);
+          if (pw.value == null && !await pw.next()) return null;
+          if (!await _signInWith(pw)) return null;
           continue;
         }
         rethrow;
       }
     }
+  }
+
+  /// Logs in with [pw]'s password. A remembered one GoProxy rejects is
+  /// forgotten and the user asked instead (once); false when cancelled.
+  Future<bool> _signInWith(_PasswordSource pw) async {
+    try {
+      await _signIn(pw.value!);
+    } on GoProxyException catch (e) {
+      if (e.status != 401 || !pw.saved) rethrow;
+      await forgetPassword();
+      if (!await pw.next()) return false;
+      await _signIn(pw.value!);
+    }
+    await pw.accepted();
+    return true;
   }
 
   Future<void> _signIn(String password) async {
@@ -367,5 +446,48 @@ class GoProxyController extends ChangeNotifier {
     final free = s.accounts.where((a) => a.enabled && !a.limited).length;
     return '$free of ${s.enabledAccounts} accounts free · '
         '${s.health.requests} requests in 5 min';
+  }
+}
+
+/// The admin password for one [GoProxyController.withWeb] call: the
+/// remembered one first, then what the user types.
+class _PasswordSource {
+  _PasswordSource(this._gp, this._ask);
+
+  final GoProxyController _gp;
+  final GoProxyPasswordPrompt _ask;
+
+  String? value;
+
+  /// [value] is the remembered password.
+  bool saved = false;
+  bool _remember = false;
+  bool _triedSaved = false;
+
+  /// Takes the next password to try; false when the user cancels.
+  Future<bool> next() async {
+    if (!_triedSaved) {
+      _triedSaved = true;
+      final kept = await _gp._vault?.read();
+      if (kept != null && kept.isNotEmpty) {
+        value = kept;
+        saved = true;
+        return true;
+      }
+    }
+    final typed = await _ask();
+    if (typed == null || typed.value.isEmpty) return false;
+    value = typed.value;
+    saved = false;
+    _remember = typed.remember;
+    return true;
+  }
+
+  /// GoProxy took [value]: keep it when the user asked to.
+  Future<void> accepted() async {
+    final password = value;
+    if (!_remember || password == null) return;
+    _remember = false;
+    await _gp.rememberPassword(password);
   }
 }

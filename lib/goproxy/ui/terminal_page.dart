@@ -7,6 +7,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/platform/keep_alive.dart';
 
 /// `ws(s)://<admin host>/api/machines/<id>/terminal?ticket=…` — the ticket
 /// is the only credential (go-proxy admin/terminal.go).
@@ -139,14 +140,26 @@ String buildTerminalHtml() => r'''
 </script></body></html>
 ''';
 
+/// The terminal page's webview settings: renderer death is handled (see
+/// `serverWebViewSettings`).
+InAppWebViewSettings terminalWebViewSettings() => InAppWebViewSettings(
+  javaScriptEnabled: true,
+  supportZoom: false,
+  transparentBackground: false,
+  useOnRenderProcessGone: true,
+);
+
 /// Full-screen terminal to a Remote PC (needs GoProxy's web login and the
-/// 10-minute admin-password re-check; asked like the web UI does).
+/// 10-minute admin-password re-check: the remembered password, else asked
+/// like the web UI does). While it is open the app keeps running in the
+/// background ([BackgroundKeepAlive]), so switching apps does not close it.
 class TerminalPage extends StatefulWidget {
   const TerminalPage({
     super.key,
     required this.controller,
     required this.machineId,
     required this.label,
+    this.keepAlive,
   });
 
   final GoProxyController controller;
@@ -154,6 +167,9 @@ class TerminalPage extends StatefulWidget {
 
   /// "user@host".
   final String label;
+
+  /// Defaults to [BackgroundKeepAlive.instance].
+  final BackgroundKeepAlive? keepAlive;
 
   @override
   State<TerminalPage> createState() => _TerminalPageState();
@@ -165,6 +181,38 @@ class _TerminalPageState extends State<TerminalPage> {
   bool _connected = false;
   bool _ctrl = false;
   bool _fetching = false;
+
+  /// Bumped when Android stopped the page's renderer: a new page is made
+  /// (and connects again).
+  int _generation = 0;
+  late final VoidCallback _releaseKeepAlive;
+
+  @override
+  void initState() {
+    super.initState();
+    _releaseKeepAlive = (widget.keepAlive ?? BackgroundKeepAlive.instance).hold(
+      'Terminal open: ${widget.label}',
+    );
+  }
+
+  @override
+  void dispose() {
+    _releaseKeepAlive();
+    super.dispose();
+  }
+
+  /// Handled, the app lives on (unhandled, Android kills the whole app).
+  /// The shell session died with the page; a new one connects.
+  void _rendererGone() {
+    if (!mounted) return;
+    setState(() {
+      _web = null;
+      _connected = false;
+      _fetching = false;
+      _status = 'Android stopped the terminal — connecting again…';
+      _generation++;
+    });
+  }
 
   Future<void> _connect(int cols, int rows) async {
     if (_fetching) return;
@@ -261,17 +309,15 @@ class _TerminalPageState extends State<TerminalPage> {
             children: [
               Expanded(
                 child: InAppWebView(
+                  key: ValueKey(_generation),
                   initialData: InAppWebViewInitialData(
                     data: buildTerminalHtml(),
                     baseUrl: WebUri(
                       '${widget.controller.connection.adminUrl}/',
                     ),
                   ),
-                  initialSettings: InAppWebViewSettings(
-                    javaScriptEnabled: true,
-                    supportZoom: false,
-                    transparentBackground: false,
-                  ),
+                  initialSettings: terminalWebViewSettings(),
+                  onRenderProcessGone: (c, detail) => _rendererGone(),
                   onWebViewCreated: (c) {
                     _web = c;
                     c.addJavaScriptHandler(
