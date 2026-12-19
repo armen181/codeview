@@ -32,7 +32,17 @@ String buildInsertScript({
   bool keepFocus = true,
   bool autoSend = false,
   String composerSelector = kOpencodeComposerSelector,
+  bool editorHandlesInput = false,
 }) {
+  if (editorHandlesInput) {
+    return _editorInsertScript(
+      text: text,
+      replace: replace,
+      keepFocus: keepFocus,
+      autoSend: autoSend,
+      composerSelector: composerSelector,
+    );
+  }
   final encoded = jsonEncode(text);
   // Replace = select everything and let insertText overwrite the
   // selection; append = collapse to the end and insert there.
@@ -74,6 +84,67 @@ String buildInsertScript({
   }));
   $send
   $blur
+  return JSON.stringify({ok: true, reason: 'ok'});
+})();
+''';
+}
+
+/// The insert for a rich-text editor that applies edits itself (Lexical,
+/// DSH — see [PageProfile.editorHandlesInput]): the editor learns the new
+/// selection from a `selectionchange` event (it keeps its own until then),
+/// `execCommand('insertText')` goes through its own input handling, and no
+/// input event follows (the editor would apply it again: double text). An
+/// empty replace is a `beforeinput` delete (`execCommand('delete')` is
+/// ignored). Enter is pressed a moment later, once the editor's state has
+/// the text (right away it would send nothing).
+String _editorInsertScript({
+  required String text,
+  required bool replace,
+  required bool keepFocus,
+  required bool autoSend,
+  required String composerSelector,
+}) {
+  final encoded = jsonEncode(text);
+  final select = replace ? '' : 'range.collapse(false);';
+  final String edit;
+  if (text.isNotEmpty) {
+    edit = "document.execCommand('insertText', false, $encoded);";
+  } else if (replace) {
+    edit = '''el.dispatchEvent(new InputEvent('beforeinput', {
+    inputType: 'deleteContentBackward', bubbles: true, cancelable: true
+  }));''';
+  } else {
+    edit = '';
+  }
+  final blur = keepFocus ? '' : 'el.blur();';
+  final finish = autoSend
+      ? '''
+  setTimeout(() => {
+    el.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+      bubbles: true, cancelable: true
+    }));
+    $blur
+  }, 150);'''
+      : blur;
+  return '''
+(() => {
+  const el = document.querySelector('$composerSelector');
+  if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
+  // codeview's own focus passes the composer focus guard
+  // (composer_script.dart).
+  window.$kComposerFocusAllowFlag = true;
+  el.focus({preventScroll: true});
+  window.$kComposerFocusAllowFlag = false;
+  const sel = window.getSelection();
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  $select
+  sel.removeAllRanges();
+  sel.addRange(range);
+  document.dispatchEvent(new Event('selectionchange'));
+  $edit
+  $finish
   return JSON.stringify({ok: true, reason: 'ok'});
 })();
 ''';

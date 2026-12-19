@@ -47,11 +47,13 @@ String buildComposerHelperScript([PageProfile profile = kOpencodeProfile]) {
   if (window.__codeviewComposerHelper) return 'ok';
   window.__codeviewComposerHelper = true;
   const SEL = '${profile.composerSelector}';
+  const TOUCH = '${profile.touchSelector ?? profile.composerSelector}';
   const inComposer = (el) => !!(el && el.closest && el.closest(SEL));
+  const inTouch = (el) => !!(el && el.closest && el.closest(TOUCH));
 
   // ---- no auto-focus ----
   let touchedAt = 0;
-  const touched = (e) => { if (inComposer(e.target)) touchedAt = Date.now(); };
+  const touched = (e) => { if (inTouch(e.target)) touchedAt = Date.now(); };
   for (const type of ['pointerdown', 'touchstart', 'mousedown']) {
     window.addEventListener(type, touched, true);
   }

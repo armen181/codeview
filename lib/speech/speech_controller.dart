@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/speech/insert_script.dart';
 import 'package:codeview/speech/speech_service.dart';
 
@@ -66,7 +67,7 @@ class SpeechController extends ChangeNotifier {
   SpeechController({
     required this.service,
     required this.evaluate,
-    this.composerSelector,
+    this.pageProfile,
     this.processResult,
     this.onError,
     this.previewLinger = const Duration(milliseconds: 1500),
@@ -82,9 +83,9 @@ class SpeechController extends ChangeNotifier {
   final SpeechService service;
   final Future<bool> Function(String script) evaluate;
 
-  /// The active page's chat composer (its page profile's selector), for
-  /// the plain insert; opencode's when not given.
-  final String Function()? composerSelector;
+  /// The active page's profile (where its chat composer is and how it
+  /// takes text), for the plain insert; opencode's when not given.
+  final PageProfile? Function()? pageProfile;
 
   /// Optional override for the default insert behavior: when set, the
   /// recognized text is handed to this callback instead of being inserted
@@ -212,6 +213,8 @@ class SpeechController extends ChangeNotifier {
     }
   }
 
+  PageProfile get _profile => pageProfile?.call() ?? kOpencodeProfile;
+
   Future<void> _handleResult(String text) async {
     try {
       if (_cancelled || text.trim().isEmpty) {
@@ -231,8 +234,8 @@ class SpeechController extends ChangeNotifier {
                   text: text,
                   keepFocus: _autoFocus,
                   autoSend: _autoSend,
-                  composerSelector:
-                      composerSelector?.call() ?? kOpencodeComposerSelector,
+                  composerSelector: _profile.composerSelector,
+                  editorHandlesInput: _profile.editorHandlesInput,
                 ),
               );
       } catch (_) {

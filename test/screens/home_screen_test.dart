@@ -928,6 +928,27 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('mic button shows on DSH pages too', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final store = ServerStore();
+    final settingsStore = SettingsStore();
+    await store.save([
+      Server(id: 'd', name: 'DSH', url: 'http://d:3080/', type: ServerType.dsh),
+    ]);
+    await settingsStore.setVoiceEnabled(true);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          store: store,
+          settingsStore: settingsStore,
+          webViewBuilder: fakeWebView,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('voice-input-button')), findsOneWidget);
+  });
+
   testWidgets('mic button shows only when voice enabled on an opencode '
       'server', (tester) async {
     SharedPreferences.setMockInitialValues({});

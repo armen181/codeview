@@ -269,7 +269,7 @@ class _HomeScreenState extends State<HomeScreen>
     _speech = SpeechController(
       service: _speechService,
       evaluate: _evaluateVoiceScript,
-      composerSelector: () => _composerSelector,
+      pageProfile: () => _activeProfile,
       processResult: _processVoiceResult,
       onError: _showVoiceMessage,
     );
@@ -772,6 +772,8 @@ class _HomeScreenState extends State<HomeScreen>
   String get _composerSelector =>
       _activeProfile?.composerSelector ?? kOpencodeComposerSelector;
 
+  bool get _editorHandlesInput => _activeProfile?.editorHandlesInput ?? false;
+
   /// The mic button is only useful on pages with a chat composer (the
   /// element dictation types into).
   bool get _voiceButtonVisible => _voiceEnabled && _activeProfile != null;
@@ -828,6 +830,7 @@ class _HomeScreenState extends State<HomeScreen>
         keepFocus: autoFocus,
         autoSend: autoSend,
         composerSelector: _composerSelector,
+        editorHandlesInput: _editorHandlesInput,
       ),
     );
     switch (routeDictation(
@@ -988,6 +991,7 @@ class _HomeScreenState extends State<HomeScreen>
       replace: true,
       keepFocus: false,
       composerSelector: _composerSelector,
+      editorHandlesInput: _editorHandlesInput,
     ),
   );
 

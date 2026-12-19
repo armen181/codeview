@@ -31,17 +31,30 @@ const String kOpenBottomSheetSelector =
 class PageProfile {
   const PageProfile({
     required this.composerSelector,
+    this.touchSelector,
     this.hideUntilTextSelector,
     this.sheetSelector,
+    this.editorHandlesInput = false,
   });
 
   final String composerSelector;
+
+  /// Where a touch counts as the user's own way into the composer (the
+  /// page may then focus it); null = the composer itself.
+  final String? touchSelector;
 
   /// Buttons shown only while the composer holds text (null = none).
   final String? hideUntilTextSelector;
 
   /// An open menu or sheet the dock steps aside for (null = none).
   final String? sheetSelector;
+
+  /// The composer is a rich-text editor (Lexical) that applies
+  /// `execCommand` edits itself and keeps its own selection: codeview tells
+  /// it about the new selection (`selectionchange`), sends no extra input
+  /// event (it would type the text twice), clears with a `beforeinput`
+  /// delete, and presses Enter only once the edit has settled.
+  final bool editorHandlesInput;
 }
 
 const PageProfile kOpencodeProfile = PageProfile(
@@ -50,9 +63,25 @@ const PageProfile kOpencodeProfile = PageProfile(
   sheetSelector: kOpenBottomSheetSelector,
 );
 
+/// DeepSeek Harness (0.3): a Lexical editor in a composer card whose
+/// bottom row holds +, access mode, model and Send / "Stop generating";
+/// menus (+, model) carry `data-menu-material` (checked on a real DSH,
+/// 2026-12-19).
+const PageProfile kDshProfile = PageProfile(
+  composerSelector: 'div[data-composer-input]',
+  touchSelector: '[data-composer-card]',
+  // Kept while the agent runs, so Stop stays reachable.
+  hideUntilTextSelector:
+      '[data-composer-card] > div[data-model-compact]'
+      ':not(:has(button[aria-label^="Stop"]))',
+  sheetSelector: '[data-menu-material]',
+  editorHandlesInput: true,
+);
+
 /// The page features of a server [type], or null: VS Code and plain pages
 /// get no scripts at all.
 PageProfile? pageProfileFor(ServerType type) => switch (type) {
   ServerType.opencode => kOpencodeProfile,
-  ServerType.dsh || ServerType.vscode || ServerType.web => null,
+  ServerType.dsh => kDshProfile,
+  ServerType.vscode || ServerType.web => null,
 };

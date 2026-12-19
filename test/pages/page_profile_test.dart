@@ -65,4 +65,97 @@ void main() {
       contains('''document.querySelector('[role="dialog"]')'''),
     );
   });
+
+  group('DSH', () {
+    test('dsh profile targets data-composer-input', () {
+      expect(pageProfileFor(ServerType.dsh), kDshProfile);
+      expect(kDshProfile.composerSelector, 'div[data-composer-input]');
+      expect(kDshProfile.touchSelector, '[data-composer-card]');
+      expect(kDshProfile.sheetSelector, '[data-menu-material]');
+      expect(
+        kDshProfile.hideUntilTextSelector,
+        allOf(
+          contains('[data-composer-card] > div[data-model-compact]'),
+          contains(':not(:has(button[aria-label^="Stop"]))'),
+        ),
+      );
+      expect(kDshProfile.editorHandlesInput, isTrue);
+      expect(kOpencodeProfile.editorHandlesInput, isFalse);
+      expect(kOpencodeProfile.touchSelector, isNull);
+    });
+
+    test('dsh pages get the composer helper and the sheet watcher', () {
+      final helper = composerHelperScriptFor(ServerType.dsh)!;
+      expect(helper, contains("const SEL = 'div[data-composer-input]'"));
+      // A touch anywhere on DSH's composer card is the user's.
+      expect(helper, contains("const TOUCH = '[data-composer-card]'"));
+      expect(
+        bottomSheetScriptFor(ServerType.dsh),
+        contains('[data-menu-material]'),
+      );
+    });
+
+    test('opencode counts touches on the composer itself', () {
+      expect(
+        buildComposerHelperScript(),
+        contains("const TOUCH = '$kOpencodeComposerSelector'"),
+      );
+    });
+
+    test('insert script for dsh selects data-composer-input', () {
+      final script = buildInsertScript(
+        text: 'hi',
+        composerSelector: kDshProfile.composerSelector,
+        editorHandlesInput: true,
+      );
+      expect(
+        script,
+        contains("document.querySelector('div[data-composer-input]')"),
+      );
+    });
+
+    test(
+      'editor-handled insert: selectionchange, no synthetic input event',
+      () {
+        final script = buildInsertScript(text: 'hi', editorHandlesInput: true);
+        expect(
+          script,
+          contains("document.dispatchEvent(new Event('selectionchange'))"),
+        );
+        expect(
+          script,
+          contains("document.execCommand('insertText', false, \"hi\")"),
+        );
+        expect(script, isNot(contains("new InputEvent('input'")));
+        // opencode keeps its input event and never fakes a selectionchange.
+        final opencode = buildInsertScript(text: 'hi');
+        expect(opencode, contains("new InputEvent('input'"));
+        expect(opencode, isNot(contains('selectionchange')));
+      },
+    );
+
+    test('editor-handled empty replace deletes with beforeinput', () {
+      final script = buildInsertScript(
+        text: '',
+        replace: true,
+        editorHandlesInput: true,
+      );
+      expect(script, contains("inputType: 'deleteContentBackward'"));
+      expect(script, isNot(contains('execCommand')));
+    });
+
+    test('editor-handled auto-send presses Enter after the editor settled', () {
+      final script = buildInsertScript(
+        text: 'hi',
+        keepFocus: false,
+        autoSend: true,
+        editorHandlesInput: true,
+      );
+      final timeout = script.indexOf('setTimeout(');
+      expect(timeout, isNonNegative);
+      // Enter and the blur both come inside the delayed step.
+      expect(script.indexOf("key: 'Enter'"), greaterThan(timeout));
+      expect(script.indexOf('el.blur()'), greaterThan(timeout));
+    });
+  });
 }
