@@ -12,6 +12,10 @@ GpMachine _pc(
   bool online = true,
   String webHost = '0.0.0.0',
   String opencode = '2.5.3',
+  String dsh = '',
+  String dshListen = '',
+  bool dshWebOn = false,
+  bool dshLocalOnly = false,
 }) => GpMachine(
   id: id,
   name: name,
@@ -25,6 +29,30 @@ GpMachine _pc(
   webUiOn: openable,
   checked: DateTime.utc(2026, 12, 18),
   opencodeVersion: opencode,
+  dshVersion: dsh,
+  dshListen: dshListen,
+  dshWebOn: dshWebOn,
+  dshLocalOnly: dshLocalOnly,
+);
+
+GpMachine _dshPc(
+  String id,
+  String name,
+  String host, {
+  String listen = '',
+  bool webOn = true,
+  bool localOnly = false,
+  String opencode = '',
+}) => _pc(
+  id,
+  name,
+  host,
+  openable: false,
+  opencode: opencode,
+  dsh: '0.3.0-rc.4',
+  dshListen: listen.isEmpty ? '$host:3080' : listen,
+  dshWebOn: webOn,
+  dshLocalOnly: localOnly,
 );
 
 void main() {
@@ -122,6 +150,134 @@ void main() {
       'Local only': 'web UI not on the local network',
       'No opencode': 'opencode not installed',
       'No password': 'no web UI password set',
+    });
+  });
+
+  group('DSH', () {
+    test('adds a DSH server per openable DSH', () {
+      final plan = planPcImport(
+        existing: const [],
+        machines: [_dshPc('pc1', 'PC1', '192.0.2.5')],
+        passwords: const {},
+      );
+      final server = plan.servers.single;
+      expect(server.id, 'goproxy-dsh-pc1');
+      expect(server.name, 'PC1 · DSH');
+      expect(server.url, 'http://192.0.2.5:3080/');
+      expect(server.type, ServerType.dsh);
+      expect(server.password, isNull);
+      expect(plan.added, ['PC1 · DSH']);
+      // A PC with DSH but no opencode is not reported as skipped.
+      expect(plan.skipped, isEmpty);
+    });
+
+    test('a PC with both gets an OpenCode and a DSH server', () {
+      final pc = GpMachine(
+        id: 'pc1',
+        name: 'PC1',
+        host: '192.0.2.5',
+        confirmed: true,
+        hostKeyChanged: false,
+        online: true,
+        connected: true,
+        webUiHost: '0.0.0.0',
+        webUiPort: 49374,
+        webUiOn: true,
+        checked: DateTime.utc(2026, 12, 18),
+        opencodeVersion: '2.5.3',
+        dshVersion: '0.3.0-rc.4',
+        dshListen: '192.0.2.5:3080',
+        dshWebOn: true,
+      );
+      final plan = planPcImport(
+        existing: const [],
+        machines: [pc],
+        passwords: {'pc1': 'Abc123'},
+      );
+      expect(plan.servers.map((s) => s.id), ['goproxy-pc1', 'goproxy-dsh-pc1']);
+      expect(plan.added, ['PC1', 'PC1 · DSH']);
+    });
+
+    test('matches an existing DSH server by address and keeps its name and '
+        'zoom', () {
+      const mine = Server(
+        id: 'manual-dsh',
+        name: 'My DSH',
+        url: 'http://192.0.2.5:3080',
+        type: ServerType.dsh,
+        zoomPortrait: 120,
+      );
+      final plan = planPcImport(
+        existing: const [mine],
+        machines: [_dshPc('pc1', 'PC1', '192.0.2.5')],
+        passwords: const {},
+      );
+      expect(plan.servers, hasLength(1));
+      expect(plan.servers.single.id, 'manual-dsh');
+      expect(plan.servers.single.name, 'My DSH');
+      expect(plan.servers.single.zoomPortrait, 120);
+      expect(plan.unchanged, ['My DSH']);
+      expect(plan.added, isEmpty);
+    });
+
+    test('an OpenCode server at the same address is not taken as DSH', () {
+      const opencode = Server(
+        id: 'oc',
+        name: 'Odd port',
+        url: 'http://192.0.2.5:3080/',
+      );
+      final plan = planPcImport(
+        existing: const [opencode],
+        machines: [_dshPc('pc1', 'PC1', '192.0.2.5')],
+        passwords: const {},
+      );
+      expect(plan.servers, hasLength(2));
+      expect(plan.servers.first, opencode);
+    });
+
+    test('updates the address when dshListen changes', () {
+      const old = Server(
+        id: 'goproxy-dsh-pc1',
+        name: 'Mine',
+        url: 'http://192.0.2.5:3080/',
+        type: ServerType.dsh,
+      );
+      final plan = planPcImport(
+        existing: const [old],
+        machines: [_dshPc('pc1', 'PC1', '192.0.2.9', listen: '192.0.2.9:3090')],
+        passwords: const {},
+      );
+      expect(plan.servers.single.url, 'http://192.0.2.9:3090/');
+      expect(plan.servers.single.name, 'Mine');
+      expect(plan.updated, ['Mine']);
+    });
+
+    test('a DSH that is not openable is skipped with a reason', () {
+      final plan = planPcImport(
+        existing: const [],
+        machines: [
+          _dshPc('a', 'Local', '192.0.2.5', localOnly: true),
+          _dshPc('b', 'Loop', '192.0.2.6', listen: '127.0.0.1:3080'),
+          _dshPc('c', 'Stopped', '192.0.2.7', webOn: false),
+        ],
+        passwords: const {},
+      );
+      expect(plan.servers, isEmpty);
+      expect(plan.skipped, {
+        'Local DSH': 'DSH only on the PC itself',
+        'Loop DSH': 'DSH only on the PC itself',
+        'Stopped DSH': 'DSH web UI not running',
+      });
+    });
+
+    test('PC without DSH adds nothing for DSH', () {
+      final plan = planPcImport(
+        existing: const [],
+        machines: [_pc('m1', 'Office PC', '192.168.1.30')],
+        passwords: {'m1': 'Abc123'},
+      );
+      expect(plan.servers.map((s) => s.type), [ServerType.opencode]);
+      expect(plan.skipped, isEmpty);
     });
   });
 }

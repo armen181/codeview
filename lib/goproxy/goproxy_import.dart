@@ -1,3 +1,4 @@
+import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/models/server.dart';
@@ -52,11 +53,14 @@ String _whySkipped(GpMachine m) {
   return 'web UI not answering';
 }
 
-/// Merges [machines] into [existing]: each PC whose opencode web UI can be
-/// opened becomes (or updates) an OpenCode server with its web UI
-/// [passwords] (machine id → password). A server is matched by its import
-/// id first, then by address; a match keeps its name, zoom and other
-/// settings — only the address and password are refreshed.
+/// Merges [machines] into [existing]. Per PC, independently:
+/// - its opencode web UI, when it can be opened, becomes (or updates) an
+///   OpenCode server with its web UI [passwords] (machine id → password);
+/// - its DSH web UI, when it answers on the LAN, becomes (or updates) a DSH
+///   server `<PC name> · DSH` (DSH signs in by itself, nothing stored).
+/// A server is matched by its import id first, then by type and address; a
+/// match keeps its name, zoom and other settings — only the address (and
+/// the opencode password) are refreshed.
 PcImportPlan planPcImport({
   required List<Server> existing,
   required List<GpMachine> machines,
@@ -65,43 +69,67 @@ PcImportPlan planPcImport({
   final servers = [...existing];
   final added = <String>[], updated = <String>[], unchanged = <String>[];
   final skipped = <String, String>{};
-  for (final m in machines) {
-    if (!m.webUiOpenable) {
-      skipped[m.name] = _whySkipped(m);
-      continue;
-    }
-    final password = passwords[m.id];
-    if (password == null || password.isEmpty) {
-      skipped[m.name] = 'no web UI password set';
-      continue;
-    }
-    final url = m.webUiUrl;
-    var index = servers.indexWhere((s) => s.id == importedServerId(m.id));
+
+  /// Adds [fresh], or refreshes the match's address/password.
+  void merge(Server fresh) {
+    var index = servers.indexWhere((s) => s.id == fresh.id);
     if (index < 0) {
       index = servers.indexWhere(
-        (s) => s.type == ServerType.opencode && _norm(s.url) == _norm(url),
+        (s) => s.type == fresh.type && _norm(s.url) == _norm(fresh.url),
       );
     }
     if (index < 0) {
-      servers.add(
-        Server(
-          id: importedServerId(m.id),
-          name: m.name,
-          url: url,
-          type: ServerType.opencode,
-          password: password,
-        ),
-      );
-      added.add(m.name);
-      continue;
+      servers.add(fresh);
+      added.add(fresh.name);
+      return;
     }
     final current = servers[index];
-    if (_norm(current.url) == _norm(url) && current.password == password) {
+    if (_norm(current.url) == _norm(fresh.url) &&
+        current.password == fresh.password) {
       unchanged.add(current.name);
-      continue;
+      return;
     }
-    servers[index] = current.copyWith(url: url, password: password);
+    servers[index] = current.copyWith(url: fresh.url, password: fresh.password);
     updated.add(current.name);
+  }
+
+  for (final m in machines) {
+    // opencode
+    if (!m.webUiOpenable) {
+      // A PC used only for DSH is not "skipped".
+      if (!(m.dshInstalled && m.opencodeVersion.isEmpty)) {
+        skipped[m.name] = _whySkipped(m);
+      }
+    } else {
+      final password = passwords[m.id];
+      if (password == null || password.isEmpty) {
+        skipped[m.name] = 'no web UI password set';
+      } else {
+        merge(
+          Server(
+            id: importedServerId(m.id),
+            name: m.name,
+            url: m.webUiUrl,
+            type: ServerType.opencode,
+            password: password,
+          ),
+        );
+      }
+    }
+    // DSH
+    if (!m.dshInstalled) continue;
+    if (m.dshOpenable) {
+      merge(
+        Server(
+          id: importedDshServerId(m.id),
+          name: '${m.name} · DSH',
+          url: m.dshUrl,
+          type: ServerType.dsh,
+        ),
+      );
+    } else if (m.confirmed && m.online && m.checked != null) {
+      skipped['${m.name} DSH'] = _whyDshSkipped(m);
+    }
   }
   return PcImportPlan(
     servers: servers,
@@ -110,6 +138,14 @@ PcImportPlan planPcImport({
     unchanged: unchanged,
     skipped: skipped,
   );
+}
+
+String _whyDshSkipped(GpMachine m) {
+  final host = Uri.tryParse('http://${m.dshListen}')?.host ?? '';
+  final loopback =
+      host == 'localhost' || host.startsWith('127.') || host == '::1';
+  if (m.dshLocalOnly || loopback) return 'DSH only on the PC itself';
+  return 'DSH web UI not running';
 }
 
 /// Fetches the Remote PCs and the web UI password of every openable one
