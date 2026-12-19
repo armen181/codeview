@@ -301,6 +301,18 @@ class GoProxyClient {
     return password is String && password.isNotEmpty ? password : null;
   }
 
+  /// Whether this GoProxy can make MCP keys for all PCs (PCs added later
+  /// included): its API description names `mcpAllMachines`. The PC JSON
+  /// cannot tell (GoProxy sends the field only when true). Errors = no.
+  Future<bool> supportsAllPcsMcp() async {
+    try {
+      final text = await sendJson('GET', '/api/openapi.json', null, true);
+      return text is String && text.contains('mcpAllMachines');
+    } on Exception {
+      return false;
+    }
+  }
+
   // ---- Remote PCs (writes: web login) ---------------------------------------
 
   /// The login link of the PC's running DSH web UI (`{url}`), read from

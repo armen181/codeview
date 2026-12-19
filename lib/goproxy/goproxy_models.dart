@@ -4,6 +4,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:io' show InternetAddress;
 
 Map<String, Object?> _map(Object? v) =>
     v is Map ? v.cast<String, Object?>() : const {};
@@ -1212,6 +1213,9 @@ class GpSessions {
 /// opencode's default web UI port on a Remote PC (machines/actions.go).
 const int kOpencodeWebUiPort = 49374;
 
+/// GoProxy's default port for a PC's DSH web UI.
+const int kDshWebUiPort = 3080;
+
 class GpMachine {
   const GpMachine({
     required this.id,
@@ -1243,6 +1247,18 @@ class GpMachine {
     this.opencodeUntested = false,
     this.lastUsed,
     this.mcpMachines = const [],
+    this.mcpAllMachines = false,
+    this.dshVersion = '',
+    this.dshNode = '',
+    this.dshService = '',
+    this.dshListen = '',
+    this.dshWebOn = false,
+    this.dshConnected = false,
+    this.dshLastUsed,
+    this.dshPort = 0,
+    this.dshLocalOnly = false,
+    this.dshMcpMachines = const [],
+    this.dshMcpAllMachines = false,
   });
 
   factory GpMachine.fromJson(Object? json) {
@@ -1286,6 +1302,21 @@ class GpMachine {
         for (final x in _list(m['mcpMachines']))
           if (x is String) x,
       ],
+      mcpAllMachines: _bool(m['mcpAllMachines']),
+      dshVersion: _str(s['dshVersion']),
+      dshNode: _str(s['dshNode']),
+      dshService: _str(s['dshService']),
+      dshListen: _str(s['dshListen']),
+      dshWebOn: _bool(s['dshWebOn']),
+      dshConnected: _bool(s['dshConnected']),
+      dshLastUsed: _time(s['dshLastUsed']),
+      dshPort: _int(m['dshPort']),
+      dshLocalOnly: _bool(m['dshLocalOnly']),
+      dshMcpMachines: [
+        for (final x in _list(m['dshMCPMachines']))
+          if (x is String) x,
+      ],
+      dshMcpAllMachines: _bool(m['dshMCPAllMachines']),
     );
   }
 
@@ -1346,6 +1377,54 @@ class GpMachine {
   /// Remote PCs this PC's opencode may use through its own MCP key (set by
   /// Setup OpenCode; ids only).
   final List<String> mcpMachines;
+
+  /// That key is for every PC, PCs added later included (a GoProxy with
+  /// all-PCs keys sends it only when true).
+  final bool mcpAllMachines;
+
+  /// DeepSeek Harness (DSH): GoProxy's copy ('' = not installed) and its
+  /// Node.
+  final String dshVersion;
+  final String dshNode;
+
+  /// DSH's web UI service: 'active', 'inactive', 'failed', '' = none.
+  final String dshService;
+
+  /// host:port DSH's web UI listens on ('' = not running).
+  final String dshListen;
+
+  /// GoProxy reached DSH's web UI on the LAN at the last check.
+  final bool dshWebOn;
+
+  /// The key in the PC's DSH is its GoProxy user's.
+  final bool dshConnected;
+  final DateTime? dshLastUsed;
+
+  /// DSH web UI settings GoProxy last applied (0 = the default port).
+  final int dshPort;
+  final bool dshLocalOnly;
+
+  /// Remote PCs DSH on this PC may use through its own MCP key (ids), or
+  /// all of them.
+  final List<String> dshMcpMachines;
+  final bool dshMcpAllMachines;
+
+  /// DSH's web UI port, GoProxy's default when none was set.
+  int get dshPortOrDefault => dshPort > 0 ? dshPort : kDshWebUiPort;
+
+  bool get dshInstalled => dshVersion.isNotEmpty;
+
+  /// codeview can open DSH directly: its web UI answers on a LAN address.
+  bool get dshOpenable {
+    if (!dshWebOn || dshLocalOnly || dshListen.isEmpty) return false;
+    final host = Uri.tryParse('http://$dshListen')?.host ?? '';
+    if (host.isEmpty) return false;
+    final ip = InternetAddress.tryParse(host);
+    return ip == null || !ip.isLoopback;
+  }
+
+  /// `http://<listen>/` of DSH's web UI.
+  String get dshUrl => 'http://$dshListen/';
 
   /// "linux/amd64 · CachyOS".
   String get system => [

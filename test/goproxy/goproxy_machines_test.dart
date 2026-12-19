@@ -29,7 +29,123 @@ Future<(HttpServer, String, List<String>)> _serve(
   return (server, 'http://127.0.0.1:${server.port}', log);
 }
 
+Map<String, Object?> _dshPc({
+  String listen = '192.0.2.5:3080',
+  bool webOn = true,
+  bool localOnly = false,
+  String version = '0.3.0-rc.4',
+}) => {
+  'id': 'pc1',
+  'name': 'PC1',
+  'host': '192.0.2.5',
+  'confirmed': true,
+  'dshUserID': 'u1',
+  'dshPort': 3080,
+  'dshLocalOnly': localOnly,
+  'dshMCPMachines': ['pc1', 'pc2'],
+  'dshMCPAllMachines': true,
+  'mcpAllMachines': true,
+  'status': {
+    'online': true,
+    'checked': '2026-12-19T10:00:00Z',
+    'dshVersion': version,
+    'dshNode': 'v24.11.1',
+    'dshService': 'active',
+    'dshListen': listen,
+    'dshWebOn': webOn,
+    'dshConnected': true,
+    'dshLastUsed': '2026-12-19T09:00:00Z',
+  },
+};
+
 void main() {
+  group('DSH fields of a Remote PC', () {
+    test('GpMachine parses the DSH fields', () {
+      final m = GpMachine.fromJson(_dshPc());
+      expect(m.dshVersion, '0.3.0-rc.4');
+      expect(m.dshNode, 'v24.11.1');
+      expect(m.dshService, 'active');
+      expect(m.dshListen, '192.0.2.5:3080');
+      expect(m.dshWebOn, isTrue);
+      expect(m.dshConnected, isTrue);
+      expect(m.dshLastUsed, DateTime.utc(2026, 12, 19, 9));
+      expect(m.dshPort, 3080);
+      expect(m.dshLocalOnly, isFalse);
+      expect(m.dshMcpMachines, ['pc1', 'pc2']);
+      expect(m.dshMcpAllMachines, isTrue);
+      expect(m.mcpAllMachines, isTrue);
+      expect(m.dshInstalled, isTrue);
+      expect(m.dshOpenable, isTrue);
+      expect(m.dshUrl, 'http://192.0.2.5:3080/');
+    });
+
+    test('old GoProxy JSON parses as no DSH', () {
+      final m = GpMachine.fromJson({
+        'id': 'pc1',
+        'name': 'PC1',
+        'host': '192.0.2.5',
+        'status': {'online': true},
+      });
+      expect(m.dshInstalled, isFalse);
+      expect(m.dshOpenable, isFalse);
+      expect(m.dshPortOrDefault, 3080);
+      expect(m.dshMcpMachines, isEmpty);
+      expect(m.dshMcpAllMachines, isFalse);
+      expect(m.mcpAllMachines, isFalse);
+    });
+
+    test('dshOpenable false for a loopback listen, localOnly or no web UI', () {
+      expect(
+        GpMachine.fromJson(_dshPc(listen: '127.0.0.1:3080')).dshOpenable,
+        isFalse,
+      );
+      expect(GpMachine.fromJson(_dshPc(localOnly: true)).dshOpenable, isFalse);
+      expect(GpMachine.fromJson(_dshPc(webOn: false)).dshOpenable, isFalse);
+      expect(GpMachine.fromJson(_dshPc(listen: '')).dshOpenable, isFalse);
+    });
+
+    test('dshUrl brackets an IPv6 listen address', () {
+      final m = GpMachine.fromJson(_dshPc(listen: '[fd00::5]:3080'));
+      expect(m.dshUrl, 'http://[fd00::5]:3080/');
+      expect(m.dshOpenable, isTrue);
+    });
+
+    test('supportsAllPcsMcp reads GoProxy\'s API description', () async {
+      final (server, url, _) = await _serve({
+        'GET /api/openapi.json': (_) => (
+          200,
+          {
+            'paths': {
+              '/api/machines/{id}/actions/setup': {'mcpAllMachines': {}},
+            },
+          },
+        ),
+      });
+      addTearDown(() => server.close(force: true));
+      expect(
+        await GoProxyClient(adminUrl: url, token: 't').supportsAllPcsMcp(),
+        isTrue,
+      );
+    });
+
+    test('supportsAllPcsMcp is false without the field or on errors', () async {
+      final (server, url, _) = await _serve({
+        'GET /api/openapi.json': (_) => (200, {'paths': {}}),
+      });
+      addTearDown(() => server.close(force: true));
+      expect(
+        await GoProxyClient(adminUrl: url, token: 't').supportsAllPcsMcp(),
+        isFalse,
+      );
+      final (server404, url404, _) = await _serve({});
+      addTearDown(() => server404.close(force: true));
+      expect(
+        await GoProxyClient(adminUrl: url404, token: 't').supportsAllPcsMcp(),
+        isFalse,
+      );
+    });
+  });
+
   test('PC detail: all fields and the activity log', () {
     final d = GpMachineDetail.fromJson({
       'machine': {
