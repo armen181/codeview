@@ -58,6 +58,7 @@ class _Fake extends GoProxyClient {
   bool mcpRecheck = false;
   bool allPcsSupported = true;
   bool mcpEnabled = true;
+  bool machinesFail = false;
 
   @override
   Future<bool> supportsAllPcsMcp() async => allPcsSupported;
@@ -74,10 +75,12 @@ class _Fake extends GoProxyClient {
   }
 
   @override
-  Future<List<GpMachine>> machines() async => [
-    GpMachine.fromJson(_pcJson()),
-    GpMachine.fromJson({..._pcJson(), 'id': 'm2', 'name': 'Laptop'}),
-  ];
+  Future<List<GpMachine>> machines() async => machinesFail
+      ? throw const GoProxyException(500, 'boom')
+      : [
+          GpMachine.fromJson(_pcJson()),
+          GpMachine.fromJson({..._pcJson(), 'id': 'm2', 'name': 'Laptop'}),
+        ];
 
   @override
   Future<GpMachineDetail> machine(String id) async => GpMachineDetail.fromJson({
@@ -647,6 +650,102 @@ void main() {
       await tester.pumpAndSettle();
       await enterAdminPassword(tester, 'adminpw');
       expect(fake.calls, contains('mcp-all true admin=adminpw'));
+    });
+
+    testWidgets('Set up again keeps the access as it is', (tester) async {
+      fake.mcpEnabled = false;
+      _dshTop = {
+        'dshMCPMachines': ['m2'],
+      };
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const Key('goproxy-dsh-mcp-all')),
+            )
+            .value,
+        isFalse,
+      );
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const Key('goproxy-dsh-mcp-m2')),
+            )
+            .value,
+        isTrue,
+      );
+      await startDialog(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action dsh-setup null kimi-k3'));
+      // Unchanged: no MCP fields, and GoProxy's MCP switch stays off.
+      expect(
+        fake.calls.where((c) => c.startsWith('mcp')),
+        isEmpty,
+        reason: '${fake.calls}',
+      );
+    });
+
+    testWidgets('a connected DSH without access defaults to no access', (
+      tester,
+    ) async {
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const Key('goproxy-dsh-mcp-all')),
+            )
+            .value,
+        isFalse,
+      );
+    });
+
+    testWidgets('without the PC list the access is left as it is', (
+      tester,
+    ) async {
+      _dshTop = {'dshMCPAllMachines': true};
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      fake.machinesFail = true;
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-setup');
+      await startDialog(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action dsh-setup null kimi-k3'));
+      expect(
+        fake.calls.where((c) => c.startsWith('mcp')),
+        isEmpty,
+        reason: '${fake.calls}',
+      );
+    });
+
+    testWidgets('Setup OpenCode with unchanged access leaves MCP alone', (
+      tester,
+    ) async {
+      fake.mcpEnabled = false;
+      _dshTop = {
+        'mcpMachines': ['m2'],
+      };
+      await pumpPage(tester);
+      await tester.tap(find.byKey(const Key('goproxy-pc-setup')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('goproxy-setup-password')),
+        'webpass123',
+      );
+      final start = find.byKey(const Key('goproxy-setup-start'));
+      await tester.ensureVisible(start);
+      await tester.tap(start);
+      await tester.pumpAndSettle();
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action setup webpass123 kimi-k3'));
+      expect(
+        fake.calls.where((c) => c.startsWith('mcp')),
+        isEmpty,
+        reason: '${fake.calls}',
+      );
     });
   });
 }

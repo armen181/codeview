@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'package:codeview/dsh/dsh_page_sign_in.dart';
 import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/opencode/bottom_sheet_script.dart';
@@ -164,9 +165,9 @@ class ServerWebView extends StatefulWidget {
   final Future<DshNotice?> Function({required bool force})? onSignInRequired;
 
   /// A DSH login link to load once (from GoProxy or a pasted link). Each
-  /// new value is loaded through the recreate path; [onSignInLinkUsed]
-  /// then lets the owner forget it.
-  final Uri? signInLink;
+  /// new hand-over (compared by identity) is loaded through the recreate
+  /// path; [onSignInLinkUsed] then lets the owner forget it.
+  final DshLink? signInLink;
   final VoidCallback? onSignInLinkUsed;
 
   /// Opens GoProxy (offered by some sign-in notices).
@@ -227,16 +228,18 @@ class ServerWebViewState extends State<ServerWebView> {
   /// server).
   bool _authPrompting = false;
 
-  /// DSH sign-in: signing in (spinner over the page) or a notice; null =
-  /// nothing to show.
-  _DshPhase? _dshPhase;
-  DshNotice? _dshNotice;
-
-  /// The page DSH answered "sign in" (401) for: ITS load stop must not
-  /// clear the sign-in overlay (the order of the platform's load-start,
-  /// HTTP-error and load-stop callbacks is not guaranteed, so this is
-  /// keyed by the URL, not by a per-load flag).
-  String? _unauthorizedUrl;
+  /// DSH sign-in state (spinner, notice), DSH servers with an owner only.
+  late final DshPageSignIn? _dsh =
+      widget.server.type == ServerType.dsh && widget.onSignInRequired != null
+      ? DshPageSignIn(
+          ask: ({required bool force}) =>
+              widget.onSignInRequired!(force: force),
+          onChanged: () {
+            if (mounted) setState(() {});
+          },
+          active: widget.controls != null,
+        )
+      : null;
 
   /// The page asked its server for itself and has had no answer at all
   /// yet: not started (no response committed), not failed, no login
@@ -411,8 +414,8 @@ class ServerWebViewState extends State<ServerWebView> {
     widget.controls?.addListener(_onControlsChanged);
     final link = widget.signInLink;
     if (link != null) {
-      _restartUrl = link;
-      _dshPhase = _DshPhase.signingIn;
+      _restartUrl = link.uri;
+      _dsh?.linkLoading();
       _signInLinkTaken();
     }
     if (_needsVscodeLogin) {
@@ -443,9 +446,12 @@ class ServerWebViewState extends State<ServerWebView> {
       // the active server's own text size.
       _applyZoom(widget.controls?.zoom ?? 1.0);
     }
+    if ((oldWidget.controls == null) != (widget.controls == null)) {
+      _dsh?.setActive(widget.controls != null);
+    }
     final link = widget.signInLink;
-    if (link != null && link != oldWidget.signInLink) {
-      _loadSignInLink(link);
+    if (link != null && !identical(link, oldWidget.signInLink)) {
+      _loadSignInLink(link.uri);
       _signInLinkTaken();
     }
   }
@@ -464,27 +470,8 @@ class ServerWebViewState extends State<ServerWebView> {
       _controller = null;
       _restartUrl = link;
       _generation++;
-      _dshPhase = _DshPhase.signingIn;
-      _dshNotice = null;
-      _unauthorizedUrl = null;
     });
-  }
-
-  /// DSH answered "sign in" (401): ask the owner for a link, or show why
-  /// there is none.
-  Future<void> _dshUnauthorized({bool force = false}) async {
-    final ask = widget.onSignInRequired;
-    if (ask == null || (_dshPhase == _DshPhase.signingIn && !force)) return;
-    setState(() {
-      _dshPhase = _DshPhase.signingIn;
-      _dshNotice = null;
-    });
-    final notice = await ask(force: force);
-    if (!mounted || notice == null) return;
-    setState(() {
-      _dshPhase = _DshPhase.notice;
-      _dshNotice = notice;
-    });
+    _dsh?.linkLoading();
   }
 
   bool get _watchesSheets =>
@@ -554,6 +541,7 @@ class ServerWebViewState extends State<ServerWebView> {
       _controller = null;
       _restartUrl = _withoutDshToken(_currentUrl);
       _generation++;
+      _dsh?.rendererGone();
     });
   }
 
@@ -672,12 +660,7 @@ class ServerWebViewState extends State<ServerWebView> {
           onLoadStop: (controller, url) {
             widget.onLoadProgress?.call(100);
             // A page that loaded without DSH's "sign in" answer: signed in.
-            if (_dshPhase != null && url?.toString() != _unauthorizedUrl) {
-              setState(() {
-                _dshPhase = null;
-                _dshNotice = null;
-              });
-            }
+            _dsh?.loadStopped(url?.toString());
             if (!_loadFailed) lastLoadedAt = DateTime.now();
             _applyPcModeViewport();
             _applyCryptoSubtlePolyfill();
@@ -706,8 +689,7 @@ class ServerWebViewState extends State<ServerWebView> {
             if (response.statusCode == 401) {
               if (widget.server.type == ServerType.dsh &&
                   (request.isForMainFrame ?? true)) {
-                _unauthorizedUrl = request.url.toString();
-                _dshUnauthorized();
+                _dsh?.unauthorized(request.url.toString());
               }
               return;
             }
@@ -743,15 +725,15 @@ class ServerWebViewState extends State<ServerWebView> {
         ),
         if (_loadFailed)
           Positioned.fill(child: WebViewErrorView(onRetry: reload)),
-        if (_dshPhase == _DshPhase.signingIn)
+        if (_dsh?.phase == DshPagePhase.signingIn)
           const Positioned.fill(child: _DshSigningInView()),
-        if (_dshPhase == _DshPhase.notice && _dshNotice != null)
+        if (_dsh?.phase == DshPagePhase.notice && _dsh?.notice != null)
           Positioned.fill(
             child: DshSignInView(
-              notice: _dshNotice!,
+              notice: _dsh!.notice!,
               server: widget.server,
               onLink: _loadSignInLink,
-              onRetry: () => _dshUnauthorized(force: true),
+              onRetry: _dsh.retry,
               onOpenGoProxy: widget.onOpenGoProxy,
             ),
           ),
@@ -759,8 +741,6 @@ class ServerWebViewState extends State<ServerWebView> {
     );
   }
 }
-
-enum _DshPhase { signingIn, notice }
 
 class _DshSigningInView extends StatelessWidget {
   const _DshSigningInView();

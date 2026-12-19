@@ -84,12 +84,20 @@ PcImportPlan planPcImport({
       return;
     }
     final current = servers[index];
-    if (_norm(current.url) == _norm(fresh.url) &&
+    // A DSH server added by hand takes the import id: DSH signs in through
+    // GoProxy only for servers that name their PC.
+    final adopt = fresh.type == ServerType.dsh && current.id != fresh.id;
+    if (!adopt &&
+        _norm(current.url) == _norm(fresh.url) &&
         current.password == fresh.password) {
       unchanged.add(current.name);
       return;
     }
-    servers[index] = current.copyWith(url: fresh.url, password: fresh.password);
+    final refreshed = current.copyWith(
+      url: fresh.url,
+      password: fresh.password,
+    );
+    servers[index] = adopt ? _withId(refreshed, fresh.id) : refreshed;
     updated.add(current.name);
   }
 
@@ -139,6 +147,18 @@ PcImportPlan planPcImport({
     skipped: skipped,
   );
 }
+
+Server _withId(Server s, String id) => Server(
+  id: id,
+  name: s.name,
+  url: s.url,
+  type: s.type,
+  password: s.password,
+  zoomPortrait: s.zoomPortrait,
+  zoomLandscape: s.zoomLandscape,
+  pcMode: s.pcMode,
+  temporary: s.temporary,
+);
 
 String _whyDshSkipped(GpMachine m) {
   final host = Uri.tryParse('http://${m.dshListen}')?.host ?? '';

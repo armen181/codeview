@@ -134,6 +134,22 @@ void main() {
       },
     );
 
+    test('editor-handled multi-line text goes in as a paste (keeps lines)', () {
+      final script = buildInsertScript(
+        text: 'line one\nline two',
+        replace: true,
+        editorHandlesInput: true,
+      );
+      expect(script, contains("new ClipboardEvent('paste'"));
+      expect(script, contains("setData('text/plain', \"line one\\nline two\")"));
+      expect(script, isNot(contains("execCommand('insertText'")));
+      // One line keeps execCommand.
+      expect(
+        buildInsertScript(text: 'one line', editorHandlesInput: true),
+        isNot(contains('ClipboardEvent')),
+      );
+    });
+
     test('editor-handled empty replace deletes with beforeinput', () {
       final script = buildInsertScript(
         text: '',
@@ -156,6 +172,27 @@ void main() {
       // Enter and the blur both come inside the delayed step.
       expect(script.indexOf("key: 'Enter'"), greaterThan(timeout));
       expect(script.indexOf('el.blur()'), greaterThan(timeout));
+    });
+  });
+
+  test("a tap on the card's buttons does not count as touching the box", () {
+    final helper = composerHelperScriptFor(ServerType.dsh)!;
+    expect(helper, contains("button,[role=\"button\"]"));
+  });
+
+  group('reading a multi-line draft', () {
+    test('editor read joins blocks with line breaks', () {
+      final script = buildReadScript(
+        composerSelector: kDshProfile.composerSelector,
+        editorHandlesInput: true,
+      );
+      expect(script, contains("join('\\n')"));
+      expect(script, contains("'BR'"));
+      expect(script, isNot(contains('text: el.textContent')));
+    });
+
+    test('opencode keeps reading textContent', () {
+      expect(buildReadScript(), contains('text: el.textContent'));
     });
   });
 }

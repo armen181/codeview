@@ -631,12 +631,13 @@ class _PcPageState extends State<PcPage> {
     if (result == null || !mounted) return;
     final mcp = _mcpFields(
       result.mcp,
-      hadAccess: m.mcpAllMachines || m.mcpMachines.isNotEmpty,
+      current: _McpChoice(all: m.mcpAllMachines, pcs: {...m.mcpMachines}),
       allSupported: allSupported,
       allPcIds: [for (final x in pcs) x.id],
     );
+    final gives = mcp.isNotEmpty && (result.mcp?.gives ?? false);
     await _startJob('Setup OpenCode', (web, adminPassword) async {
-      if (result.mcp.gives) await _ensureMcpOn(web, adminPassword);
+      if (gives) await _ensureMcpOn(web, adminPassword);
       return web.startMachineAction(
         widget.machineId,
         'setup',
@@ -648,7 +649,7 @@ class _PcPageState extends State<PcPage> {
           // own MCP key; GoProxy's re-check reads adminPassword (the
           // body's password is the web UI password).
           ...mcp,
-          if (result.mcp.gives) 'adminPassword': ?adminPassword,
+          if (gives) 'adminPassword': ?adminPassword,
         },
       );
     });
@@ -691,16 +692,17 @@ class _PcPageState extends State<PcPage> {
     if (result == null || !mounted) return;
     final mcp = _mcpFields(
       result.mcp,
-      hadAccess: m.dshMcpAllMachines || m.dshMcpMachines.isNotEmpty,
+      current: _McpChoice(all: m.dshMcpAllMachines, pcs: {...m.dshMcpMachines}),
       allSupported: allSupported,
       allPcIds: [for (final x in pcs) x.id],
     );
+    final gives = mcp.isNotEmpty && (result.mcp?.gives ?? false);
     await _startJob(
       m.dshInstalled && !m.dshConnected
           ? 'Connect DSH to GoProxy'
           : 'Set up DSH',
       (web, adminPassword) async {
-        if (result.mcp.gives) await _ensureMcpOn(web, adminPassword);
+        if (gives) await _ensureMcpOn(web, adminPassword);
         return web.startMachineAction(
           widget.machineId,
           'dsh-setup',
@@ -710,7 +712,7 @@ class _PcPageState extends State<PcPage> {
             if (result.defaultModel.isNotEmpty)
               'defaultModel': result.defaultModel,
             ...mcp,
-            if (result.mcp.gives) 'adminPassword': ?adminPassword,
+            if (gives) 'adminPassword': ?adminPassword,
           },
         );
       },
@@ -1701,22 +1703,29 @@ class _McpChoice {
   final Set<String> pcs;
 
   bool get gives => all || pcs.isNotEmpty;
+
+  bool sameAs(_McpChoice other) =>
+      all == other.all &&
+      (all || (pcs.length == other.pcs.length && pcs.containsAll(other.pcs)));
 }
 
 /// The setup request's MCP fields: all PCs (on a GoProxy without all-PCs
 /// keys: every PC it has now), the ticked ones, `[]` to take the access
-/// away, or nothing to leave it as it is.
+/// away — or nothing, leaving GoProxy's key as it is, when the choice is
+/// the [current] access or there was nothing to choose from ([choice]
+/// null: the PC list could not be read).
 Map<String, Object?> _mcpFields(
-  _McpChoice choice, {
-  required bool hadAccess,
+  _McpChoice? choice, {
+  required _McpChoice current,
   required bool allSupported,
   required List<String> allPcIds,
 }) {
+  if (choice == null || choice.sameAs(current)) return const {};
   if (choice.all) {
     return allSupported ? {'mcpAllMachines': true} : {'mcpMachines': allPcIds};
   }
   if (choice.pcs.isNotEmpty) return {'mcpMachines': choice.pcs.toList()};
-  if (hadAccess) return {'mcpMachines': <String>[]};
+  if (current.gives) return {'mcpMachines': <String>[]};
   return const {};
 }
 
@@ -1794,7 +1803,9 @@ class _SetupChoice {
   final String password;
   final int port;
   final String defaultModel;
-  final _McpChoice mcp;
+
+  /// Null = no PCs to choose from: leave the access as it is.
+  final _McpChoice? mcp;
 }
 
 class _SetupDialog extends StatefulWidget {
@@ -1944,10 +1955,12 @@ class _SetupDialogState extends State<_SetupDialog> {
                 pw,
                 port,
                 _model,
-                _McpChoice(
-                  all: widget.pcs.isNotEmpty && _mcpAll,
-                  pcs: _mcpAll ? const {} : {..._mcp},
-                ),
+                widget.pcs.isEmpty
+                    ? null
+                    : _McpChoice(
+                        all: _mcpAll,
+                        pcs: _mcpAll ? const {} : {..._mcp},
+                      ),
               ),
             );
           },
@@ -1969,7 +1982,9 @@ class _DshSetupChoice {
   final int port;
   final bool localOnly;
   final String defaultModel;
-  final _McpChoice mcp;
+
+  /// Null = no PCs to choose from: leave the access as it is.
+  final _McpChoice? mcp;
 }
 
 /// Set up DSH: web UI port and reach, default model, AI access to Remote
@@ -2005,8 +2020,13 @@ class _DshSetupDialogState extends State<_DshSetupDialog> {
     if (m.suggested.isNotEmpty) return m.suggested;
     return m.items.first.id;
   }();
+
+  /// All PCs by default only for a DSH that is not connected yet (first
+  /// setup, or after Disconnect); otherwise the access it has, so "Set up
+  /// again" never quietly gives back access that was taken away.
   late bool _mcpAll =
-      widget.machine.dshMcpAllMachines || widget.machine.dshMcpMachines.isEmpty;
+      widget.machine.dshMcpAllMachines ||
+      (!widget.machine.dshConnected && widget.machine.dshMcpMachines.isEmpty);
   late final Set<String> _mcp = {...widget.machine.dshMcpMachines};
   String? _problem;
 
@@ -2115,10 +2135,12 @@ class _DshSetupDialogState extends State<_DshSetupDialog> {
                 port: port,
                 localOnly: !_lan,
                 defaultModel: _model,
-                mcp: _McpChoice(
-                  all: widget.pcs.isNotEmpty && _mcpAll,
-                  pcs: _mcpAll ? const {} : {..._mcp},
-                ),
+                mcp: widget.pcs.isEmpty
+                    ? null
+                    : _McpChoice(
+                        all: _mcpAll,
+                        pcs: _mcpAll ? const {} : {..._mcp},
+                      ),
               ),
             );
           },

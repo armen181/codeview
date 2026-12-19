@@ -53,7 +53,13 @@ String buildComposerHelperScript([PageProfile profile = kOpencodeProfile]) {
 
   // ---- no auto-focus ----
   let touchedAt = 0;
-  const touched = (e) => { if (inTouch(e.target)) touchedAt = Date.now(); };
+  // A tap on a button (DSH's +, model, Send in the composer card) is not a
+  // way into the box.
+  const BUTTON = 'button,[role="button"],a,input,select';
+  const touched = (e) => {
+    const t = e.target;
+    if (inTouch(t) && !(t.closest && t.closest(BUTTON))) touchedAt = Date.now();
+  };
   for (const type of ['pointerdown', 'touchstart', 'mousedown']) {
     window.addEventListener(type, touched, true);
   }

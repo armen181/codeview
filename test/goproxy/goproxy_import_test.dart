@@ -213,10 +213,12 @@ void main() {
         passwords: const {},
       );
       expect(plan.servers, hasLength(1));
-      expect(plan.servers.single.id, 'manual-dsh');
+      // It takes the import id, so it signs in through GoProxy by itself.
+      expect(plan.servers.single.id, 'goproxy-dsh-pc1');
+      expect(plan.servers.single.type, ServerType.dsh);
       expect(plan.servers.single.name, 'My DSH');
       expect(plan.servers.single.zoomPortrait, 120);
-      expect(plan.unchanged, ['My DSH']);
+      expect(plan.updated, ['My DSH']);
       expect(plan.added, isEmpty);
     });
 

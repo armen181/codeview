@@ -8,12 +8,42 @@ import 'package:codeview/pages/page_profile.dart';
 ///
 /// Returns a JSON string `{ok, text}` (or `{ok: false, reason}` when the
 /// composer is not on the page), mirroring the insert script's shape.
-String buildReadScript({String composerSelector = kOpencodeComposerSelector}) {
-  return '''
+String buildReadScript({
+  String composerSelector = kOpencodeComposerSelector,
+  bool editorHandlesInput = false,
+}) {
+  if (!editorHandlesInput) {
+    return '''
 (() => {
   const el = document.querySelector('$composerSelector');
   if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
   return JSON.stringify({ok: true, text: el.textContent});
+})();
+''';
+  }
+  // A rich-text editor (DSH's Lexical) keeps each line in its own block
+  // and soft line breaks as <br>; textContent would glue the lines
+  // together (an AI edit, and its Undo, would lose them). An empty block
+  // holds a lone <br>; Lexical's own trailing break is marked.
+  return '''
+(() => {
+  const el = document.querySelector('$composerSelector');
+  if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
+  const textOf = (n) => {
+    if (n.childNodes.length === 1 && n.firstChild.nodeName === 'BR') return '';
+    let s = '';
+    n.childNodes.forEach((c) => {
+      if (c.nodeType === 3) s += c.data;
+      else if (c.nodeName === 'BR') {
+        if (!c.hasAttribute('data-lexical-managed-linebreak')) s += '\\n';
+      } else s += textOf(c);
+    });
+    return s;
+  };
+  const text = el.children.length
+      ? [...el.children].map(textOf).join('\\n')
+      : el.textContent;
+  return JSON.stringify({ok: true, text});
 })();
 ''';
 }

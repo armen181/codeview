@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/models/server.dart';
@@ -15,6 +17,14 @@ String? dshMachineIdOf(Server server) {
   if (!server.id.startsWith(_importedDshPrefix)) return null;
   final id = server.id.substring(_importedDshPrefix.length);
   return id.isEmpty ? null : id;
+}
+
+/// One hand-over of a login link to a page. Compared by identity: GoProxy
+/// returns the same link until DSH restarts, and each hand-over must load.
+class DshLink {
+  DshLink(this.uri);
+
+  final Uri uri;
 }
 
 /// What a DSH sign-in comes to.
@@ -45,7 +55,9 @@ class DshNotice extends DshSignInResult {
 /// Turns DSH's "sign in" answer (a main-frame 401) into a login link from
 /// GoProxy (`POST /api/machines/{id}/dsh/login`) or a notice. At most one
 /// automatic attempt per server per minute: a second 401 right after one
-/// means DSH refused it, and asking again would loop.
+/// means DSH refused it, and asking again would loop. Runs one at a time:
+/// two DSH pages never send GoProxy two logins (a wrong remembered password
+/// would count twice toward its lockout) or stack two prompts.
 class DshSignIn {
   DshSignIn({
     required this._goProxyReady,
@@ -62,8 +74,21 @@ class DshSignIn {
 
   static const Duration _gap = Duration(seconds: 60);
   final _lastAttempt = <String, DateTime>{};
+  Future<void> _tail = Future.value();
 
   Future<DshSignInResult> run(Server server, {bool force = false}) async {
+    final previous = _tail;
+    final done = Completer<void>();
+    _tail = done.future;
+    try {
+      await previous;
+      return await _run(server, force: force);
+    } finally {
+      done.complete();
+    }
+  }
+
+  Future<DshSignInResult> _run(Server server, {required bool force}) async {
     final pcId = dshMachineIdOf(server);
     if (pcId == null) {
       return const DshNotice(
@@ -92,11 +117,9 @@ class DshSignIn {
       raw = await _fetchLink(pcId);
     } on GoProxyException catch (e) {
       return switch (e.status) {
-        409 => const DshNotice(
-          "DSH isn't running on that PC. Start it on the PC's page in "
-          'GoProxy.',
-          offerGoProxy: true,
-        ),
+        // GoProxy says why: not installed or not running, PC unreachable,
+        // no login link yet ("try again in a few seconds"), …
+        409 => DshNotice(e.message, offerGoProxy: true),
         404 => const DshNotice(
           'GoProxy no longer has this PC. Import the Remote PCs again.',
           offerGoProxy: true,

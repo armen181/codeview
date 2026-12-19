@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:codeview/dsh/dsh_sign_in.dart';
@@ -91,13 +93,38 @@ void main() {
     expect(r.message, 'Sign-in cancelled.');
   });
 
-  test('409 is not running', () async {
+  test("409 shows GoProxy's reason", () async {
     final h = _Harness(
-      reply: (_) async => throw const GoProxyException(409, 'not running'),
+      reply: (_) async => throw const GoProxyException(
+        409,
+        'DSH has not printed its login link yet; try again in a few seconds',
+      ),
     );
     final r = await h.signIn.run(_dsh('http://h:3080/')) as DshNotice;
-    expect(r.message, contains("isn't running"));
+    expect(r.message, contains('try again in a few seconds'));
     expect(r.offerGoProxy, isTrue);
+  });
+
+  test('sign-ins run one at a time', () async {
+    final first = Completer<String?>();
+    var calls = 0;
+    final signIn = DshSignIn(
+      goProxyReady: () => true,
+      fetchLink: (id) {
+        calls++;
+        return id == 'pc1'
+            ? first.future
+            : Future.value('http://192.0.2.6:3080/?token=t');
+      },
+    );
+    final a = signIn.run(_dsh('http://192.0.2.5:3080/'));
+    final b = signIn.run(_dsh('http://192.0.2.6:3080/', id: 'goproxy-dsh-pc2'));
+    await pumpEventQueue();
+    expect(calls, 1, reason: 'the second waits for the first');
+    first.complete('http://192.0.2.5:3080/?token=t');
+    expect(await a, isA<DshSignInLoad>());
+    expect(await b, isA<DshSignInLoad>());
+    expect(calls, 2);
   });
 
   test('unknown PC is a notice', () async {

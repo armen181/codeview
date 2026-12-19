@@ -173,7 +173,7 @@ class _HomeScreenState extends State<HomeScreen>
   /// DSH login links waiting to be loaded once (server id → link): from
   /// GoProxy (`_onDshSignIn`) or the server form (a pasted link). Never
   /// persisted or logged; dropped once the webview took it.
-  final _signInLinks = <String, Uri>{};
+  final _signInLinks = <String, DshLink>{};
 
   /// DSH's "sign in" answers → a fresh login link from GoProxy (the
   /// remembered admin password, else a prompt), or a notice.
@@ -941,7 +941,10 @@ class _HomeScreenState extends State<HomeScreen>
     final server = _servers[_activeIndex];
     final key = _webViewKeys['${server.id}|${server.url}|${server.pcMode}'];
     return key?.currentState?.evaluateText(
-      buildReadScript(composerSelector: _composerSelector),
+      buildReadScript(
+        composerSelector: _composerSelector,
+        editorHandlesInput: _editorHandlesInput,
+      ),
     );
   }
 
@@ -1702,7 +1705,7 @@ class _HomeScreenState extends State<HomeScreen>
                 if (s.id == server.id) s.copyWith(url: serverUrl) else s,
             ];
           }
-          _signInLinks[server.id] = link;
+          _signInLinks[server.id] = DshLink(link);
         });
         if (serverUrl != current.url) await _persist();
         return null;
@@ -1907,7 +1910,7 @@ class _HomeScreenState extends State<HomeScreen>
       _servers = [..._servers, server];
       _activeIndex = _servers.length - 1;
       final link = result.signInLink;
-      if (link != null) _signInLinks[server.id] = link;
+      if (link != null) _signInLinks[server.id] = DshLink(link);
     });
     _syncControlsZoom();
     await _persist();
@@ -1924,7 +1927,7 @@ class _HomeScreenState extends State<HomeScreen>
           if (s.id == server.id) updated else s,
       ];
       final link = result.signInLink;
-      if (link != null) _signInLinks[server.id] = link;
+      if (link != null) _signInLinks[server.id] = DshLink(link);
     });
     await _persist();
   }

@@ -93,7 +93,8 @@ String buildInsertScript({
 /// DSH — see [PageProfile.editorHandlesInput]): the editor learns the new
 /// selection from a `selectionchange` event (it keeps its own until then),
 /// `execCommand('insertText')` goes through its own input handling, and no
-/// input event follows (the editor would apply it again: double text). An
+/// input event follows (the editor would apply it again: double text).
+/// Text with line breaks goes in as a paste (insertText drops them). An
 /// empty replace is a `beforeinput` delete (`execCommand('delete')` is
 /// ignored). Enter is pressed a moment later, once the editor's state has
 /// the text (right away it would send nothing).
@@ -107,7 +108,16 @@ String _editorInsertScript({
   final encoded = jsonEncode(text);
   final select = replace ? '' : 'range.collapse(false);';
   final String edit;
-  if (text.isNotEmpty) {
+  if (text.contains('\n')) {
+    // The editor drops a newline inside insertText; a paste keeps the
+    // lines (checked on DSH: 60 lines stay text, no attachment).
+    edit =
+        '''const data = new DataTransfer();
+  data.setData('text/plain', $encoded);
+  el.dispatchEvent(new ClipboardEvent('paste', {
+    clipboardData: data, bubbles: true, cancelable: true
+  }));''';
+  } else if (text.isNotEmpty) {
     edit = "document.execCommand('insertText', false, $encoded);";
   } else if (replace) {
     edit = '''el.dispatchEvent(new InputEvent('beforeinput', {

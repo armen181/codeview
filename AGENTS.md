@@ -174,8 +174,11 @@ flutter build apk --debug
   DSH (and Setup OpenCode) give AI access to Remote PCs — "All PCs, also
   ones added later" (`mcpAllMachines`, detected from
   `/api/openapi.json`; an older GoProxy gets every current PC id) —
-  turning GoProxy's MCP server on when it is off; a finished DSH setup or
-  restart re-imports the PCs. AI
+  turning GoProxy's MCP server on when it is off. An unchanged choice (or
+  no PC list to choose from) sends no MCP fields and leaves MCP as it is;
+  "All PCs" is the default only for a DSH not connected yet, so "Set up
+  again" never quietly re-grants access. A finished DSH setup or restart
+  re-imports the PCs. AI
   editing via GoProxy: API user `codeview` (token regenerated if it
   exists), provider `goproxy`, endpoint = proxy URL. GoProxy writes unset
   times as year 1 — parsers treat that as null. Full web-UI parity lives
@@ -208,8 +211,9 @@ flutter build apk --debug
   NOT focus the composer by itself (opencode does on session open /
   leaving a subagent, DSH when its + is tapped — the phone keyboard pops
   up) — programmatic `focus()` is ignored and other focus is dropped
-  unless the user touched the composer (DSH: its whole composer card) in
-  the last second or codeview's insert set
+  unless the user touched the composer (DSH: its composer card, but not
+  the card's buttons — +, model, Send never pop the keyboard) in the last
+  second or codeview's insert set
   `__codeviewAllowComposerFocus`; (2) the profile's buttons are hidden
   unless the composer holds text (class `codeview-composer-has-text` on
   `<html>`): opencode's touch bar (`+ / @ !`, Send/Stop), DSH's card row
@@ -222,9 +226,12 @@ flutter build apk --debug
   `div[data-composer-input]`. DSH's composer is a Lexical editor: it keeps
   its own selection and applies `execCommand` itself, so the insert sends
   a synthetic `selectionchange` first and NO input event (one typed the
-  text twice), clears with a `beforeinput` delete (`execCommand('delete')`
-  is ignored), and auto-send presses Enter ~150 ms later (right away it
-  sends nothing). When a page redesigns its composer, PTT reports "Could
+  text twice), sends text with line breaks as a paste (insertText drops
+  them; 60 lines stay text), clears with a `beforeinput` delete
+  (`execCommand('delete')` is ignored), and auto-send presses Enter
+  ~150 ms later (right away it sends nothing). Reading joins Lexical's
+  blocks and `<br>`s with `\n` (`textContent` glued the lines, and AI
+  edits/Undo lost them). When a page redesigns its composer, PTT reports "Could
   not insert the recognized text" — re-check the profile against the
   served bundle (DSH: `dsh-client-ui-conversation`).
 - DSH servers (`ServerType.dsh`, `lib/dsh/`): only the address is stored.
@@ -236,7 +243,14 @@ flutter build apk --debug
   (`signInLink`). DSH's cookie (30 days, survives DSH restarts) is bound
   to host:port: when the link's address differs, the server's URL follows
   it first. One automatic try per server per minute, else a notice (Try
-  again, paste DSH's own link, Open GoProxy). The link is NEVER stored or
+  again, paste DSH's own link, Open GoProxy). The page's state is
+  `DshPageSignIn` (tested): a 401 while a login link loads is DSH
+  refusing it → a notice, never an endless spinner; a page that is not
+  the visible one waits until it is shown; `DshSignIn.run` runs one at a
+  time (no stacked prompts, no repeated wrong logins); link hand-overs
+  (`DshLink`) compare by identity (GoProxy returns the same link until DSH
+  restarts). Import gives a hand-added DSH server at the PC's address the
+  import id, so it signs in through GoProxy too. The link is NEVER stored or
   logged; a rebuilt view never reloads it. Imported DSH servers have the
   id `goproxy-dsh-<pcId>` and the name `<PC> · DSH`; DSH bound to the PC
   only (`dshLocalOnly`, 127.0.0.1) is not openable.
