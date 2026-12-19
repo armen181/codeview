@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/opencode/bottom_sheet_script.dart';
 import 'package:codeview/opencode/composer_script.dart';
@@ -14,6 +15,7 @@ import 'package:codeview/utils/tls_trust.dart';
 import 'package:codeview/utils/urls.dart';
 import 'package:codeview/vscode/vscode_login.dart';
 import 'package:codeview/widgets/crypto_subtle_polyfill.dart';
+import 'package:codeview/widgets/dsh_sign_in_view.dart';
 import 'package:codeview/widgets/http_auth_dialog.dart';
 import 'package:codeview/widgets/webview_controls.dart';
 
@@ -127,6 +129,10 @@ class ServerWebView extends StatefulWidget {
     this.onOpenExternalUrl,
     this.onLoadProgress,
     this.onBottomSheetChanged,
+    this.onSignInRequired,
+    this.signInLink,
+    this.onSignInLinkUsed,
+    this.onOpenGoProxy,
   });
 
   final Server server;
@@ -150,6 +156,20 @@ class ServerWebView extends StatefulWidget {
   /// closed (false) — reported by a read-only watcher on OpenCode pages so
   /// the PTT dock can slide out of the way.
   final ValueChanged<bool>? onBottomSheetChanged;
+
+  /// DSH asked for sign-in (main-frame 401 on a DSH server). Null result:
+  /// a login link is on its way through [signInLink]; else the notice to
+  /// show. [force] skips the one-attempt-per-minute guard (Try again).
+  final Future<DshNotice?> Function({required bool force})? onSignInRequired;
+
+  /// A DSH login link to load once (from GoProxy or a pasted link). Each
+  /// new value is loaded through the recreate path; [onSignInLinkUsed]
+  /// then lets the owner forget it.
+  final Uri? signInLink;
+  final VoidCallback? onSignInLinkUsed;
+
+  /// Opens GoProxy (offered by some sign-in notices).
+  final VoidCallback? onOpenGoProxy;
 
   /// True when the webview must present the desktop version of the site.
   bool get pcMode => server.pcMode;
@@ -205,6 +225,17 @@ class ServerWebViewState extends State<ServerWebView> {
   /// The login dialog is open (the page waits for the user, not the
   /// server).
   bool _authPrompting = false;
+
+  /// DSH sign-in: signing in (spinner over the page) or a notice; null =
+  /// nothing to show.
+  _DshPhase? _dshPhase;
+  DshNotice? _dshNotice;
+
+  /// The page DSH answered "sign in" (401) for: ITS load stop must not
+  /// clear the sign-in overlay (the order of the platform's load-start,
+  /// HTTP-error and load-stop callbacks is not guaranteed, so this is
+  /// keyed by the URL, not by a per-load flag).
+  String? _unauthorizedUrl;
 
   /// The page asked its server for itself and has had no answer at all
   /// yet: not started (no response committed), not failed, no login
@@ -377,6 +408,12 @@ class ServerWebViewState extends State<ServerWebView> {
     _lastReloadTick = widget.controls?.reloadTick ?? 0;
     _lastZoom = widget.controls?.zoom ?? 1.0;
     widget.controls?.addListener(_onControlsChanged);
+    final link = widget.signInLink;
+    if (link != null) {
+      _restartUrl = link;
+      _dshPhase = _DshPhase.signingIn;
+      _signInLinkTaken();
+    }
     if (_needsVscodeLogin) {
       _vscodeSessionReady = false;
       final serverUrl = Uri.tryParse(widget.server.url);
@@ -405,6 +442,48 @@ class ServerWebViewState extends State<ServerWebView> {
       // the active server's own text size.
       _applyZoom(widget.controls?.zoom ?? 1.0);
     }
+    final link = widget.signInLink;
+    if (link != null && link != oldWidget.signInLink) {
+      _loadSignInLink(link);
+      _signInLinkTaken();
+    }
+  }
+
+  void _signInLinkTaken() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      widget.onSignInLinkUsed?.call();
+    });
+  }
+
+  /// Loads a DSH login link through the reliable first-load path (a new
+  /// platform view): DSH sets its cookie and redirects to its page.
+  void _loadSignInLink(Uri link) {
+    if (!mounted) return;
+    setState(() {
+      _controller = null;
+      _restartUrl = link;
+      _generation++;
+      _dshPhase = _DshPhase.signingIn;
+      _dshNotice = null;
+      _unauthorizedUrl = null;
+    });
+  }
+
+  /// DSH answered "sign in" (401): ask the owner for a link, or show why
+  /// there is none.
+  Future<void> _dshUnauthorized({bool force = false}) async {
+    final ask = widget.onSignInRequired;
+    if (ask == null || (_dshPhase == _DshPhase.signingIn && !force)) return;
+    setState(() {
+      _dshPhase = _DshPhase.signingIn;
+      _dshNotice = null;
+    });
+    final notice = await ask(force: force);
+    if (!mounted || notice == null) return;
+    setState(() {
+      _dshPhase = _DshPhase.notice;
+      _dshNotice = notice;
+    });
   }
 
   /// Installs the read-only bottom-sheet watcher (OpenCode pages only).
@@ -469,9 +548,17 @@ class ServerWebViewState extends State<ServerWebView> {
     if (!mounted) return;
     setState(() {
       _controller = null;
-      _restartUrl = _currentUrl;
+      _restartUrl = _withoutDshToken(_currentUrl);
       _generation++;
     });
+  }
+
+  /// A DSH login link is good once: a rebuilt view loads the server's own
+  /// address instead (its cookie is already set).
+  Uri? _withoutDshToken(Uri? url) {
+    if (widget.server.type != ServerType.dsh || url == null) return url;
+    if (!url.queryParameters.containsKey('token')) return url;
+    return Uri.tryParse(widget.server.url);
   }
 
   void _setFailed(bool failed) {
@@ -579,6 +666,13 @@ class ServerWebViewState extends State<ServerWebView> {
           },
           onLoadStop: (controller, url) {
             widget.onLoadProgress?.call(100);
+            // A page that loaded without DSH's "sign in" answer: signed in.
+            if (_dshPhase != null && url?.toString() != _unauthorizedUrl) {
+              setState(() {
+                _dshPhase = null;
+                _dshNotice = null;
+              });
+            }
             if (!_loadFailed) lastLoadedAt = DateTime.now();
             _applyPcModeViewport();
             _applyCryptoSubtlePolyfill();
@@ -603,7 +697,15 @@ class ServerWebViewState extends State<ServerWebView> {
               ),
           onReceivedHttpError: (controller, request, response) {
             // 401 is an auth challenge (handled above), not a load failure.
-            if (response.statusCode == 401) return;
+            // On a DSH server it is DSH's "sign in" (no Basic challenge).
+            if (response.statusCode == 401) {
+              if (widget.server.type == ServerType.dsh &&
+                  (request.isForMainFrame ?? true)) {
+                _unauthorizedUrl = request.url.toString();
+                _dshUnauthorized();
+              }
+              return;
+            }
             if ((request.isForMainFrame ?? true) &&
                 response.statusCode != null &&
                 response.statusCode! >= 400) {
@@ -636,7 +738,43 @@ class ServerWebViewState extends State<ServerWebView> {
         ),
         if (_loadFailed)
           Positioned.fill(child: WebViewErrorView(onRetry: reload)),
+        if (_dshPhase == _DshPhase.signingIn)
+          const Positioned.fill(child: _DshSigningInView()),
+        if (_dshPhase == _DshPhase.notice && _dshNotice != null)
+          Positioned.fill(
+            child: DshSignInView(
+              notice: _dshNotice!,
+              server: widget.server,
+              onLink: _loadSignInLink,
+              onRetry: () => _dshUnauthorized(force: true),
+              onOpenGoProxy: widget.onOpenGoProxy,
+            ),
+          ),
       ],
+    );
+  }
+}
+
+enum _DshPhase { signingIn, notice }
+
+class _DshSigningInView extends StatelessWidget {
+  const _DshSigningInView();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Material(
+      color: theme.colorScheme.surface,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+            Text('Signing in to DSH…', style: theme.textTheme.titleMedium),
+          ],
+        ),
+      ),
     );
   }
 }

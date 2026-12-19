@@ -13,6 +13,7 @@ import 'package:codeview/ai/voice_edit_flow.dart';
 import 'package:codeview/data/bookmarks_store.dart';
 import 'package:codeview/data/server_store.dart';
 import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_password_vault.dart';
@@ -169,8 +170,23 @@ class _HomeScreenState extends State<HomeScreen>
   final AiBubbleController _aiBubble = AiBubbleController();
 
   /// DSH login links waiting to be loaded once (server id → link): from
-  /// the server form (a pasted link). Never persisted.
+  /// GoProxy (`_onDshSignIn`) or the server form (a pasted link). Never
+  /// persisted or logged; dropped once the webview took it.
   final _signInLinks = <String, Uri>{};
+
+  /// DSH's "sign in" answers → a fresh login link from GoProxy (the
+  /// remembered admin password, else a prompt), or a notice.
+  late final DshSignIn _dshSignIn = DshSignIn(
+    goProxyReady: () => _goProxy.isConfigured,
+    fetchLink: (machineId) => _goProxy.withWeb(
+      () => askGoProxyAdminPassword(
+        context,
+        username: _goProxy.connection.username,
+        action: 'Sign in',
+      ),
+      (web, password) => web.dshLogin(machineId, password: password),
+    ),
+  );
 
   /// The server the running/last AI flow belongs to: the bubble closes
   /// when the user switches away, and edits only land on this server.
@@ -1641,6 +1657,33 @@ class _HomeScreenState extends State<HomeScreen>
     return false;
   }
 
+  /// DSH answered "sign in" for [server]: get a login link from GoProxy.
+  /// When the PC's address changed, the server follows it first (DSH's
+  /// cookie is bound to host:port), so the link loads in the server's new
+  /// webview. Null = a link is on its way; else the notice to show.
+  Future<DshNotice?> _onDshSignIn(Server server, {required bool force}) async {
+    final result = await _dshSignIn.run(server, force: force);
+    if (!mounted) return null;
+    switch (result) {
+      case DshNotice():
+        return result;
+      case DshSignInLoad(:final link, :final serverUrl):
+        final current = _servers.where((s) => s.id == server.id).firstOrNull;
+        if (current == null) return null;
+        setState(() {
+          if (serverUrl != current.url) {
+            _servers = [
+              for (final s in _servers)
+                if (s.id == server.id) s.copyWith(url: serverUrl) else s,
+            ];
+          }
+          _signInLinks[server.id] = link;
+        });
+        if (serverUrl != current.url) await _persist();
+        return null;
+    }
+  }
+
   /// Drawer → GoProxy: the dashboard (Overview, Stats, Sessions, PCs).
   Future<void> _openGoProxy() async {
     _scaffoldKey.currentState?.closeDrawer();
@@ -1909,6 +1952,12 @@ class _HomeScreenState extends State<HomeScreen>
       onOpenExternalUrl: _openUrl,
       // Load progress drives the top loading bar (active server only).
       onLoadProgress: index == _activeIndex ? _onLoadProgress : null,
+      // DSH sign-in: a link from GoProxy, loaded once.
+      onSignInRequired: ({required bool force}) =>
+          _onDshSignIn(server, force: force),
+      signInLink: _signInLinks[server.id],
+      onSignInLinkUsed: () => _signInLinks.remove(server.id),
+      onOpenGoProxy: _openGoProxy,
       // opencode bottom sheets push the PTT dock out of the way.
       onBottomSheetChanged: (open) {
         if (!mounted) return;

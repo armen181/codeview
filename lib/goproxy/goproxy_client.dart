@@ -303,6 +303,23 @@ class GoProxyClient {
 
   // ---- Remote PCs (writes: web login) ---------------------------------------
 
+  /// The login link of the PC's running DSH web UI (`{url}`), read from
+  /// the PC now (web login only; GoProxy's 10-minute password re-check
+  /// takes [password]). The link holds DSH's launch token: load it, never
+  /// store or log it. 409 = DSH not installed or not running.
+  Future<String> dshLogin(String id, {String? password}) async {
+    final json = await sendJson(
+      'POST',
+      '/api/machines/${Uri.encodeComponent(id)}/dsh/login',
+      {'password': ?password},
+    );
+    final url = json is Map ? json['url'] : null;
+    if (url is! String || url.isEmpty) {
+      throw const GoProxyException(502, 'GoProxy sent no DSH login link');
+    }
+    return url;
+  }
+
   String _pc(String id) => '/api/machines/${Uri.encodeComponent(id)}';
 
   Future<GpMachineDetail> machine(String id) async =>

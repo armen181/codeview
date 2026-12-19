@@ -60,6 +60,43 @@ void main() {
     },
   );
 
+  group('DSH login link of a Remote PC', () {
+    test('dshLogin posts to the PC\'s dsh/login and returns the url', () async {
+      final (server, url, log) = await _serve({
+        'POST /api/machines/m%201/dsh/login': (_) =>
+            (200, {'url': 'http://192.0.2.5:3080/?token=t'}),
+      });
+      addTearDown(() => server.close(force: true));
+      final api = GoProxyClient(adminUrl: url, token: 'sess');
+      expect(await api.dshLogin('m 1'), 'http://192.0.2.5:3080/?token=t');
+      expect(log, ['POST /api/machines/m%201/dsh/login {}']);
+    });
+
+    test('the admin password goes in the body when given', () async {
+      final (server, url, log) = await _serve({
+        'POST /api/machines/m1/dsh/login': (_) =>
+            (200, {'url': 'http://192.0.2.5:3080/?token=t'}),
+      });
+      addTearDown(() => server.close(force: true));
+      final api = GoProxyClient(adminUrl: url, token: 'sess');
+      await api.dshLogin('m1', password: 'pw');
+      expect(log, ['POST /api/machines/m1/dsh/login {"password":"pw"}']);
+    });
+
+    test('409 (DSH not running) is a GoProxyException', () async {
+      final (server, url, _) = await _serve({
+        'POST /api/machines/m1/dsh/login': (_) =>
+            (409, {'error': 'DSH is not running'}),
+      });
+      addTearDown(() => server.close(force: true));
+      final api = GoProxyClient(adminUrl: url, token: 'sess');
+      await expectLater(
+        api.dshLogin('m1'),
+        throwsA(isA<GoProxyException>().having((e) => e.status, 'status', 409)),
+      );
+    });
+  });
+
   group('web UI password of a Remote PC', () {
     test('a fresh web login needs no password in the body', () async {
       final (server, url, log) = await _serve({
