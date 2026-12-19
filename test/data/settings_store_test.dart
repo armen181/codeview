@@ -144,14 +144,11 @@ void main() {
     final store = SettingsStore();
     expect(await store.loadVpnConfig(), '');
     expect(await store.loadVpnName(), '');
-    expect(await store.loadVpnReloadMode(), 'failed-stale');
 
     await store.setVpnConfig('client\nremote x');
     await store.setVpnName('home.ovpn');
-    await store.setVpnReloadMode('failed');
     expect(await store.loadVpnConfig(), 'client\nremote x');
     expect(await store.loadVpnName(), 'home.ovpn');
-    expect(await store.loadVpnReloadMode(), 'failed');
 
     await store.setVpnConfig('');
     expect(await store.loadVpnConfig(), '');

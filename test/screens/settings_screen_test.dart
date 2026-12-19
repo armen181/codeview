@@ -268,14 +268,13 @@ void main() {
     expect(find.byKey(const Key('vpn-import')), findsOneWidget);
     expect(find.byKey(const Key('vpn-toggle')), findsOneWidget);
 
-    // Without a controller the controls row is hidden, only the reload
-    // selector remains.
+    // Without a controller the controls row is hidden.
     await tester.pumpWidget(const SizedBox());
     await tester.pumpWidget(MaterialApp(home: SettingsScreen(store: store)));
     await tester.pumpAndSettle();
     await _openTab(tester, 'VPN');
     expect(find.byKey(const Key('vpn-settings-row')), findsNothing);
-    expect(find.byKey(const Key('vpn-reload-selector')), findsOneWidget);
+    expect(find.byKey(const Key('vpn-reload-delay-slider')), findsOneWidget);
   });
 
   testWidgets('vpn reload delay slider persists', (tester) async {

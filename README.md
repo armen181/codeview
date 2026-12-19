@@ -75,7 +75,9 @@ phone (allow installing from your browser or file manager when Android asks).
 ### VPN
 
 - Built-in OpenVPN client: import an `.ovpn` profile with its user name and
-  password; the servers wait for the tunnel when the VPN is on. The VPN
+  password; the servers wait for the tunnel when the VPN is on, and load
+  fresh once it is up. While it is off, a PC that only answers through it
+  shows a notice (with Turn VPN on) instead of its page. The VPN
   notification has a Disconnect button.
 
 ### GoProxy

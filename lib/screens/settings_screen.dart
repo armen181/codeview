@@ -79,7 +79,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _pttFeedback = 'none';
   bool _pttPreview = false;
   int _pttSoundVolume = 50;
-  String _vpnReloadMode = 'failed-stale';
   int _vpnReloadDelay = 2;
   bool _voiceAutoFocus = false;
   bool _voiceAutoSend = false;
@@ -136,7 +135,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       store.loadPttFeedback(),
       store.loadPttPreview(),
       store.loadPttSoundVolume(),
-      store.loadVpnReloadMode(),
       store.loadVpnReloadDelay(),
       store.loadVoiceAutoFocus(),
       store.loadVoiceAutoSend(),
@@ -165,27 +163,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _pttFeedback = values[2] as String;
       _pttPreview = values[3] as bool;
       _pttSoundVolume = values[4] as int;
-      _vpnReloadMode = values[5] as String;
-      _vpnReloadDelay = values[6] as int;
-      _voiceAutoFocus = values[7] as bool;
-      _voiceAutoSend = values[8] as bool;
-      _voiceLanguages = values[9] as List<String>;
-      _drawerZoneTop = values[10] as int;
-      _drawerZoneHeight = values[11] as int;
-      _drawerSwipe = values[12] as int;
-      _switchZoneBottom = values[13] as int;
-      _switchZoneHeight = values[14] as int;
-      _switchSwipe = values[15] as int;
-      _aiEnabled = values[16] as bool;
-      _aiProvider = values[17] as String;
-      _aiModel = values[18] as String;
-      _aiEndpoint = values[19] as String;
-      _aiApiKey = values[20] as String;
-      _aiTemperature = values[21] as double;
-      _aiApplyMode = values[22] as AiApplyMode;
-      _aiThinking = values[23] as bool;
-      _aiSecondButton = values[24] as bool;
-      _keepScreenOn = values[25] as bool;
+      _vpnReloadDelay = values[5] as int;
+      _voiceAutoFocus = values[6] as bool;
+      _voiceAutoSend = values[7] as bool;
+      _voiceLanguages = values[8] as List<String>;
+      _drawerZoneTop = values[9] as int;
+      _drawerZoneHeight = values[10] as int;
+      _drawerSwipe = values[11] as int;
+      _switchZoneBottom = values[12] as int;
+      _switchZoneHeight = values[13] as int;
+      _switchSwipe = values[14] as int;
+      _aiEnabled = values[15] as bool;
+      _aiProvider = values[16] as String;
+      _aiModel = values[17] as String;
+      _aiEndpoint = values[18] as String;
+      _aiApiKey = values[19] as String;
+      _aiTemperature = values[20] as double;
+      _aiApplyMode = values[21] as AiApplyMode;
+      _aiThinking = values[22] as bool;
+      _aiSecondButton = values[23] as bool;
+      _keepScreenOn = values[24] as bool;
       _aiModelController.text = _aiModel;
       _aiEndpointController.text = _aiEndpoint;
       _aiApiKeyController.text = _aiApiKey;
@@ -471,32 +468,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   store: widget.store,
                   onConnect: widget.onVpnConnect,
                 ),
-              ListTile(
-                title: const Text('Reload pages after VPN reconnect'),
-                subtitle: const Text(
-                  'Pages that failed to load are always reloaded; stale '
-                  'pages (not loaded since the connect) only with the '
-                  'broader mode.',
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: SegmentedButton<String>(
-                  key: const Key('vpn-reload-selector'),
-                  segments: const [
-                    ButtonSegment(value: 'failed', label: Text('Failed pages')),
-                    ButtonSegment(
-                      value: 'failed-stale',
-                      label: Text('Failed + stale'),
-                    ),
-                  ],
-                  selected: {_vpnReloadMode},
-                  onSelectionChanged: (selection) {
-                    setState(() => _vpnReloadMode = selection.first);
-                    widget.store.setVpnReloadMode(selection.first);
-                  },
-                ),
-              ),
               _PercentSliderTile(
                 key: const Key('vpn-reload-delay-slider'),
                 title: 'Reload delay after VPN connects',

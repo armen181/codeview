@@ -123,6 +123,26 @@ flutter build apk --debug
   `libovpnexec.so` from disk, and Flutter's default extractNativeLibs=false
   leaves it compressed in the APK (connect fails instantly with ENOENT).
   `abiFilters` = arm64-v8a + armeabi-v7a.
+- Pages and the tunnel (home_screen `_vpnPauseServerLoading`,
+  `_directOnly`; `lib/vpn/stuck_pages.dart`): a page live WITHOUT the
+  tunnel sends its requests over the phone's other network, where a PC
+  behind the VPN never answers; those SYN_SENT attempts live ~130 s
+  (tcp_syn_retries 6 + 4 linear), fill the webview's 6 connections per
+  server and the webview does NOT see the VPN coming back as a network
+  change — every later request to that PC (a brand-new page too) hangs
+  ~2 min, then "connection timed out"; only a new process drops them
+  (proven with /proc/net/tcp on device). So: (1) pages are held (VPN
+  waiting view) whenever the VPN is on but its tunnel is not up and
+  settled — launch, switch-on, reconnect after a drop — and always come
+  fresh after a connect (no reload of live pages); (2) switching the VPN
+  off removes the pages FIRST, disconnects ~300 ms later, and checks the
+  PCs directly (dart:io, 3 s) only once the tunnel is gone; (3) without
+  the tunnel (off, failed, idle) only pages whose PC answers directly are
+  created, the others get a notice (Turn VPN on / Try again, rechecked
+  every 10 s); (4) fallback for an unexpected drop: 8 s after the
+  connect, a page with no answer from a PC that answers directly →
+  codeview restarts itself (`RestartActivity`, own process; foreground
+  only, at most once per 10 min). A failed connect never holds the pages.
 - GoProxy (`lib/goproxy/`, Settings > GoProxy, drawer row, GoProxy
   screen): native client of the user's GoProxy (go-proxy repo,
   `docs/API.md`). Admin API on :4881, proxy on :4880 (`parseGoProxyAddress`

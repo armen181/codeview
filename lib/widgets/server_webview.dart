@@ -202,6 +202,20 @@ class ServerWebViewState extends State<ServerWebView> {
   /// whether a freshly activated server still needs the loading bar.
   bool get hasLoaded => lastLoadedAt != null && !_loadFailed;
 
+  /// The login dialog is open (the page waits for the user, not the
+  /// server).
+  bool _authPrompting = false;
+
+  /// The page asked its server for itself and has had no answer at all
+  /// yet: not started (no response committed), not failed, no login
+  /// dialog. Seconds after a VPN connect this means stuck connections
+  /// (`lib/vpn/stuck_pages.dart`).
+  bool get waitingForServer =>
+      _controller != null &&
+      _currentUrl == null &&
+      !_loadFailed &&
+      !_authPrompting;
+
   /// Forces the DESKTOP layout in PC mode: the site's own meta viewport
   /// (`width=device-width`) makes responsive sites render the MOBILE
   /// layout even with a desktop UA — the viewport WIDTH is what decides.
@@ -497,11 +511,17 @@ class ServerWebViewState extends State<ServerWebView> {
       );
     }
     if (!mounted) return HttpAuthResponse();
-    final creds = await showHttpAuthDialog(
-      context,
-      host: challenge.protectionSpace.host,
-      defaultUsername: username ?? '',
-    );
+    _authPrompting = true;
+    final HttpAuthCredentials? creds;
+    try {
+      creds = await showHttpAuthDialog(
+        context,
+        host: challenge.protectionSpace.host,
+        defaultUsername: username ?? '',
+      );
+    } finally {
+      _authPrompting = false;
+    }
     if (creds == null || !mounted) return HttpAuthResponse();
     if (username != null) {
       widget.onManualAuth?.call(creds.password);

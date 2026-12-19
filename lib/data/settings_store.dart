@@ -22,8 +22,8 @@ class SettingsStore {
   static const String _vpnNameKey = 'vpnName';
   static const String _vpnUsernameKey = 'vpnUsername';
   static const String _vpnPasswordKey = 'vpnPassword';
-  static const String _vpnReloadModeKey = 'vpnReloadMode';
   static const String _vpnEnabledKey = 'vpnEnabled';
+  static const String _stuckRestartAtKey = 'vpnStuckRestartAt';
   static const String _vpnReloadDelayKey = 'vpnReloadDelay';
   static const String _drawerZoneTopKey = 'gestureDrawerZoneTop';
   static const String _drawerZoneHeightKey = 'gestureDrawerZoneHeight';
@@ -145,15 +145,6 @@ class SettingsStore {
   Future<void> setVpnPassword(String value) =>
       _saveString(_vpnPasswordKey, value);
 
-  /// Which pages reload after a VPN (re)connect: 'failed' (only pages in
-  /// the failed state) or 'failed-stale' (also pages not loaded since the
-  /// connect). Default 'failed-stale'.
-  Future<String> loadVpnReloadMode() =>
-      _loadString(_vpnReloadModeKey, 'failed-stale');
-
-  Future<void> setVpnReloadMode(String value) =>
-      _saveString(_vpnReloadModeKey, value);
-
   /// Master switch for the VPN: when on, the app connects at launch and
   /// pauses server loading until the tunnel is up. Default true.
   Future<bool> loadVpnEnabled() => _loadBool(_vpnEnabledKey, true);
@@ -166,6 +157,17 @@ class SettingsStore {
 
   Future<void> setVpnReloadDelay(int value) =>
       _saveInt(_vpnReloadDelayKey, value.clamp(0, 10));
+
+  /// When codeview last restarted itself to clear webview connections
+  /// stuck after a VPN connect (`lib/vpn/stuck_pages.dart`) — so it never
+  /// does that in a loop. Null: never.
+  Future<DateTime?> loadStuckRestartAt() async {
+    final ms = await _loadInt(_stuckRestartAtKey, 0);
+    return ms == 0 ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  Future<void> setStuckRestartAt(DateTime at) =>
+      _saveInt(_stuckRestartAtKey, at.millisecondsSinceEpoch);
 
   Future<String> _loadString(String key, String defaultValue) async {
     try {

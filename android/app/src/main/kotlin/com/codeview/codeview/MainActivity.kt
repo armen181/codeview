@@ -32,6 +32,7 @@ class MainActivity : FlutterActivity() {
     private val vpnNotificationChannel = "codeview/vpn-notification"
     private val secretsChannel = "codeview/secrets"
     private val keepAliveChannel = "codeview/keepalive"
+    private val appChannel = "codeview/app"
 
     /** This activity's link for the VPN notification's Disconnect. */
     private var vpnNotificationDart: MethodChannel? = null
@@ -120,6 +121,18 @@ class MainActivity : FlutterActivity() {
                     }
                     call.method == "open" -> result.success(SecretBox.open(value))
                     else -> result.notImplemented()
+                }
+            }
+
+        // Restart the app (connections stuck after a VPN connect; Dart:
+        // lib/platform/app_restart.dart).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, appChannel)
+            .setMethodCallHandler { call, result ->
+                if (call.method == "restart") {
+                    result.success(null)
+                    Handler(Looper.getMainLooper()).post { RestartActivity.restart(this) }
+                } else {
+                    result.notImplemented()
                 }
             }
 

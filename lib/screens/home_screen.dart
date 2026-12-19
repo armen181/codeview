@@ -22,6 +22,7 @@ import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_screen.dart';
 import 'package:codeview/models/bookmark.dart';
 import 'package:codeview/models/server.dart';
+import 'package:codeview/platform/app_restart.dart' as app_restart;
 import 'package:codeview/platform/screen_awake.dart';
 import 'package:codeview/screens/server_form_sheet.dart';
 import 'package:codeview/screens/settings_screen.dart';
@@ -30,6 +31,7 @@ import 'package:codeview/speech/read_script.dart';
 import 'package:codeview/speech/speech_controller.dart';
 import 'package:codeview/speech/speech_service.dart';
 import 'package:codeview/utils/urls.dart';
+import 'package:codeview/vpn/stuck_pages.dart';
 import 'package:codeview/vpn/vpn_controller.dart';
 import 'package:codeview/vpn/vpn_notification.dart';
 import 'package:codeview/widgets/ai_bubble.dart';
@@ -54,6 +56,9 @@ class HomeScreen extends StatefulWidget {
     this.webViewBuilder,
     this.vpnController,
     this.goProxyController,
+    this.pageWaiting,
+    this.serverProbe,
+    this.restartApp,
   });
 
   final ServerStore store;
@@ -67,6 +72,16 @@ class HomeScreen extends StatefulWidget {
   /// Test seam: injects the GoProxy status controller (else built on
   /// [settingsStore]).
   final GoProxyController? goProxyController;
+
+  /// Test seam: whether a (fake) server page still waits for its server
+  /// (else [ServerWebViewState.waitingForServer]).
+  final bool Function(Server server)? pageWaiting;
+
+  /// Test seam: direct server probe (else [probeServer]).
+  final ServerProbe? serverProbe;
+
+  /// Test seam: the app restart (else [app_restart.restartApp]).
+  final Future<void> Function()? restartApp;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -251,6 +266,9 @@ class _HomeScreenState extends State<HomeScreen>
     _vpnLoadTimer?.cancel();
     _vpnReconnectTimer?.cancel();
     _vpnConnectTimer?.cancel();
+    _stuckCheckTimer?.cancel();
+    _directProbeTimer?.cancel();
+    _tunnelDownFallback?.cancel();
     _switchProgress.dispose();
     _loadProgress.dispose();
     _switchController.dispose();
@@ -274,6 +292,14 @@ class _HomeScreenState extends State<HomeScreen>
   /// the NEW orientation. Deferred to the next frame so MediaQuery has
   /// rebuilt with the new size; the controls listener then pushes the
   /// value into the webview's textZoom live (no reload).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _stuckRestartPending) {
+      _stuckRestartPending = false;
+      _checkStuckPages();
+    }
+  }
+
   @override
   void didChangeMetrics() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -611,6 +637,7 @@ class _HomeScreenState extends State<HomeScreen>
       _activeIndex = 0;
       _loaded = true;
     });
+    _syncDirectProbing();
     _syncControlsZoom();
     _syncLoadProgressFor(_activeIndex);
   }
@@ -675,7 +702,9 @@ class _HomeScreenState extends State<HomeScreen>
       _vpnReloadDelaySeconds = values[24] as int;
       _aiSecondButton = values[25] as bool;
       _keepScreenOn = values[26] as bool;
+      _settingsLoaded = true;
     });
+    _syncDirectProbing();
     // Re-applied on every settings load (startup + returning from
     // Settings), so a toggle takes effect right away.
     const ScreenAwake().setKeepScreenOn(_keepScreenOn);
@@ -1016,10 +1045,47 @@ class _HomeScreenState extends State<HomeScreen>
   Timer? _vpnLoadTimer;
   int _vpnReloadDelaySeconds = 2;
 
-  /// The pages have been released after a connect at least once this run
-  /// — after that, a tunnel drop or a reconnect settle must never HOLD
-  /// already-loaded pages again.
+  /// The pages have been released after a connect at least once this run.
   bool _vpnFirstLoadDone = false;
+
+  /// A connect failed (error) since the tunnel was last up: the pages are
+  /// shown through the retries instead of being held (a VPN that cannot
+  /// connect must not keep them away).
+  bool _vpnConnectFailed = false;
+
+  /// Clears webview connections stuck after a connect (by a restart); see
+  /// lib/vpn/stuck_pages.dart.
+  late final StuckPagesCheck _stuckPages = StuckPagesCheck(
+    probe: widget.serverProbe ?? probeServer,
+  );
+  Timer? _stuckCheckTimer;
+
+  /// A restart found necessary while codeview was in the background: it
+  /// waits for codeview to be back (Android does not let a background app
+  /// start itself).
+  bool _stuckRestartPending = false;
+
+  /// How long after the pages are released the stuck check looks: a
+  /// healthy page has its first answer long before.
+  static const Duration _stuckCheckDelay = Duration(seconds: 8);
+
+  /// The VPN settings (profile, switch) are loaded: until then nothing
+  /// may load, as they decide whether the pages must wait for the tunnel.
+  bool _settingsLoaded = false;
+
+  /// Direct checks (server id → its PC answered) made while the tunnel is
+  /// down, for [_directOnly]. Missing: not checked yet.
+  final Map<String, bool> _direct = {};
+  Timer? _directProbeTimer;
+  bool _directProbing = false;
+  static const Duration _directProbeEvery = Duration(seconds: 10);
+
+  /// The VPN was just switched off: its tunnel is still going, and a
+  /// check now would pass through it. Cleared when the engine reports it
+  /// gone, or after [_tunnelDownFallbackDelay].
+  bool _awaitingTunnelDown = false;
+  Timer? _tunnelDownFallback;
+  static const Duration _tunnelDownFallbackDelay = Duration(seconds: 3);
 
   /// Auto-reconnect attempts since the last successful connect.
   int _vpnReconnectAttempts = 0;
@@ -1045,8 +1111,18 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _onVpnChanged() {
+    // Pages still live as the tunnel drops send their requests over the
+    // other network: they may leave stuck connections.
+    _notePagesWithoutTunnel();
+    if (_awaitingTunnelDown && _vpn.state == VpnConnectionState.disconnected) {
+      _awaitingTunnelDown = false;
+      _tunnelDownFallback?.cancel();
+    }
     final connected = _vpn.state == VpnConnectionState.connected;
+    if (_vpn.state == VpnConnectionState.error) _vpnConnectFailed = true;
+    if (!connected) _stuckCheckTimer?.cancel();
     if (connected && !_lastVpnConnected) {
+      _vpnConnectFailed = false;
       _vpnReconnectAttempts = 0;
       _vpnReconnectTimer?.cancel();
       _vpnReconnectTimer = null;
@@ -1063,20 +1139,12 @@ class _HomeScreenState extends State<HomeScreen>
       _vpnLoadTimer?.cancel();
       setState(() => _vpnLoadReady = false);
       if (_vpnReloadDelaySeconds <= 0) {
-        setState(() {
-          _vpnLoadReady = true;
-          _vpnFirstLoadDone = true;
-        });
-        _reloadServersAfterVpn();
+        _releasePagesAfterConnect();
       } else {
-        _vpnLoadTimer = Timer(Duration(seconds: _vpnReloadDelaySeconds), () {
-          if (!mounted) return;
-          setState(() {
-            _vpnLoadReady = true;
-            _vpnFirstLoadDone = true;
-          });
-          _reloadServersAfterVpn();
-        });
+        _vpnLoadTimer = Timer(
+          Duration(seconds: _vpnReloadDelaySeconds),
+          _releasePagesAfterConnect,
+        );
       }
     } else if (!connected) {
       // Left the connected state (drop/interruption/failure) — the pill
@@ -1088,8 +1156,134 @@ class _HomeScreenState extends State<HomeScreen>
       _scheduleVpnReconnect();
     }
     _lastVpnConnected = connected;
+    _syncDirectProbing();
     // The body swaps between the webviews and the VPN-waiting view.
     if (mounted) setState(() {});
+  }
+
+  /// The tunnel is up and settled: the pages are created (they were held
+  /// while it connected, so they start fresh) and, when pages ran without
+  /// the tunnel shortly before, checked for stuck connections.
+  void _releasePagesAfterConnect() {
+    if (!mounted) return;
+    setState(() {
+      _vpnLoadReady = true;
+      _vpnFirstLoadDone = true;
+    });
+    _stuckCheckTimer?.cancel();
+    if (_stuckPages.mayBeStuck) {
+      _stuckCheckTimer = Timer(_stuckCheckDelay, _checkStuckPages);
+    }
+  }
+
+  /// Pages are shown without the tunnel (the VPN is off, failed, or idle):
+  /// only those whose PC answers directly are created, the others get a
+  /// notice. A page that cannot reach its PC keeps retrying, and those
+  /// attempts block its connections for ~2 min even after the tunnel is
+  /// back (lib/vpn/stuck_pages.dart).
+  bool get _directOnly =>
+      _vpnProfileConfigured &&
+      !_vpnPauseServerLoading &&
+      !(_vpnEnabled && _vpn.state == VpnConnectionState.connected);
+
+  /// No tunnel to pass through: a direct check now tells the truth.
+  bool get _tunnelGone =>
+      !_awaitingTunnelDown && _vpn.state != VpnConnectionState.connected;
+
+  /// Starts or stops the direct checks to match [_directOnly].
+  void _syncDirectProbing() {
+    if (!_directOnly) _direct.clear();
+    final want = _loaded && _settingsLoaded && _directOnly && _tunnelGone;
+    if (!want) {
+      _directProbeTimer?.cancel();
+      _directProbeTimer = null;
+      return;
+    }
+    if (_directProbeTimer != null) return;
+    _probeDirect();
+    _directProbeTimer = Timer.periodic(
+      _directProbeEvery,
+      (_) => _probeDirect(),
+    );
+  }
+
+  /// Checks the PCs not known to answer (a page, once shown, stays).
+  Future<void> _probeDirect() async {
+    if (_directProbing || !_directOnly || !_tunnelGone) return;
+    _directProbing = true;
+    try {
+      final probe = widget.serverProbe ?? probeServer;
+      final results = await Future.wait([
+        for (final server in _servers)
+          if (_direct[server.id] != true)
+            () async {
+              final url = Uri.tryParse(server.url);
+              // Not a network address: nothing to check, just show it.
+              if (url == null || url.host.isEmpty) return (server.id, true);
+              return (server.id, await probe(url));
+            }(),
+      ]);
+      if (!mounted || !_directOnly || !_tunnelGone) return;
+      var changed = false;
+      for (final (id, answers) in results) {
+        if (_direct[id] != answers) {
+          _direct[id] = answers;
+          changed = true;
+        }
+      }
+      if (changed) setState(() {});
+    } finally {
+      _directProbing = false;
+    }
+  }
+
+  /// The tunnel dropped under live pages (not switched off: then the pages
+  /// go first): their requests may now be stuck, see [_checkStuckPages].
+  void _notePagesWithoutTunnel() {
+    if (_vpnEnabled &&
+        _lastVpnConnected &&
+        _vpnLoadReady &&
+        _vpn.state != VpnConnectionState.connected) {
+      _stuckPages.pagesRanWithoutTunnel();
+    }
+  }
+
+  /// Seconds after a connect: a page that still has no answer from a PC
+  /// that answers directly is stuck behind connections made without the
+  /// tunnel — only a restart clears them (lib/vpn/stuck_pages.dart).
+  Future<void> _checkStuckPages() async {
+    _stuckCheckTimer = null;
+    if (!mounted || !_vpnLoadReady) return;
+    if (_vpn.state != VpnConnectionState.connected) return;
+    final pages = <PageLoadStatus>[];
+    for (final server in _servers) {
+      final url = Uri.tryParse(server.url);
+      if (url == null || url.host.isEmpty) continue;
+      final state = _webViewKeys['${server.id}|${server.url}|${server.pcMode}']
+          ?.currentState;
+      final waiting =
+          widget.pageWaiting?.call(server) ?? state?.waitingForServer ?? false;
+      pages.add(PageLoadStatus(url: url, waiting: waiting));
+    }
+    final lastRestart = await widget.settingsStore.loadStuckRestartAt();
+    final stuck = await _stuckPages.shouldRestart(
+      pages,
+      lastRestart: lastRestart,
+    );
+    if (!stuck || !mounted) return;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+      _stuckRestartPending = true;
+      return;
+    }
+    await widget.settingsStore.setStuckRestartAt(DateTime.now());
+    debugPrint('[vpn] pages stuck after the connect: restarting codeview');
+    _showSnack(
+      'Connections stuck after the VPN connect — restarting codeview…',
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    if (!mounted) return;
+    await (widget.restartApp ?? app_restart.restartApp)();
   }
 
   /// Schedules a backoff re-dial after an engine/network-caused drop.
@@ -1141,53 +1335,66 @@ class _HomeScreenState extends State<HomeScreen>
   /// Master switch in the drawer: enabling connects now (when a profile
   /// exists), disabling disconnects and lets servers load normally.
   void _onVpnEnabledChanged(bool enabled) {
+    if (enabled) _vpnConnectFailed = false;
     _vpnReconnectTimer?.cancel();
     _vpnReconnectTimer = null;
     _vpnConnectTimer?.cancel();
     _vpnConnectTimer = null;
     _vpnReconnectAttempts = 0;
+    _tunnelDownFallback?.cancel();
+    _direct.clear();
+    // Off: the pages become direct-only with nothing checked yet, so they
+    // all give way (their webviews end) in this frame — BEFORE the tunnel
+    // goes, leaving nothing to retry over the other network.
+    _awaitingTunnelDown = !enabled;
     setState(() => _vpnEnabled = enabled);
     widget.settingsStore.setVpnEnabled(enabled);
     if (enabled) {
       _connectConfiguredVpn();
     } else {
-      _vpn.disconnect();
+      _disconnectAfterPagesGone();
     }
+    _syncDirectProbing();
   }
 
-  /// While the VPN is enabled and the pages are not load-ready, the server
-  /// pages are held back ONLY for the first connect attempt of the run —
-  /// loading them before the tunnel is stable yields black pages. After
-  /// the tunnel has been up once (or while the retry cycle runs, or on
-  /// error), pages load normally; a dropped tunnel must never blank them.
+  /// Disconnects once this frame (without the pages) is out and their
+  /// webviews are destroyed; the direct checks start when the tunnel is
+  /// gone (the engine says so, or [_tunnelDownFallbackDelay] later).
+  Future<void> _disconnectAfterPagesGone() async {
+    await WidgetsBinding.instance.endOfFrame;
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    if (!mounted || _vpnEnabled) return; // switched back on meanwhile
+    _vpn.disconnect();
+    _tunnelDownFallback?.cancel();
+    _tunnelDownFallback = Timer(_tunnelDownFallbackDelay, () {
+      _awaitingTunnelDown = false;
+      _syncDirectProbing();
+      if (mounted) setState(() {});
+    });
+  }
+
+  /// Whether the server pages are held back (the VPN-waiting view instead)
+  /// while the VPN is switched on but its tunnel is not up and settled: at
+  /// launch, after the switch is turned on, and through a reconnect after a
+  /// drop. A page live without the tunnel sends its requests over the
+  /// phone's other network, where a PC behind the VPN never answers, and
+  /// those attempts block the page's connections for ~2 min even after the
+  /// tunnel is back (lib/vpn/stuck_pages.dart). Not held when a connect
+  /// failed (error, and its retries): a VPN that cannot connect must not
+  /// keep the pages away.
   bool get _vpnPauseServerLoading {
-    if (!_vpnEnabled || !_vpnProfileConfigured) return false;
-    if (_vpnLoadReady) return false;
-    if (_vpn.state == VpnConnectionState.error) return false;
-    if (_vpnReconnectAttempts > 0 || _vpnReconnecting) return false;
-    if (_vpnFirstLoadDone) return false;
-    return true;
-  }
-
-  /// Reloads servers after the VPN (re)connects: pages that failed to
-  /// load, and (when enabled) pages that have not loaded since the
-  /// connect (stale — the VPN was down when they loaded).
-  Future<void> _reloadServersAfterVpn() async {
-    final includeStale =
-        await widget.settingsStore.loadVpnReloadMode() == 'failed-stale';
-    final connectedAt = DateTime.now();
-    for (final server in _servers) {
-      final key = _webViewKeys['${server.id}|${server.url}|${server.pcMode}'];
-      final state = key?.currentState;
-      if (state == null) continue;
-      if (state.isFailed) {
-        state.reload();
-      } else if (includeStale &&
-          (state.lastLoadedAt == null ||
-              state.lastLoadedAt!.isBefore(connectedAt))) {
-        state.reload();
-      }
+    if (!_vpnEnabled || !_vpnProfileConfigured || _vpnLoadReady) return false;
+    if (_vpn.state == VpnConnectionState.error || _vpnConnectFailed) {
+      return false;
     }
+    // Idle: nothing connecting or scheduled (after this run's first
+    // connect) — show the pages.
+    if (_vpn.state == VpnConnectionState.disconnected &&
+        !_vpnReconnecting &&
+        _vpnFirstLoadDone) {
+      return false;
+    }
+    return true;
   }
 
   // ---- System back -------------------------------------------------------
@@ -1574,6 +1781,8 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _persist() async {
+    // A server added or changed while pages are direct-only gets checked.
+    if (_directOnly) _probeDirect();
     try {
       await widget.store.save(_servers);
     } catch (_) {
@@ -1712,7 +1921,7 @@ class _HomeScreenState extends State<HomeScreen>
         if (mounted) _aiBubble.dismiss();
       });
     }
-    if (!_loaded) {
+    if (!_loaded || !_settingsLoaded) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     return PopScope(
@@ -1752,7 +1961,16 @@ class _HomeScreenState extends State<HomeScreen>
                   for (var i = 0; i < _servers.length; i++)
                     KeyedSubtree(
                       key: ValueKey('${_servers[i].id}|${_servers[i].url}'),
-                      child: _webViewFor(_servers[i], i),
+                      child: _directOnly && _direct[_servers[i].id] != true
+                          ? _ServerUnreachableView(
+                              server: _servers[i],
+                              checking: _direct[_servers[i].id] == null,
+                              onVpnOn: _vpnEnabled
+                                  ? null
+                                  : () => _onVpnEnabledChanged(true),
+                              onRetry: _probeDirect,
+                            )
+                          : _webViewFor(_servers[i], i),
                     ),
                 ],
               ),
@@ -1944,6 +2162,97 @@ class _HomeScreenState extends State<HomeScreen>
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// In place of a server page while the tunnel is down and the PC does not
+/// answer directly (or is being checked): no webview, so no requests that
+/// would get stuck.
+class _ServerUnreachableView extends StatelessWidget {
+  const _ServerUnreachableView({
+    required this.server,
+    required this.checking,
+    required this.onRetry,
+    this.onVpnOn,
+  });
+
+  final Server server;
+  final bool checking;
+  final VoidCallback onRetry;
+
+  /// Null when the VPN is already switched on.
+  final VoidCallback? onVpnOn;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final url = Uri.tryParse(server.url);
+    final address = url == null ? server.url : '${url.host}:${url.port}';
+    return ColoredBox(
+      key: Key('server-unreachable-${server.id}'),
+      color: theme.colorScheme.surface,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (checking)
+                const SizedBox(
+                  width: 28,
+                  height: 28,
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                )
+              else
+                Icon(
+                  Icons.vpn_lock_rounded,
+                  size: 40,
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              const SizedBox(height: 16),
+              Text(
+                checking
+                    ? 'Checking ${server.name}…'
+                    : 'Can\'t reach ${server.name} without the VPN',
+                style: theme.textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                checking
+                    ? address
+                    : '$address does not answer on this network. The page '
+                          'opens by itself once it does.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              if (!checking) ...[
+                const SizedBox(height: 20),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (onVpnOn != null)
+                      FilledButton.icon(
+                        onPressed: onVpnOn,
+                        icon: const Icon(Icons.vpn_key_rounded),
+                        label: const Text('Turn VPN on'),
+                      ),
+                    OutlinedButton(
+                      onPressed: onRetry,
+                      child: const Text('Try again'),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );

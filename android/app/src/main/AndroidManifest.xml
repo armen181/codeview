@@ -48,6 +48,16 @@
             android:name="de.blinkt.openvpn.DisconnectVPNActivity"
             android:exported="false"
             android:targetActivity=".VpnDisconnectActivity" />
+        <!-- Restarts the app from a separate process (RestartActivity.kt):
+             drops webview connections stuck after a VPN connect. -->
+        <activity
+            android:name=".RestartActivity"
+            android:process=":restart"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <service
             android:name=".KeepAliveService"
             android:exported="false"
