@@ -21,6 +21,9 @@ class _FakeGoProxy extends GoProxyClient {
   int stateCalls = 0;
   bool paused = false;
 
+  /// The PC also runs DSH with its web UI on the LAN.
+  bool dsh = false;
+
   @override
   Future<GpState> state() async {
     stateCalls++;
@@ -62,6 +65,12 @@ class _FakeGoProxy extends GoProxyClient {
           'opencodeVersion': '2.5.3',
           'webUIHost': '0.0.0.0',
           'webUIOn': true,
+          if (dsh) ...{
+            'dshVersion': '0.3.0-rc.4',
+            'dshListen': '192.168.1.30:3080',
+            'dshWebOn': true,
+            'dshConnected': true,
+          },
         },
       },
     ],
@@ -184,6 +193,39 @@ void main() {
     // The PC's server is now the visible one.
     final stack = tester.widget<IndexedStack>(find.byType(IndexedStack).first);
     expect(stack.index, 1);
+  });
+
+  testWidgets('Open DSH switches to the PC\'s DSH server, importing it first', (
+    tester,
+  ) async {
+    fake.dsh = true;
+    await pumpHome(
+      tester,
+      servers: const [Server(id: 'a', name: 'A', url: 'http://a:1')],
+    );
+    await _openDrawer(tester);
+    await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PCs').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-open-dsh-m1')));
+    await tester.pumpAndSettle();
+    // The import needs GoProxy's web login.
+    await tester.enterText(
+      find.byKey(const Key('goproxy-admin-password')),
+      'adminpw',
+    );
+    await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(GoProxyScreen), findsNothing);
+    final saved = await serverStore.load();
+    final dsh = saved.singleWhere((s) => s.id == 'goproxy-dsh-m1');
+    expect(dsh.type, ServerType.dsh);
+    expect(dsh.url, 'http://192.168.1.30:3080/');
+    // The DSH server is the visible one.
+    final stack = tester.widget<IndexedStack>(find.byType(IndexedStack).first);
+    expect(saved[stack.index!].id, 'goproxy-dsh-m1');
   });
 
   // Bug: deleting the last server left the active index at -1; importing

@@ -1692,6 +1692,7 @@ class _HomeScreenState extends State<HomeScreen>
         builder: (routeContext) => GoProxyScreen(
           controller: _goProxy,
           onOpenPc: (machine) => _openGoProxyPc(routeContext, machine),
+          onOpenDsh: (machine) => _openGoProxyDsh(routeContext, machine),
           onImportPcs: () => _importGoProxyPcsInteractive(routeContext),
           onOpenWebUi: () {
             Navigator.of(routeContext).popUntil((r) => r.isFirst);
@@ -1761,6 +1762,41 @@ class _HomeScreenState extends State<HomeScreen>
           u.host == url.host &&
           u.port == url.port;
     });
+  }
+
+  int _serverIndexForDsh(GpMachine machine) {
+    final byId = _servers.indexWhere(
+      (s) => s.id == importedDshServerId(machine.id),
+    );
+    if (byId >= 0) return byId;
+    final url = Uri.tryParse(machine.dshUrl);
+    return _servers.indexWhere((s) {
+      final u = Uri.tryParse(s.url);
+      return s.type == ServerType.dsh &&
+          u != null &&
+          url != null &&
+          u.host == url.host &&
+          u.port == url.port;
+    });
+  }
+
+  /// "Open DSH" on a Remote PC: switch to its DSH server (importing the
+  /// PCs first when it is not in codeview yet).
+  Future<void> _openGoProxyDsh(BuildContext context, GpMachine machine) async {
+    var index = _serverIndexForDsh(machine);
+    if (index < 0) {
+      final summary = await _importGoProxyPcsInteractive(context);
+      if (summary != null && context.mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(summary)));
+      }
+      index = _serverIndexForDsh(machine);
+      if (index < 0) return;
+    }
+    if (!context.mounted) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    if (mounted) await _animatedSwitchTo(index);
   }
 
   /// "Open" on a Remote PC: switch to its server (importing it first when
