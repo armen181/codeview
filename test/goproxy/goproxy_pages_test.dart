@@ -12,7 +12,7 @@ import 'package:codeview/goproxy/ui/goproxy_screen.dart';
 Map<String, Object?> _stateJson() => {
   'version': '1.0.0',
   'settings': {
-    'proxyPort': 4880,
+    'proxyPort': 4890,
     'switchThreshold': 0.9,
     'exactAccountOrder': false,
     'crossProviderFailover': false,
@@ -73,7 +73,13 @@ Map<String, Object?> _model(
       'id': 'opencode-go/$id',
       'usable': true,
       'cheapest': true,
-      'price': {'input': 0.6, 'output': 2.5, 'peakInput': 1.2, 'peakOutput': 5},
+      'price': {
+        'input': 0.6,
+        'output': 2.5,
+        'cacheRead': 0.15,
+        'peakInput': 1.2,
+        'peakOutput': 5,
+      },
     },
     {
       'provider': 'commandcode',
@@ -551,6 +557,29 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('GLM 5.2'), findsOneWidget);
     expect(find.text('Kimi K3'), findsNothing);
+  });
+
+  testWidgets('models: the prices of a model stand at the right edge', (
+    tester,
+  ) async {
+    await pump(tester);
+    await open(tester, 'models');
+    await tester.tap(find.text('Kimi K3'));
+    await tester.pumpAndSettle();
+    final price = find.textContaining(RegExp(r'^\$[0-9.]+ read$'));
+    await tester.scrollUntilVisible(
+      price,
+      150,
+      scrollable: find.byType(Scrollable).last,
+    );
+    // The page's width without its 16 px margins.
+    final width = tester.view.physicalSize.width / tester.view.devicePixelRatio;
+    final box = tester.getRect(price);
+    expect(tester.widget<Text>(price).textAlign, TextAlign.end);
+    expect(box.right, closeTo(width - 16, 1));
+    expect(find.text('This provider first'), findsWidgets);
+    // The port is the one GoProxy says, not always 4880.
+    expect(find.textContaining(':4890/v1'), findsOneWidget);
   });
 
   testWidgets('models: hiding one in opencode saves the full list', (

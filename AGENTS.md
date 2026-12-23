@@ -316,6 +316,18 @@ AI_API_KEY=sk-... tool/setup_ai.sh [device_id]  # write AI editing settings into
 > APK whose launcher shows a black screen. Every script ends with
 > `install_clean.sh`; run it manually after any bare `flutter test -d`.
 
+To leave the installed app and its settings alone, run in a copy next to it:
+`CODEVIEW_APP_ID_SUFFIX=.test flutter test <file> -d <device>` builds
+`com.codeview.codeview.test`, which is removed again at the end. No
+`install_clean.sh` is needed then.
+
+`goproxy_live_test.dart` is standalone (not in `all_tests.dart`) and runs only
+in that copy: the GoProxy screens against a real GoProxy — a TEST one, never
+the one in use, because it changes routing. It needs accounts, a model
+GLM-5.3 and a connected PC "Laptop" with DSH and one open request. Pass
+`GP_TEST_ADDRESS` and `GP_TEST_PASSWORD` as dart-defines. It prints
+`SHOT <name>` when a page is ready for a screenshot.
+
 `setup_real_servers_test.dart` is standalone (not in `all_tests.dart`) —
 it writes the real server (OpenCode Real :4096) into
 the device prefs without pumping the app (live webviews corrupt runs).

@@ -180,17 +180,25 @@ class _FakeGoProxy extends GoProxyClient {
   Future<void> resumeSession(String id) async => calls.add('resume $id');
 
   @override
-  Future<List<GpActive>> activeRequests() async => [
-    if (open)
-      GpActive.fromJson({
-        'id': 'r1',
-        'model': 'opencode-go/kimi-k3',
-        'phase': 'paused_peak',
-        'accountId': 'a1',
-        'canResume': true,
-        'canCancel': true,
-      }),
-  ];
+  Future<List<GpActive>> activeRequests() async {
+    activeAsked++;
+    if (old) throw const GoProxyException(404, 'not found');
+    return [
+      if (open)
+        GpActive.fromJson({
+          'id': 'r1',
+          'model': 'opencode-go/kimi-k3',
+          'phase': 'paused_peak',
+          'accountId': 'a1',
+          'canResume': true,
+          'canCancel': true,
+        }),
+    ];
+  }
+
+  /// An older GoProxy has no list of open requests.
+  bool old = false;
+  int activeAsked = 0;
 
   /// A request is open.
   bool open = false;
@@ -352,6 +360,20 @@ void main() {
     expect(find.textContaining('Now ·'), findsNothing);
   });
 
+  testWidgets('overview: an older GoProxy is asked once what is open', (
+    tester,
+  ) async {
+    fake.old = true;
+    await pump(tester);
+    await tester.pump(const Duration(seconds: 2));
+    final asked = fake.activeAsked;
+    expect(asked, greaterThan(0));
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 2));
+    expect(fake.activeAsked, asked);
+    expect(find.textContaining('Now ·'), findsNothing);
+  });
+
   Future<void> unfold(WidgetTester tester, String key) async {
     final fold = find.byKey(Key('goproxy-fold-$key'));
     await tester.ensureVisible(fold);
@@ -384,6 +406,23 @@ void main() {
     expect(find.text('\$3.75'), findsOneWidget);
     await unfold(tester, 'totals');
     expect(find.text('\$3.75'), findsNothing);
+  });
+
+  testWidgets('stats: the sessions menus are in words', (tester) async {
+    await pump(tester, height: 6000);
+    await openTab(tester, 'Stats');
+    expect(find.text('Last 30 min'), findsOneWidget);
+    expect(find.text('By last active'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('goproxy-sessions-sort')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Sort: '), findsNothing);
+    expect(find.text('By cost'), findsWidgets);
+    await tester.tap(find.text('By last active').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-sessions-period')));
+    await tester.pumpAndSettle();
+    expect(find.text('Last 24 h'), findsWidgets);
+    expect(find.text('All time'), findsWidgets);
   });
 
   testWidgets('stats: Open-Design in credits, as it bills them', (

@@ -412,6 +412,13 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
     },
   );
 
+  /// The proxy's address, with the port GoProxy says it has.
+  String _proxyUrl() {
+    final url = Uri.parse(widget.controller.connection.proxyUrl);
+    final port = widget.controller.state?.settings['proxyPort'];
+    return '${port is int && port > 0 ? url.replace(port: port) : url}';
+  }
+
   Widget _fact(String label, String value) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 4),
     child: Row(
@@ -419,7 +426,7 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
       children: [
         Expanded(child: Text(label)),
         const SizedBox(width: 12),
-        Flexible(child: Text(value, textAlign: TextAlign.end)),
+        Expanded(child: Text(value, textAlign: TextAlign.end)),
       ],
     ),
   );
@@ -452,7 +459,7 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
           ),
           const GpSection('Use it'),
           _copy('Model', m.id),
-          _copy('Base URL', '${widget.controller.connection.proxyUrl}/v1'),
+          _copy('Base URL', '${_proxyUrl()}/v1'),
           SwitchListTile(
             key: const Key('goproxy-show-in-opencode'),
             contentPadding: EdgeInsets.zero,
@@ -477,7 +484,7 @@ class _ModelDetailPageState extends State<_ModelDetailPage> {
     return [
       GpSection(gpProviderLabel(o.provider)),
       if (!o.usable) Text('Not used: ${o.why}.'),
-      _copy('Only this provider first', o.id),
+      _copy('This provider first', o.id),
       _fact('Price', '${_priceText(o)}${o.cheapest ? ' (cheapest)' : ''}'),
       if (p != null && !o.free) ...[
         if (p.cacheRead > 0)

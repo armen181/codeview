@@ -90,7 +90,18 @@ class StatsTab extends StatefulWidget {
   State<StatsTab> createState() => _StatsTabState();
 }
 
-enum _SessSort { lastSeen, name, requests, tokens, cache, speed, cost }
+enum _SessSort {
+  lastSeen('last active'),
+  name('name'),
+  requests('requests'),
+  tokens('tokens'),
+  cache('cache'),
+  speed('speed'),
+  cost('cost');
+
+  const _SessSort(this.label);
+  final String label;
+}
 
 class _StatsTabState extends State<StatsTab> {
   int _hours = 24;
@@ -590,10 +601,10 @@ class _StatsTabState extends State<StatsTab> {
     final sessions = _sortedSessions();
     const periods = [30, 60, 120, 360, 1440, 10080, 0];
     String periodLabel(int m) => switch (m) {
-      0 => 'All',
-      < 60 => '${m}m',
-      < 1440 => '${m ~/ 60}h',
-      _ => '${m ~/ 1440}d',
+      0 => 'All time',
+      < 60 => 'Last $m min',
+      <= 1440 => 'Last ${m ~/ 60} h',
+      _ => 'Last ${m ~/ 1440} days',
     };
     return [
       _sectionTitle(context, 'Sessions'),
@@ -606,10 +617,7 @@ class _StatsTabState extends State<StatsTab> {
               value: _sessMinutes,
               items: [
                 for (final p in periods)
-                  DropdownMenuItem(
-                    value: p,
-                    child: Text('Period ${periodLabel(p)}'),
-                  ),
+                  DropdownMenuItem(value: p, child: Text(periodLabel(p))),
               ],
               onChanged: (v) {
                 if (v == null) return;
@@ -626,7 +634,7 @@ class _StatsTabState extends State<StatsTab> {
               value: _sort,
               items: [
                 for (final s in _SessSort.values)
-                  DropdownMenuItem(value: s, child: Text('Sort: ${s.name}')),
+                  DropdownMenuItem(value: s, child: Text('By ${s.label}')),
               ],
               onChanged: (v) => setState(() => _sort = v ?? _sort),
             ),
