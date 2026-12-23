@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'package:codeview/goproxy/goproxy_models.dart';
@@ -218,7 +220,7 @@ class GpBanner extends StatelessWidget {
     ),
     child: Row(
       children: [
-        Icon(icon, color: color, size: 20),
+        Icon(icon, color: gpTextColor(context, color), size: 20),
         const SizedBox(width: 10),
         Expanded(child: Text(text)),
         ?action,
@@ -357,17 +359,51 @@ class GpQuotaBar extends StatelessWidget {
   }
 }
 
+double _contrast(Color a, Color b) {
+  final x = a.computeLuminance(), y = b.computeLuminance();
+  return (math.max(x, y) + 0.05) / (math.min(x, y) + 0.05);
+}
+
+/// [color], darker or lighter as far as small text needs it to be read on
+/// [ground] (4.5:1).
+Color gpReadable(Color color, Color ground) {
+  if (_contrast(color, ground) >= 4.5) return color;
+  final step = ground.computeLuminance() > 0.18 ? -0.02 : 0.02;
+  final hsl = HSLColor.fromColor(color);
+  var lightness = hsl.lightness;
+  var result = color;
+  while (_contrast(result, ground) < 4.5 && lightness > 0 && lightness < 1) {
+    lightness = (lightness + step).clamp(0, 1);
+    result = hsl.withLightness(lightness).toColor();
+  }
+  return result;
+}
+
+/// [color] for a text on the page or on a card.
+Color gpTextColor(BuildContext context, Color color) =>
+    gpReadable(color, Theme.of(context).colorScheme.surfaceContainerHigh);
+
 /// A small rounded label.
-Widget gpChip(String text, Color color) => Container(
-  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-  decoration: BoxDecoration(
-    color: color.withValues(alpha: 0.14),
-    borderRadius: BorderRadius.circular(8),
-  ),
-  child: Text(
-    text,
-    style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600),
-  ),
+Widget gpChip(String text, Color color) => Builder(
+  builder: (context) {
+    final tint = color.withValues(alpha: 0.14);
+    final ground = Theme.of(context).colorScheme.surfaceContainerHigh;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: tint,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11,
+          color: gpReadable(color, Color.alphaBlend(tint, ground)),
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  },
 );
 
 Color gpLevelColor(GpHealthLevel level, ColorScheme scheme) => switch (level) {

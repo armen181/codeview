@@ -797,6 +797,28 @@ void main() {
     expect(result?.id, 'm1');
   });
 
+  testWidgets('Add PC: a port that is no port is not sent as 22', (
+    tester,
+  ) async {
+    await tester.pumpWidget(MaterialApp(home: AddPcPage(controller: gp)));
+    await tester.enterText(
+      find.byKey(const Key('goproxy-addpc-host')),
+      '192.0.2.40',
+    );
+    await tester.enterText(find.byKey(const Key('goproxy-addpc-user')), 'me');
+    final port = find.byKey(const Key('goproxy-addpc-port'));
+    for (final typed in ['22o2', '', '70000']) {
+      await tester.enterText(port, typed);
+      await tester.tap(find.byKey(const Key('goproxy-addpc-next')));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a valid port'), findsOneWidget, reason: typed);
+      expect(find.byKey(const Key('goproxy-admin-password')), findsNothing);
+    }
+    await tester.enterText(port, '2202');
+    await tester.pump();
+    expect(find.text('Enter a valid port'), findsNothing);
+  });
+
   testWidgets('one PC that cannot be checked does not end the round', (
     tester,
   ) async {

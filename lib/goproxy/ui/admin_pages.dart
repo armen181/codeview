@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
@@ -332,10 +331,8 @@ class _McpPageState extends State<McpPage> with GpPageLoad<McpPage> {
                     subtitle: SelectableText(mcp.url),
                     trailing: IconButton(
                       icon: const Icon(Icons.copy_rounded),
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: mcp.url));
-                        gpSnack(context, 'Copied');
-                      },
+                      tooltip: 'Copy the address',
+                      onPressed: () => gpCopy(context, mcp.url),
                     ),
                   ),
                 const GpSection('Keys'),
@@ -506,10 +503,7 @@ class _LogsPageState extends State<LogsPage> with GpPageLoad<LogsPage> {
             icon: const Icon(Icons.copy_rounded),
             onPressed: _lines == null
                 ? null
-                : () {
-                    Clipboard.setData(ClipboardData(text: _lines!.join('\n')));
-                    gpSnack(context, 'Copied');
-                  },
+                : () => gpCopy(context, _lines!.join('\n')),
           ),
           IconButton(
             tooltip: 'Refresh',
@@ -548,7 +542,7 @@ class _LogsPageState extends State<LogsPage> with GpPageLoad<LogsPage> {
                             ? Theme.of(context).colorScheme.error
                             : lines[i].contains('WARN') ||
                                   lines[i].contains('level=warn')
-                            ? Colors.amber.shade800
+                            ? gpTextColor(context, Colors.amber.shade800)
                             : null,
                       ),
                     ),

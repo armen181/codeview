@@ -16,27 +16,15 @@ import 'package:codeview/goproxy/ui/terminal_page.dart';
 
 Color _okColor() => Colors.green.shade600;
 
-Widget _badge(String text, Color color) => Container(
-  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-  decoration: BoxDecoration(
-    color: color.withValues(alpha: 0.14),
-    borderRadius: BorderRadius.circular(8),
-  ),
-  child: Text(
-    text,
-    style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600),
-  ),
-);
-
 /// "Not confirmed" / "Not checked yet" / "Online" / "Offline".
 Widget machineStatusBadge(GpMachine m, ColorScheme scheme) {
   if (!m.confirmed || m.hostKeyChanged) {
-    return _badge('Not confirmed', Colors.amber.shade700);
+    return gpChip('Not confirmed', Colors.amber.shade700);
   }
-  if (m.checked == null) return _badge('Not checked yet', scheme.outline);
+  if (m.checked == null) return gpChip('Not checked yet', scheme.outline);
   return m.online
-      ? _badge('Online', _okColor())
-      : _badge('Offline', scheme.error);
+      ? gpChip('Online', _okColor())
+      : gpChip('Offline', scheme.error);
 }
 
 String _opencodeLine(GpMachine m) {
@@ -491,11 +479,11 @@ class _PcListTabState extends State<PcListTab> with GpWhileShown {
                               spacing: 6,
                               children: [
                                 m.connected
-                                    ? _badge('Connected to GoProxy', _okColor())
-                                    : _badge('Not connected', scheme.outline),
+                                    ? gpChip('Connected to GoProxy', _okColor())
+                                    : gpChip('Not connected', scheme.outline),
                                 m.webUiOn && m.webUiHost == '0.0.0.0'
-                                    ? _badge('Web UI on', _okColor())
-                                    : _badge('Web UI off', scheme.outline),
+                                    ? gpChip('Web UI on', _okColor())
+                                    : gpChip('Web UI off', scheme.outline),
                               ],
                             ),
                           ),
@@ -937,7 +925,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
-                _badge('Waits for an idle PC', Colors.amber.shade700),
+                gpChip('Waits for an idle PC', Colors.amber.shade700),
               ],
             ),
             const SizedBox(height: 6),
@@ -1632,7 +1620,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
                   ),
                 ),
                 if (done)
-                  _badge(
+                  gpChip(
                     job!.ok ? 'Done' : 'Failed',
                     job.ok ? _okColor() : scheme.error,
                   )
@@ -2276,7 +2264,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
                         style: const TextStyle(fontWeight: FontWeight.w600),
                       ),
                     ),
-                    _badge(
+                    gpChip(
                       a.result,
                       a.result == 'ok' || a.result.startsWith('exit 0 ')
                           ? _okColor()
@@ -2515,6 +2503,7 @@ class _SetupDialogState extends State<_SetupDialog> {
                     : '8 to 128 characters (user "opencode")',
                 border: const OutlineInputBorder(),
                 suffixIcon: IconButton(
+                  tooltip: _show ? 'Hide the password' : 'Show the password',
                   icon: Icon(_show ? Icons.visibility_off : Icons.visibility),
                   onPressed: () => setState(() => _show = !_show),
                 ),
@@ -2815,6 +2804,7 @@ class _AddPcPageState extends State<AddPcPage> {
   final _name = TextEditingController();
   final _host = TextEditingController();
   final _port = TextEditingController(text: '22');
+  String? _portProblem;
   final _user = TextEditingController();
   final _sshPassword = TextEditingController();
   GpMachine? _machine;
@@ -2838,7 +2828,11 @@ class _AddPcPageState extends State<AddPcPage> {
   }
 
   Future<void> _addDetails() => _run(() async {
-    final port = int.tryParse(_port.text.trim()) ?? 22;
+    final port = int.tryParse(_port.text.trim());
+    if (port == null || port < 1 || port > 65535) {
+      setState(() => _portProblem = 'Enter a valid port');
+      return;
+    }
     final machine = await gpWeb(
       context,
       _gp,
@@ -2968,15 +2962,19 @@ class _AddPcPageState extends State<AddPcPage> {
     ),
     const SizedBox(height: 12),
     Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
           child: TextField(
             key: const Key('goproxy-addpc-port'),
             controller: _port,
             keyboardType: TextInputType.number,
-            decoration: const InputDecoration(
+            onChanged: (_) => setState(() => _portProblem = null),
+            decoration: InputDecoration(
               labelText: 'SSH port',
-              border: OutlineInputBorder(),
+              errorText: _portProblem,
+              errorMaxLines: 2,
+              border: const OutlineInputBorder(),
             ),
           ),
         ),

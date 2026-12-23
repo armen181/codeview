@@ -97,8 +97,8 @@ class _SessionsTabState extends State<SessionsTab> with GpWhileShown {
             GpBanner(
               sessions.peakActive
                   ? 'Peak hours now'
-                        '${sessions.peakWindowEnd == null ? '' : ' until ${fmtUntil(sessions.peakWindowEnd!)}'}'
-                        ' — paused sessions wait until they end.'
+                        '${sessions.peakWindowEnd == null ? '' : ', they end ${fmtUntil(sessions.peakWindowEnd!)}'}'
+                        '. Paused sessions wait until then.'
                   : 'Off-peak'
                         '${sessions.peakNextStart == null ? '' : ' · next peak ${fmtUntil(sessions.peakNextStart!)}'}'
                         '${schedule.isEmpty ? '' : '\nPeak hours: $schedule'}',
@@ -216,7 +216,7 @@ class _SessionCard extends StatelessWidget {
                 gpChip(status, statusColor),
                 IconButton(
                   key: Key('goproxy-session-info-${s.id}'),
-                  visualDensity: VisualDensity.compact,
+                  tooltip: 'Details',
                   icon: const Icon(Icons.info_outline_rounded, size: 20),
                   onPressed: () => _info(context),
                 ),

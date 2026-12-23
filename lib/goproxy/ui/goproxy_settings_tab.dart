@@ -255,6 +255,7 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
         helperText: 'Creates codeview\'s own token',
         border: const OutlineInputBorder(),
         suffixIcon: IconButton(
+          tooltip: _showPassword ? 'Hide the password' : 'Show the password',
           icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
           onPressed: () => setState(() => _showPassword = !_showPassword),
         ),

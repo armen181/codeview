@@ -711,6 +711,7 @@ class _GroupDialogState extends State<_GroupDialog> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(s.accountName(_members[i])),
                 leading: IconButton(
+                  tooltip: 'Remove from the group',
                   icon: const Icon(Icons.remove_circle_outline),
                   onPressed: () => setState(() => _members.removeAt(i)),
                 ),
@@ -718,6 +719,7 @@ class _GroupDialogState extends State<_GroupDialog> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
+                      tooltip: 'Move up',
                       icon: const Icon(Icons.arrow_upward),
                       onPressed: i == 0
                           ? null
@@ -727,6 +729,7 @@ class _GroupDialogState extends State<_GroupDialog> {
                             }),
                     ),
                     IconButton(
+                      tooltip: 'Move down',
                       icon: const Icon(Icons.arrow_downward),
                       onPressed: i == _members.length - 1
                           ? null

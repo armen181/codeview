@@ -8,6 +8,7 @@ import 'package:codeview/goproxy/ui/accounts_page.dart';
 import 'package:codeview/goproxy/ui/admin_pages.dart';
 import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
+import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/models_page.dart';
 import 'package:codeview/goproxy/ui/overview_tab.dart';
 import 'package:codeview/goproxy/ui/pc_pages.dart';
@@ -88,7 +89,9 @@ class _GoProxyScreenState extends State<GoProxyScreen>
           listenable: _gp,
           builder: (context, _) {
             final s = _gp.state;
-            final (text, color) = _gp.error != null
+            final (text, color) = _gp.refused
+                ? ('Connect again in Settings', theme.colorScheme.error)
+                : _gp.error != null
                 ? ('Core unreachable', theme.colorScheme.error)
                 : s == null
                 ? ('Connecting…', theme.colorScheme.outline)
@@ -110,17 +113,21 @@ class _GoProxyScreenState extends State<GoProxyScreen>
                       ),
                     ),
                     const SizedBox(width: 6),
-                    Text(
-                      text,
-                      key: const Key('goproxy-core-status'),
-                      style: theme.textTheme.labelSmall,
+                    Flexible(
+                      child: Text(
+                        text,
+                        key: const Key('goproxy-core-status'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall,
+                      ),
                     ),
                     const SizedBox(width: 8),
                     Text(
                       _gp.live ? '· live' : '',
                       key: const Key('goproxy-live'),
                       style: theme.textTheme.labelSmall?.copyWith(
-                        color: Colors.green.shade600,
+                        color: gpTextColor(context, Colors.green.shade600),
                       ),
                     ),
                   ],
