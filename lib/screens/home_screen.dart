@@ -28,7 +28,9 @@ import 'package:codeview/models/server_match.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/platform/app_restart.dart' as app_restart;
+import 'package:codeview/platform/other_apps.dart';
 import 'package:codeview/platform/screen_awake.dart';
+import 'package:codeview/platform/server_shortcuts.dart';
 import 'package:codeview/screens/server_form_sheet.dart';
 import 'package:codeview/screens/settings_screen.dart';
 import 'package:codeview/speech/insert_script.dart';
@@ -73,6 +75,7 @@ class HomeScreen extends StatefulWidget {
     this.serverProbe,
     this.restartApp,
     this.onPageCreated,
+    this.onForeignLinks,
     this.speechService,
     this.pageScripts,
     this.llmClient,
@@ -101,6 +104,9 @@ class HomeScreen extends StatefulWidget {
   /// `openLink` is what a tap on a link to another site does.
   final void Function(Server server, ValueChanged<String> openLink)?
   onPageCreated;
+
+  /// Test seam: gets what a tap on a link that is not a web address does.
+  final void Function(ValueChanged<Uri> open)? onForeignLinks;
 
   /// Test seam: the speech recognizer (else the phone's).
   final SpeechService? speechService;
@@ -162,6 +168,12 @@ class _HomeScreenState extends State<HomeScreen>
   /// like the drawer switch.
   final VpnNotificationActions _vpnNotification =
       const VpnNotificationActions();
+
+  /// The servers in the launcher (a long press on codeview's icon).
+  final ServerShortcuts _shortcuts = ServerShortcuts();
+
+  /// Chosen there before the list was loaded.
+  String? _launchedWith;
 
   /// The last editing instruction, for a follow-up on the same text ("not
   /// all, only last"): on which server, and the text it left there.
@@ -297,6 +309,7 @@ class _HomeScreenState extends State<HomeScreen>
       onDisconnect: _onVpnNotificationDisconnect,
       onPermissionDenied: () => _vpn.permissionDenied(),
     );
+    _shortcuts.listen(_openFromLauncher);
     WidgetsBinding.instance.addObserver(this);
     // Write-back: when the drawer's size controls change, store the new
     // percentage on the ACTIVE server (each server keeps its own size).
@@ -321,6 +334,7 @@ class _HomeScreenState extends State<HomeScreen>
   void dispose() {
     _aiBubble.dispose();
     _vpnNotification.clearHandler();
+    _shortcuts.clearHandler();
     WidgetsBinding.instance.removeObserver(this);
     _bannerTimer?.cancel();
     _vpnHintTimer?.cancel();
@@ -463,6 +477,7 @@ class _HomeScreenState extends State<HomeScreen>
       _servers = servers;
       _activeIndex = index;
     });
+    _shortcuts.show(servers);
     // Forget what belonged to pages that are gone or were changed.
     final ids = {for (final s in servers) s.id};
     final keys = {for (final s in servers) _pageKey(s)};
@@ -551,6 +566,8 @@ class _HomeScreenState extends State<HomeScreen>
     try {
       servers = await widget.store.load(onUnreadable: (n) => unreadable = n);
       activeId = await widget.store.loadActiveId();
+      final chosen = await _shortcuts.opened() ?? _launchedWith;
+      if (servers.any((s) => s.id == chosen)) activeId = chosen;
     } catch (_) {
       // Corrupt/missing data falls back to an empty list — no crash.
       servers = const [];
@@ -567,6 +584,7 @@ class _HomeScreenState extends State<HomeScreen>
       // Whoever has several servers knows the swipes.
       _showGestureHint = !_gestureHintSeen && servers.length == 1;
     });
+    _shortcuts.show(servers);
     _syncDirectProbing();
     _syncControlsZoom();
     _syncLoadProgressFor(_activeIndex);
@@ -1586,6 +1604,44 @@ class _HomeScreenState extends State<HomeScreen>
       );
   }
 
+  /// A link that is not a web address (`mailto:`, …). Another app opens it
+  /// only when the user says so: a page alone must not leave codeview.
+  void _openForeignLink(Uri link) {
+    final question = otherAppQuestion(link);
+    if (question == null) {
+      _showSnack('codeview cannot open "${link.scheme}:" links.');
+      return;
+    }
+    _showSnack(
+      question,
+      action: SnackBarAction(
+        label: 'Open',
+        onPressed: () async {
+          if (await openInOtherApp(link)) return;
+          _showSnack('No app on this phone opens this link.');
+        },
+      ),
+    );
+  }
+
+  /// A server was chosen in the launcher while codeview runs.
+  void _openFromLauncher(String id) {
+    if (!mounted) return;
+    if (!_loaded) {
+      _launchedWith = id;
+      return;
+    }
+    // Whatever is open above the pages is in the way.
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _scaffoldKey.currentState?.closeDrawer();
+    final index = _servers.indexWhere((s) => s.id == id);
+    if (index < 0) {
+      _showSnack('That server is not in codeview any more.');
+      return;
+    }
+    _goTo(index);
+  }
+
   /// Opens [raw] on the page of the server it belongs to, else in a tab (a
   /// closeable page that stays until it is closed). An address that is open
   /// in a tab already is shown there.
@@ -2166,6 +2222,7 @@ class _HomeScreenState extends State<HomeScreen>
     );
     if (widget.webViewBuilder != null) {
       widget.onPageCreated?.call(server, _openUrl);
+      widget.onForeignLinks?.call(_openForeignLink);
       return widget.webViewBuilder!(
         server,
         index == _activeIndex ? _controls : null,
@@ -2184,8 +2241,7 @@ class _HomeScreenState extends State<HomeScreen>
       // Links to other sites (and target=_blank windows) become
       // closeable temporary tabs inside the app.
       onOpenExternalUrl: _openUrl,
-      onUnsupportedLink: (scheme) =>
-          _showSnack('codeview cannot open "$scheme:" links.'),
+      onUnsupportedLink: _openForeignLink,
       startUrl: _startUrls.remove(server.id),
       // Its picture for the next swipe.
       onLoaded: () => _switch.photographSoon(server.id),

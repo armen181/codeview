@@ -46,6 +46,9 @@ phone (allow installing from your browser or file manager when Android asks).
   VPN switch, GoProxy, the browser panel and Settings.
 - Adding a server takes an address like `192.168.1.10:4096`. **Check** asks
   it, chooses the server type from the answer and tries the password.
+- A long press on codeview's icon lists the first four servers; one of them
+  can be dragged to the home screen.
+- E-mail and phone links ask first, then open the phone's app for them.
 - Links to other sites open as temporary tabs in the app, with a small
   browser panel (back, forward, bookmarks, address field). Back (or ✕)
   closes a tab and returns to the page it came from; *Undo* brings it back.

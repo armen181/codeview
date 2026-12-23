@@ -105,6 +105,12 @@ flutter build apk --debug
   down (`takeScreenshot` draws the whole page on the UI thread; doing it at
   the start of a swipe is what made it stutter). A new gesture during the
   settling finishes the pending switch at once, it is never ignored.
+- Links that are not web addresses: `linkActionFor`/`newWindowActionFor`
+  (server_webview.dart) → `otherAppQuestion` (lib/platform/other_apps.dart).
+  Only `mailto`, `tel` and `sms`, and only after the user's tap: a page must
+  never start another app, and `intent:` links could start anything.
+- Launcher shortcuts (`ServerShortcuts.kt`, lib/platform/): they carry a
+  server's id only. The start waits at most 300 ms for "opened with".
 - Messages: `_showSnack` only. The home screen has two nested Scaffolds, so
   messages show above the open menu.
 - AI Editing Assistant (Settings > AI Editing): when enabled and the

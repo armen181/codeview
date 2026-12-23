@@ -45,4 +45,11 @@ void main() {
     final settings = serverWebViewSettings(pcMode: false, textZoom: 120);
     expect(settings.useShouldOverrideUrlLoading, isTrue);
   });
+
+  test('a link that wants its own window', () {
+    LinkAction action(String url) => newWindowActionFor(Uri.parse(url));
+    expect(action('https://example.test/x'), LinkAction.openTab);
+    expect(action('mailto:a@example.test'), LinkAction.unsupported);
+    expect(action('about:blank'), LinkAction.allow); // no "enter an address"
+  });
 }

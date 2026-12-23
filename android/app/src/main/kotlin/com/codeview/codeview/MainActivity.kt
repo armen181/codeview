@@ -2,6 +2,7 @@ package com.codeview.codeview
 
 import android.Manifest
 import android.app.ActivityManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -9,11 +10,13 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -23,6 +26,7 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.io.IOException
 
 class MainActivity : FlutterActivity() {
     private val metricsChannel = "codeview/metrics"
@@ -33,6 +37,10 @@ class MainActivity : FlutterActivity() {
     private val secretsChannel = "codeview/secrets"
     private val keepAliveChannel = "codeview/keepalive"
     private val appChannel = "codeview/app"
+    private val shortcutsChannel = "codeview/shortcuts"
+    private val linksChannel = "codeview/links"
+
+    private var shortcutsDart: MethodChannel? = null
 
     /** This activity's link for the VPN notification's Disconnect. */
     private var vpnNotificationDart: MethodChannel? = null
@@ -114,7 +122,37 @@ class MainActivity : FlutterActivity() {
         // A dictation must not outlive the page that shows it.
         speech.dispose()
         speechChannelRef = null
+        shortcutsDart = null
         super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        ServerShortcuts.take(intent)?.let { shortcutsDart?.invokeMethod("open", it) }
+    }
+
+    /** Hands a link to the app for it; false when there is none. */
+    private fun openInOtherApp(link: String): Boolean {
+        val uri = Uri.parse(link)
+        val action = when (uri.scheme) {
+            "mailto", "sms" -> Intent.ACTION_SENDTO
+            "tel" -> Intent.ACTION_DIAL // shows the number, does not call
+            else -> return false
+        }
+        return try {
+            startActivity(Intent(action, uri))
+            true
+        } catch (_: ActivityNotFoundException) {
+            false
+        }
+    }
+
+    /** The picked file's name as the user sees it. */
+    private fun displayName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null }
+    } catch (_: Exception) {
+        null
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -126,6 +164,35 @@ class MainActivity : FlutterActivity() {
             .also {
                 vpnNotificationDart = it
                 VpnNotificationActions.dartChannel = it
+            }
+
+        // The servers in the launcher, and the one codeview was opened
+        // with there.
+        shortcutsDart = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, shortcutsChannel)
+            .apply {
+                setMethodCallHandler { call, result ->
+                    when (call.method) {
+                        "opened" -> result.success(ServerShortcuts.take(intent))
+                        "show" -> {
+                            val servers = call.arguments<List<Map<String, String>>>().orEmpty()
+                            ServerShortcuts.show(
+                                this@MainActivity,
+                                servers.map { it["id"].orEmpty() to it["name"].orEmpty() },
+                            )
+                            result.success(null)
+                        }
+                        else -> result.notImplemented()
+                    }
+                }
+            }
+
+        // Links of a page that other apps open (Dart asks the user first).
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, linksChannel)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "open" -> result.success(openInOtherApp(call.arguments as? String ?: ""))
+                    else -> result.notImplemented()
+                }
             }
 
         // Small secrets (the remembered GoProxy admin password), encrypted
@@ -264,12 +331,18 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 "pickProfile" -> {
+                    pendingVpnPickResult?.success(mapOf("ok" to false)) // an older question
                     pendingVpnPickResult = result
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = "*/*"
                     }
-                    startActivityForResult(intent, openVpnPickRequestCode)
+                    try {
+                        startActivityForResult(intent, openVpnPickRequestCode)
+                    } catch (_: ActivityNotFoundException) {
+                        pendingVpnPickResult = null
+                        result.success(mapOf("ok" to false, "error" to "no-picker"))
+                    }
                 }
                 else -> result.notImplemented()
             }
@@ -291,15 +364,12 @@ class MainActivity : FlutterActivity() {
             return
         }
         try {
-            val content = contentResolver
-                .openInputStream(uri)
-                ?.readBytes()
-                ?.toString(Charsets.UTF_8)
-                ?: ""
-            val name = uri.lastPathSegment ?: "profile.ovpn"
+            val content = contentResolver.openInputStream(uri)?.use(::readProfileText)
+                ?: throw IOException("no content")
+            val name = displayName(uri) ?: uri.lastPathSegment ?: "profile.ovpn"
             result.success(mapOf("ok" to true, "config" to content, "name" to name))
         } catch (_: Exception) {
-            result.success(mapOf("ok" to false))
+            result.success(mapOf("ok" to false, "error" to "unreadable"))
         }
     }
 

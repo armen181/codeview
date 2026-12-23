@@ -156,6 +156,14 @@ LinkAction linkActionFor({
       : LinkAction.allow;
 }
 
+/// Decides a link that wants a window of its own; [LinkAction.allow]: an
+/// empty window, nothing to show.
+LinkAction newWindowActionFor(Uri target) => switch (target.scheme) {
+  'http' || 'https' => LinkAction.openTab,
+  '' || 'about' || 'data' || 'blob' || 'javascript' => LinkAction.allow,
+  _ => LinkAction.unsupported,
+};
+
 /// Full-bleed webview for one server.
 ///
 /// Deliberately bare: no URL rewriting, no content modification — the
@@ -200,8 +208,9 @@ class ServerWebView extends StatefulWidget {
   /// instead of the system browser. Navigation is cancelled.
   final ValueChanged<String>? onOpenExternalUrl;
 
-  /// A link with this scheme (`mailto`, …) was tapped; nothing opened.
-  final ValueChanged<String>? onUnsupportedLink;
+  /// A link that is not a web address (`mailto:`, …) was tapped; nothing
+  /// opened.
+  final ValueChanged<Uri>? onUnsupportedLink;
 
   /// The address to begin with instead of the server's own (read once, when
   /// the page is created).
@@ -792,14 +801,20 @@ class ServerWebViewState extends State<ServerWebView> {
               case LinkAction.openTab:
                 widget.onOpenExternalUrl?.call(target.toString());
               case LinkAction.unsupported:
-                widget.onUnsupportedLink?.call(target.scheme);
+                widget.onUnsupportedLink?.call(target);
             }
             return NavigationActionPolicy.CANCEL;
           },
           onCreateWindow: (controller, createWindowAction) async {
             final url = createWindowAction.request.url;
             if (url != null) {
-              widget.onOpenExternalUrl?.call(url.toString());
+              switch (newWindowActionFor(url)) {
+                case LinkAction.openTab:
+                  widget.onOpenExternalUrl?.call(url.toString());
+                case LinkAction.unsupported:
+                  widget.onUnsupportedLink?.call(url);
+                case LinkAction.allow:
+              }
             }
             return false; // cancel the new window; handled in-app
           },
