@@ -11,12 +11,19 @@ import 'package:codeview/goproxy/ui/goproxy_screen.dart';
 
 Map<String, Object?> _stateJson() => {
   'version': '1.0.0',
-  'settings': {'proxyPort': 4880, 'switchThreshold': 0.9},
+  'settings': {
+    'proxyPort': 4880,
+    'switchThreshold': 0.9,
+    'exactAccountOrder': false,
+    'crossProviderFailover': false,
+    'quotaWaitHours': 12,
+  },
   'routing': {
     'rules': [
       {
         'model': '*',
         'chain': ['a1'],
+        'useOthers': true,
       },
     ],
     'order': ['a1', 'a2'],
@@ -28,15 +35,6 @@ Map<String, Object?> _stateJson() => {
     {'id': 'a1', 'name': 'Alpha', 'enabled': true, 'state': 'ok'},
     {'id': 'a2', 'name': 'Beta', 'enabled': true, 'state': 'ok'},
   ],
-  'models': ['kimi-k3'],
-  'modelCatalog': {
-    'kimi-k3': {
-      'displayName': 'Kimi K3',
-      'tiers': [
-        {'in': 0.6, 'out': 2.5},
-      ],
-    },
-  },
   'requests': [
     {
       'id': 'r1',
@@ -50,10 +48,111 @@ Map<String, Object?> _stateJson() => {
   ],
 };
 
+Map<String, Object?> _model(
+  String id,
+  String name, {
+  bool popular = true,
+  bool pinned = false,
+}) => {
+  'key': id,
+  'id': id,
+  'name': name,
+  'popular': popular,
+  'pinned': pinned,
+  'requests': popular ? 12 : 0,
+  'context': 262144,
+  'maxOutput': 32768,
+  'vision': true,
+  'next': {'accountId': 'a1', 'accountName': 'Alpha', 'provider': 'opencode'},
+  'because': 'its quota resets first, in 2 h',
+  'opencodeIds': [id],
+  'inOpencode': true,
+  'offers': [
+    {
+      'provider': 'opencode',
+      'id': 'opencode-go/$id',
+      'usable': true,
+      'cheapest': true,
+      'price': {'input': 0.6, 'output': 2.5, 'peakInput': 1.2, 'peakOutput': 5},
+    },
+    {
+      'provider': 'commandcode',
+      'id': 'commandcode/$id',
+      'usable': false,
+      'why': 'no Command Code account',
+    },
+  ],
+};
+
 class _Fake extends GoProxyClient {
   _Fake() : super(adminUrl: 'http://gp');
 
   final calls = <String>[];
+
+  /// An older GoProxy: it answers 404 to what it does not know.
+  bool old = false;
+  String preview = 'next';
+
+  T _known<T>(T value) =>
+      old ? throw const GoProxyException(404, '404 page not found') : value;
+
+  @override
+  Future<GpCatalog> models() async => _known(
+    GpCatalog.fromJson({
+      'days': 30,
+      'families': [
+        {
+          'name': 'Kimi',
+          'requests': 12,
+          'models': [
+            _model('kimi-k3', 'Kimi K3'),
+            _model('kimi-old', 'Kimi Old', popular: false),
+          ],
+        },
+        {
+          'name': 'GLM',
+          'models': [_model('glm-5.2', 'GLM 5.2', popular: false)],
+        },
+      ],
+    }),
+  );
+
+  @override
+  Future<void> pinModel(String model, {required bool pinned}) async =>
+      calls.add('pin $model $pinned');
+
+  @override
+  Future<GpPreview> routingPreview(String model) async {
+    calls.add('preview $model');
+    return _known(
+      GpPreview.fromJson({
+        if (preview == 'next') ...{
+          'next': {'accountName': 'Alpha', 'provider': 'opencode'},
+          'because': 'its quota resets first, in 2 h',
+        } else
+          'error': {'message': 'All accounts are turned off.'},
+        'accounts': [
+          {
+            'id': 'a1',
+            'name': 'Alpha',
+            'provider': 'opencode',
+            'place': 1,
+            'state': 'next',
+            'because': 'its quota resets first, in 2 h',
+          },
+          {
+            'id': 'a2',
+            'name': 'Beta',
+            'provider': 'commandcode',
+            'place': 0,
+            'state': 'waiting',
+            'because': 'out of quota for another 3 h',
+          },
+        ],
+      }),
+    );
+  }
+
   Map<String, Object?> settingsJson = {
     'proxyPort': 4880,
     'pollIntervalSec': 60,
@@ -135,7 +234,7 @@ class _Fake extends GoProxyClient {
     required List<Map<String, Object?>> rules,
     required String preferred,
   }) async => calls.add(
-    'routing ${rules.map((r) => '${r['model']}:${(r['chain'] as List).join('>')}').join(' ')}',
+    'routing ${rules.map((r) => '${r['model']}:${(r['chain'] as List).join('>')}${r['useOthers'] == true ? '+' : ''}').join(' ')} first=$preferred',
   );
 
   @override
@@ -144,6 +243,7 @@ class _Fake extends GoProxyClient {
   @override
   Future<Map<String, Object?>> saveSettings(Map<String, Object?> patch) async {
     calls.add('settings ${patch.keys.join(',')}');
+    if (patch.values.first is! Map) calls.add('= ${patch.values.join(',')}');
     if (patch['opencode'] is Map) {
       calls.add('opencode models ${(patch['opencode'] as Map)['models']}');
     }
@@ -340,41 +440,152 @@ void main() {
     expect(find.text('tok_new_user'), findsOneWidget);
   });
 
-  testWidgets('routing: a new rule is saved with the default rule last', (
+  testWidgets('routing: who is next and why, for the most used model', (
     tester,
   ) async {
     await pump(tester);
     await open(tester, 'routing');
-    await tester.tap(find.byKey(const Key('goproxy-add-rule')));
+    expect(fake.calls, contains('preview kimi-k3'));
+    expect(
+      find.textContaining('because its quota resets first, in 2 h'),
+      findsOneWidget,
+    );
+    expect(find.text('out of quota for another 3 h'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('goproxy-routing-model')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('goproxy-pick-search')), 'glm');
+    await tester.pumpAndSettle();
+    expect(find.text('Kimi Old'), findsNothing);
+    fake.preview = 'none';
+    await tester.tap(find.text('GLM 5.2'));
+    await tester.pumpAndSettle();
+    expect(fake.calls, contains('preview glm-5.2'));
+    expect(find.textContaining('All accounts are turned off.'), findsOneWidget);
+  });
+
+  testWidgets('routing: a new exception keeps the default rule last and says '
+      'whether other accounts help out', (tester) async {
+    await pump(tester);
+    await open(tester, 'routing');
+    final add = find.byKey(const Key('goproxy-add-rule'));
+    await tester.scrollUntilVisible(
+      add,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(add);
+    await tester.pumpAndSettle();
+    await tester.tap(add);
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('goproxy-rule-model')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('kimi-k3').last);
+    await tester.tap(find.text('Kimi K3').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('goproxy-rule-add-a2')));
+    await tester.tap(find.byKey(const Key('goproxy-rule-pick-a2')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-rule-stop')));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Beta. When it is out, requests wait or stop'),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('goproxy-rule-save')));
     await tester.pumpAndSettle();
-    expect(fake.calls, contains('routing kimi-k3:a2 *:a1'));
+    expect(fake.calls, contains('routing kimi-k3:a2 *:a1+ first='));
   });
 
-  testWidgets('models: hiding a model saves the full opencode list', (
+  testWidgets('routing: order, use first and the limits', (tester) async {
+    await pump(tester);
+    await open(tester, 'routing');
+    final page = find.byType(Scrollable).first;
+    Future<void> tap(Key key) async {
+      await tester.scrollUntilVisible(find.byKey(key), 150, scrollable: page);
+      await tester.ensureVisible(find.byKey(key));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(key));
+      await tester.pumpAndSettle();
+    }
+
+    await tap(const Key('goproxy-order-exact'));
+    expect(fake.calls, contains('settings exactAccountOrder'));
+    await tap(const Key('goproxy-order-down-a1'));
+    expect(fake.calls, contains('order a2,a1'));
+    await tap(const Key('goproxy-order-first-a2'));
+    expect(fake.calls, contains('routing *:a1+ first=a2'));
+    await tap(const Key('goproxy-cross-provider'));
+    expect(fake.calls, contains('settings crossProviderFailover'));
+    await tap(const Key('goproxy-quota-wait'));
+    await tester.tap(find.text('Wait up to 1 hour').last);
+    await tester.pumpAndSettle();
+    expect(fake.calls, containsAllInOrder(['settings quotaWaitHours', '= 1']));
+  });
+
+  testWidgets('models: the most used first, all of them behind one button', (
     tester,
   ) async {
     await pump(tester);
     await open(tester, 'models');
     expect(find.text('Kimi K3'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('goproxy-show-kimik3')));
+    expect(find.text('Kimi Old'), findsNothing);
+    expect(find.text(r'$0.60 in · $2.50 out'), findsOneWidget);
+    expect(find.text('cheapest'), findsOneWidget);
+    expect(find.textContaining('no Command Code account'), findsOneWidget);
+    expect(find.textContaining('its quota resets first'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('goproxy-models-all')));
     await tester.pumpAndSettle();
-    expect(fake.calls, contains('settings opencode'));
-    expect(fake.calls, contains('opencode models []'));
+    expect(find.text('Kimi Old'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('goproxy-pin-kimi-k3')));
+    await tester.pumpAndSettle();
+    expect(fake.calls, contains('pin kimi-k3 true'));
+  });
+
+  testWidgets('models: search finds every model', (tester) async {
+    await pump(tester);
+    await open(tester, 'models');
+    await tester.enterText(
+      find.byKey(const Key('goproxy-models-search')),
+      'glm',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('GLM 5.2'), findsOneWidget);
+    expect(find.text('Kimi K3'), findsNothing);
+  });
+
+  testWidgets('models: hiding one in opencode saves the full list', (
+    tester,
+  ) async {
+    await pump(tester);
+    await open(tester, 'models');
+    await tester.tap(find.text('Kimi K3'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-show-in-opencode')));
+    await tester.pumpAndSettle();
+    expect(fake.calls, contains('opencode models [kimi-old, glm-5.2]'));
+  });
+
+  testWidgets('an older GoProxy: the pages say what to do', (tester) async {
+    fake.old = true;
+    await pump(tester);
+    for (final page in ['models', 'routing']) {
+      await open(tester, page);
+      expect(
+        find.textContaining('Update GoProxy'),
+        findsOneWidget,
+        reason: page,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('settings: poll interval and the advanced editor save only '
       'what changed', (tester) async {
     await pump(tester);
     await open(tester, 'settings');
-    await tester.tap(find.text('Switching'));
+    await tester.tap(find.text('Quota checks'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('1 min'));
     await tester.pumpAndSettle();
@@ -397,7 +608,7 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('goproxy-raw-save')));
     await tester.pumpAndSettle();
-    expect(fake.calls.last, 'settings proxyPort');
+    expect(fake.calls, containsAllInOrder(['settings proxyPort', '= 4890']));
   });
 
   testWidgets('sign-ins: approve for a new user (web login asked)', (

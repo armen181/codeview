@@ -6,12 +6,29 @@ library;
 import 'dart:convert';
 import 'dart:io' show InternetAddress;
 
+part 'goproxy_catalog.dart';
+part 'goproxy_routing.dart';
+
+/// 1234, 12.3k, 4.5M.
+String fmtCount(num n) {
+  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+  if (n >= 10000) return '${(n / 1000).toStringAsFixed(1)}k';
+  return n.round().toString();
+}
+
+String fmtUsd(double v) => '\$${v.toStringAsFixed(2)}';
+
 Map<String, Object?> _map(Object? v) =>
     v is Map ? v.cast<String, Object?>() : const {};
 
 List<Object?> _list(Object? v) => v is List ? v : const [];
 
 String _str(Object? v) => v is String ? v : '';
+
+List<String> _strings(Object? v) => [
+  for (final x in _list(v))
+    if (x is String) x,
+];
 
 int _int(Object? v) => v is num ? v.toInt() : 0;
 
@@ -85,7 +102,13 @@ class GpQuotaWindow {
     required this.percent,
     required this.limited,
     this.resetsAt,
-    this.allowance,
+    this.unit = '',
+    this.used = 0,
+    this.limit = 0,
+    this.known = true,
+    this.fullAt,
+    this.goproxyCredits = 0,
+    this.goproxyListUsd = 0,
   });
 
   final String label;
@@ -93,8 +116,31 @@ class GpQuotaWindow {
   final bool limited;
   final DateTime? resetsAt;
 
-  /// The window's dollar allowance (null = unknown).
-  final double? allowance;
+  /// usd | credits | percent, for [used] and [limit].
+  final String unit;
+  final double used;
+  final double limit;
+
+  /// False: no reading yet ([percent] says nothing).
+  final bool known;
+
+  /// When it reaches 100 % at the present pace.
+  final DateTime? fullAt;
+
+  /// Open-Design: what GoProxy itself sent in the window, in plan credits
+  /// and at list price.
+  final double goproxyCredits;
+  final double goproxyListUsd;
+
+  /// "$3.00 of $12.00", "1.6M of 4.0M credits", '' when only the percent
+  /// is known.
+  String get amount => !known || limit <= 0
+      ? ''
+      : switch (unit) {
+          'credits' => '${fmtCount(used)} of ${fmtCount(limit)} credits',
+          'usd' => '${fmtUsd(used)} of ${fmtUsd(limit)}',
+          _ => '',
+        };
 }
 
 class GpAccount {
@@ -121,20 +167,40 @@ class GpAccount {
   factory GpAccount.fromJson(Object? json) {
     final m = _map(json);
     final quota = _map(m['quota']);
+    const labels = {'rolling': '5h', 'weekly': 'Week', 'monthly': 'Month'};
     final windows = <GpQuotaWindow>[
-      for (final (key, label) in const [
-        ('rolling', '5h'),
-        ('weekly', 'Week'),
-        ('monthly', 'Month'),
-      ])
-        if (quota[key] is Map)
+      if (m['windows'] is List)
+        for (final w in _list(m['windows']))
           GpQuotaWindow(
-            label: label,
-            percent: _num(_map(quota[key])['percent']).clamp(0, 100).toDouble(),
-            limited: _map(quota[key])['status'] == 'rate-limited',
-            resetsAt: _time(_map(quota[key])['resetsAt']),
-            allowance: _numOrNull(_map(quota[key])['allowance']),
-          ),
+            label: labels[_map(w)['name']] ?? _str(_map(w)['label']),
+            percent: _num(_map(w)['percent']).clamp(0, 100).toDouble(),
+            limited: _map(w)['status'] == 'rate-limited',
+            resetsAt: _time(_map(w)['resetsAt']),
+            unit: _str(_map(w)['unit']),
+            used: _num(_map(w)['used']),
+            limit: _num(_map(w)['limit']),
+            known: _bool(_map(w)['known']),
+            fullAt: _time(_map(w)['fullAt']),
+            goproxyCredits: _num(_map(w)['goproxyCredits']),
+            goproxyListUsd: _num(_map(w)['goproxyListUsd']),
+          )
+      else // GoProxy 1.0 sends only the raw reading.
+        for (final e in labels.entries)
+          if (quota[e.key] is Map)
+            () {
+              final q = _map(quota[e.key]);
+              final percent = _num(q['percent']).clamp(0, 100).toDouble();
+              final limit = _num(q['allowance']);
+              return GpQuotaWindow(
+                label: e.value,
+                percent: percent,
+                limited: q['status'] == 'rate-limited',
+                resetsAt: _time(q['resetsAt']),
+                unit: 'usd',
+                used: limit * percent / 100,
+                limit: limit,
+              );
+            }(),
     ];
     final provider = _str(m['provider']);
     return GpAccount(
@@ -214,7 +280,10 @@ class GpAccount {
         return _numOrNull(m['percent']);
       }
     }
-    return windows.where((w) => w.label == label).firstOrNull?.percent;
+    return windows
+        .where((w) => w.label == label && w.known)
+        .firstOrNull
+        ?.percent;
   }
 
   /// Out of quota or benched right now.
@@ -240,6 +309,7 @@ class GpState {
     this.rules = const [],
     this.order = const [],
     this.preferred = '',
+    this.next,
     this.groups = const [],
     this.requests = const [],
     this.cacheBlocked = const [],
@@ -265,10 +335,8 @@ class GpState {
           for (final r in _list(routing['rules']))
             GpRule(
               model: _str(_map(r)['model']),
-              chain: [
-                for (final c in _list(_map(r)['chain']))
-                  if (c is String) c,
-              ],
+              chain: _strings(_map(r)['chain']),
+              useOthers: _bool(_map(r)['useOthers']),
             ),
         ]..sort((a, b) {
           if (a.model == '*') return -1;
@@ -284,6 +352,7 @@ class GpState {
           if (o is String) o,
       ],
       preferred: _str(routing['preferred']),
+      next: GpNext.fromJson(routing['next']),
       groups: [for (final g in _list(m['groups'])) GpGroup.fromJson(g)],
       requests: [for (final r in _list(m['requests'])) GpRequest.fromJson(r)],
       cacheGuardEnabled: _bool(_map(m['cacheGuard'])['enabled']),
@@ -361,6 +430,9 @@ class GpState {
 
   /// Preferred account id ('' = automatic).
   final String preferred;
+
+  /// Who GoProxy would use next (null: an older GoProxy does not say).
+  final GpNext? next;
   final List<GpGroup> groups;
 
   /// Newest first, at most 50.
@@ -388,16 +460,19 @@ class GpState {
 
   bool get globalVpn => _bool(_map(settings['globalVpn'])['enabled']);
 
-  /// The account GoProxy uses right now — its dashboard's "next request"
-  /// rule: the preferred account if free, else the first free one in
+  /// The account GoProxy uses right now: the one it names itself, or the
+  /// newest request's while that depends on the model. GoProxy 1.0 does not
+  /// say: then the preferred account if free, else the first free one in
   /// routing order (one near its limit only when nothing better is free).
-  /// When provider groups decide by model: the newest request's account.
   /// Null while paused or when no account can serve.
   GpAccount? get activeAccount {
     if (paused) return null;
-    if (groups.any((g) => g.enabled && !g.paused)) {
+    if (next?.dependsOnModel ?? groups.any((g) => g.enabled && !g.paused)) {
       final id = requests.firstOrNull?.accountId ?? '';
       return accounts.where((a) => a.id == id).firstOrNull;
+    }
+    if (next != null) {
+      return accounts.where((a) => a.id == next!.accountId).firstOrNull;
     }
     final byId = {for (final a in accounts) a.id: a};
     final chain = <GpAccount>[];
@@ -435,6 +510,22 @@ class GpState {
       if (a != null && a.enabled) return a;
     }
     return null;
+  }
+
+  /// All accounts in the user's order.
+  List<GpAccount> get accountsInOrder {
+    int at(GpAccount a) {
+      final i = order.indexOf(a.id);
+      return i < 0 ? order.length : i;
+    }
+
+    // Dart's sort is not stable: ties keep GoProxy's order.
+    final list = accounts.indexed.toList()
+      ..sort((x, y) {
+        final d = at(x.$2) - at(y.$2);
+        return d != 0 ? d : x.$1 - y.$1;
+      });
+    return [for (final (_, a) in list) a];
   }
 
   GpGroup? groupOf(String accountId) =>
@@ -831,16 +922,10 @@ class GpLimitWindow {
 
   int get inputTokens => freshInput + cached + cacheWrite;
 
-  String get usedText {
-    if (used == null || limit == null) return '';
-    return '${used!.toStringAsFixed(2)} / ${limit!.toStringAsFixed(2)} '
-        '${unit.toUpperCase()}';
-  }
-
   /// Open-Design: (GoProxy credits − provider credits) / provider, in %.
   double? get creditGapPercent {
-    final g = goproxyCredits, p = used;
-    if (g == null || p == null || p == 0 || unit != 'credits') return null;
+    final g = goproxyCredits ?? 0, p = used;
+    if (p == null || p == 0 || unit != 'credits') return null;
     return (g - p) * 100 / p;
   }
 }
@@ -927,6 +1012,7 @@ class GpWindowRequest {
     this.time,
     this.session = '',
     this.error = '',
+    this.credits = 0,
   });
 
   factory GpWindowRequest.fromJson(Object? json) {
@@ -945,6 +1031,7 @@ class GpWindowRequest {
       priced: _bool(m['priced']),
       latencyMs: _int(m['latencyMs']),
       error: _str(m['error']),
+      credits: _num(m['credits']),
     );
   }
 
@@ -961,6 +1048,9 @@ class GpWindowRequest {
   final bool priced;
   final int latencyMs;
   final String error;
+
+  /// Open-Design: plan credits (0 = another provider).
+  final double credits;
 }
 
 // ---- failed requests ------------------------------------------------------
@@ -1663,6 +1753,7 @@ class GpRequest {
     this.replayId = '',
     this.sessionId = '',
     this.firstTokenMs = 0,
+    this.speedTps,
     this.imagesShrunk = 0,
     this.imageBytesSaved = 0,
   });
@@ -1688,6 +1779,7 @@ class GpRequest {
       replayId: _str(m['replayId']),
       sessionId: _str(m['sessionId']),
       firstTokenMs: _int(m['firstTokenMs']),
+      speedTps: _num(m['speedTps']) > 0 ? _num(m['speedTps']) : null,
       imagesShrunk: _int(m['imagesShrunk']),
       imageBytesSaved: _int(m['imageBytesSaved']),
     );
@@ -1712,19 +1804,15 @@ class GpRequest {
   final String replayId;
   final String sessionId;
   final int firstTokenMs;
+
+  /// Output tokens per second from the first to the last token, measured by
+  /// GoProxy; null = not measured.
+  final double? speedTps;
   final int imagesShrunk;
   final int imageBytesSaved;
 
   bool get ok => status >= 200 && status < 400;
   bool get cancelled => status == 499;
-
-  /// Output tokens per second over the generation time (web UI rule):
-  /// only for answered requests with output and ≥ 200 ms of generation.
-  double? get speedTps {
-    final gen = latencyMs - firstTokenMs;
-    if (!ok || tokensOut <= 0 || firstTokenMs <= 0 || gen < 200) return null;
-    return tokensOut * 1000 / gen;
-  }
 }
 
 /// A captured response (`/api/requests/{id}/response`), body decoded.
@@ -1880,12 +1968,23 @@ class GpMcp {
 
 /// A routing rule: [model] ('*' = default) → ordered account [chain].
 class GpRule {
-  const GpRule({required this.model, required this.chain});
+  const GpRule({
+    required this.model,
+    required this.chain,
+    this.useOthers = false,
+  });
 
   final String model;
   final List<String> chain;
 
-  Map<String, Object?> toJson() => {'model': model, 'chain': chain};
+  /// When the chain cannot serve, the other accounts help out.
+  final bool useOthers;
+
+  Map<String, Object?> toJson() => {
+    'model': model,
+    'chain': chain,
+    'useOthers': useOthers,
+  };
 }
 
 /// A provider group (pool of accounts with internal failover).

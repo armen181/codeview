@@ -8,7 +8,6 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/accounts_page.dart';
 import 'package:codeview/goproxy/ui/admin_pages.dart';
-import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 
@@ -186,7 +185,6 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     final vision = _m(raw['visionBridge']);
     final aging = _m(raw['toolResultAging']);
     final gvpn = _m(raw['globalVpn']);
-    final threshold = (raw['switchThreshold'] as num?)?.toDouble() ?? 0.95;
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 32),
       children: [
@@ -228,12 +226,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
             onSave: (patch) => _save({'globalVpn': patch}),
           ),
         ]),
-        _card('Switching', [
-          Text('Switch at ${(threshold * 100).round()}% of a window'),
-          _ThresholdSlider(
-            value: threshold,
-            onSaved: (v) => _save({'switchThreshold': v}),
-          ),
+        _card('Quota checks', [
           _choice<int>(
             label: 'Quota poll interval',
             value: _i(raw['pollIntervalSec'], 60),
@@ -245,21 +238,6 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
               300: '5 min',
             },
             onChanged: (v) => _save({'pollIntervalSec': v}),
-          ),
-          const SizedBox(height: 8),
-          _choice<int>(
-            label: 'When all accounts are out of quota',
-            value: _i(raw['quotaWaitHours'], 12),
-            options: const {
-              0: 'Answer at once (fail)',
-              1: 'Wait up to 1 h',
-              3: 'Wait up to 3 h',
-              6: 'Wait up to 6 h',
-              12: 'Wait up to 12 h',
-              24: 'Wait up to 24 h',
-              72: 'Wait up to 72 h',
-            },
-            onChanged: (v) => _save({'quotaWaitHours': v}),
           ),
           TextButton.icon(
             onPressed: () async {
@@ -478,10 +456,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
                 child: const Text('Copy config'),
               ),
               OutlinedButton(
-                onPressed: () => _export(
-                  () => _api.exportConfig(keys: true),
-                  'Config with keys',
-                ),
+                onPressed: _exportWithKeys,
                 child: const Text('Copy config + keys'),
               ),
               OutlinedButton(
@@ -630,8 +605,21 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     );
   }
 
-  Future<void> _export(Future<String> Function() call, String what) async {
-    final text = await gpCall(context, call);
+  Future<void> _export(Future<String> Function() call, String what) async =>
+      _copyText(await gpCall(context, call), what);
+
+  /// Raw keys need the web login and a recent password.
+  Future<void> _exportWithKeys() async => _copyText(
+    await gpWeb(
+      context,
+      _gp,
+      (web, password) => web.exportConfigWithKeys(password: password),
+      verb: 'Copy',
+    ),
+    'Config with keys',
+  );
+
+  Future<void> _copyText(String? text, String what) async {
     if (text == null || !mounted) return;
     await Clipboard.setData(ClipboardData(text: text));
     if (mounted) {
@@ -692,32 +680,6 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     await _load();
     await _gp.refresh();
   }
-}
-
-class _ThresholdSlider extends StatefulWidget {
-  const _ThresholdSlider({required this.value, required this.onSaved});
-
-  final double value;
-  final ValueChanged<double> onSaved;
-
-  @override
-  State<_ThresholdSlider> createState() => _ThresholdSliderState();
-}
-
-class _ThresholdSliderState extends State<_ThresholdSlider> {
-  late double _v = widget.value.clamp(0.5, 1.0);
-
-  @override
-  Widget build(BuildContext context) => Slider(
-    key: const Key('goproxy-threshold'),
-    value: _v,
-    min: 0.5,
-    max: 1.0,
-    divisions: 50,
-    label: _v.toStringAsFixed(2),
-    onChanged: (v) => setState(() => _v = v),
-    onChangeEnd: (v) => widget.onSaved(double.parse(v.toStringAsFixed(2))),
-  );
 }
 
 class _GlobalVpnForm extends StatefulWidget {

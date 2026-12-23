@@ -230,6 +230,27 @@ class GoProxyClient {
   Future<void> undoClearErrors(String previous) =>
       sendJson('POST', '/api/actions/clear-errors', {'until': previous});
 
+  // ---- what is open now -------------------------------------------------------
+
+  /// Requests that are still open: held, waiting, uploading or streaming.
+  Future<List<GpActive>> activeRequests() async {
+    final json = _asMap(await getJson('/api/requests/active'));
+    return [
+      if (json['requests'] is List)
+        for (final a in json['requests'] as List) GpActive.fromJson(a),
+    ];
+  }
+
+  String _active(String id) =>
+      '/api/requests/active/${Uri.encodeComponent(id)}';
+
+  /// Lets a request held for peak hours go on now.
+  Future<void> resumeActive(String id) =>
+      sendJson('POST', '${_active(id)}/resume');
+
+  Future<void> cancelActive(String id) =>
+      sendJson('POST', '${_active(id)}/cancel');
+
   /// Re-poll every account's quota now.
   Future<void> recheckQuotas() => sendJson('POST', '/api/actions/recheck');
 
@@ -299,6 +320,20 @@ class GoProxyClient {
     }
     final password = json is Map ? json['password'] : null;
     return password is String && password.isNotEmpty ? password : null;
+  }
+
+  /// A one-time link that opens the PC's DSH web UI through GoProxy, also
+  /// when it answers only on the PC itself. Same password rule and care as
+  /// [dshLogin].
+  Future<String> dshOpen(String id, {String? password}) async {
+    final json = await sendJson('POST', '${_pc(id)}/dsh/open', {
+      'password': ?password,
+    });
+    final url = json is Map ? json['url'] : null;
+    if (url is! String || url.isEmpty) {
+      throw const GoProxyException(502, 'GoProxy sent no DSH link');
+    }
+    return url;
   }
 
   /// Whether this GoProxy can make MCP keys for all PCs (PCs added later
@@ -546,8 +581,16 @@ class GoProxyClient {
 
   Future<void> deleteAccount(String id) => sendJson('DELETE', _acct(id));
 
-  /// The raw keys (account id → key), for "reveal key".
-  Future<Map<String, String>> accountKeys() async {
+  /// Raw keys are given only to a web login whose password was entered in
+  /// the last 10 minutes: enters it again when there is one to enter.
+  Future<void> _confirmPassword(String? password) async {
+    if (password == null) return;
+    await sendJson('POST', '/api/auth/verify-password', {'password': password});
+  }
+
+  /// The raw keys (account id → key), for "reveal key" (web login).
+  Future<Map<String, String>> accountKeys({String? password}) async {
+    await _confirmPassword(password);
     final json = _asMap(await getJson('/api/state?showKeys=1'));
     final list = json['accounts'] is List ? json['accounts'] as List : const [];
     return {
@@ -604,6 +647,21 @@ class GoProxyClient {
 
   Future<void> deleteGroup(String id) =>
       sendJson('DELETE', '/api/groups/${Uri.encodeComponent(id)}');
+
+  /// Who serves [model] now, and why (nothing is sent to a provider).
+  Future<GpPreview> routingPreview(String model) async => GpPreview.fromJson(
+    await getJson(
+      '/api/routing/preview?model=${Uri.encodeQueryComponent(model)}',
+    ),
+  );
+
+  /// Every model with prices, limits and the account that is next.
+  Future<GpCatalog> models() async =>
+      GpCatalog.fromJson(await getJson('/api/models'));
+
+  /// Keeps [model] on top of the list, or no longer.
+  Future<void> pinModel(String model, {required bool pinned}) =>
+      sendJson('PUT', '/api/models/pin', {'model': model, 'pinned': pinned});
 
   /// Replaces ALL routing rules and the preferred account ('' = auto).
   Future<void> setRouting({
@@ -730,8 +788,13 @@ class GoProxyClient {
     ];
   }
 
-  Future<String> exportConfig({bool keys = false}) =>
-      getText('/api/export/config?keys=${keys ? 1 : 0}');
+  Future<String> exportConfig() => getText('/api/export/config?keys=0');
+
+  /// With the raw keys (web login).
+  Future<String> exportConfigWithKeys({String? password}) async {
+    await _confirmPassword(password);
+    return getText('/api/export/config?keys=1');
+  }
 
   Future<String> exportRequests() => getText('/api/export/requests?n=0');
 

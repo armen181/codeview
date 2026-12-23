@@ -10,6 +10,12 @@ void gpSnack(BuildContext context, String message) {
     ..showSnackBar(SnackBar(content: Text(message)));
 }
 
+/// What to do when GoProxy does not know a route: it is older than codeview.
+/// Null = another failure.
+String? gpOlder(GoProxyException e) => e.status == 404
+    ? 'This GoProxy is older than codeview. Update GoProxy to use this page.'
+    : null;
+
 /// Runs [action] with GoProxy's web login (asks the admin password when
 /// needed — see [GoProxyController.withWeb]); a failure becomes a
 /// snackbar. Null = cancelled or failed.

@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import 'package:codeview/goproxy/goproxy_models.dart';
-import 'package:codeview/goproxy/ui/goproxy_format.dart';
 
 /// What the activity chart plots (GoProxy web UI charts.js).
 enum ChartMetric { tokens, output, requests, speed }

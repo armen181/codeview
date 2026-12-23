@@ -30,6 +30,27 @@ class GpSection extends StatelessWidget {
   );
 }
 
+/// Nothing to show: why, and a way to try again.
+class GpEmpty extends StatelessWidget {
+  const GpEmpty(this.text, {super.key, required this.onRetry});
+
+  final String text;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.all(24),
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(text, textAlign: TextAlign.center),
+        const SizedBox(height: 12),
+        OutlinedButton(onPressed: onRetry, child: const Text('Try again')),
+      ],
+    ),
+  );
+}
+
 /// A tinted notice (warnings, paused routing, all limited …).
 class GpBanner extends StatelessWidget {
   const GpBanner(
@@ -130,18 +151,41 @@ class GpQuotaBar extends StatelessWidget {
     required this.label,
     required this.percent,
     this.limited = false,
+    this.known = true,
     this.trailing = '',
+    this.detail = '',
   });
 
   final String label;
   final double percent;
   final bool limited;
+
+  /// False: no reading yet, shown as a dash.
+  final bool known;
   final String trailing;
+
+  /// A small line under the bar.
+  final String detail;
 
   @override
   Widget build(BuildContext context) {
+    final bar = _bar(context);
+    if (detail.isEmpty) return bar;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        bar,
+        Padding(
+          padding: const EdgeInsets.only(left: 52, top: 2),
+          child: Text(detail, style: Theme.of(context).textTheme.labelSmall),
+        ),
+      ],
+    );
+  }
+
+  Widget _bar(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final p = percent.clamp(0, 100).toDouble();
+    final p = known ? percent.clamp(0, 100).toDouble() : 0.0;
     return Padding(
       padding: const EdgeInsets.only(top: 6),
       child: Row(
@@ -163,7 +207,7 @@ class GpQuotaBar extends StatelessWidget {
           ),
           const SizedBox(width: 8),
           Text(
-            '${p.round()}%$trailing',
+            known ? '${p.round()}%$trailing' : '—',
             style: Theme.of(context).textTheme.labelMedium,
           ),
         ],

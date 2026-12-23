@@ -15,6 +15,9 @@ String _pct(double? v) => v == null ? '—' : '${v.round()}%';
 String _speed(double tps, int samples) =>
     samples <= 0 || tps <= 0 ? '—' : '${tps.round()} tok/s';
 
+String _plural(int n, String word) =>
+    '${fmtCount(n)} $word${n == 1 ? '' : 's'}';
+
 String _ms(int ms) => ms <= 0 ? '—' : '$ms ms';
 
 String _when(DateTime t) {
@@ -102,11 +105,17 @@ class _StatsTabState extends State<StatsTab> {
   String? _error;
   Timer? _timer;
 
+  /// The sections below the chart and the sessions the user opened.
+  Set<String> _opened = {};
+
   GoProxyClient get _api => widget.controller.api;
 
   @override
   void initState() {
     super.initState();
+    widget.controller.store.loadGoProxyStatsOpen().then((keys) {
+      if (mounted) setState(() => _opened = keys);
+    });
     _load();
     _timer = Timer.periodic(widget.refreshEvery, (_) {
       if (widget.active) _load();
@@ -254,21 +263,85 @@ class _StatsTabState extends State<StatsTab> {
               child: Center(child: CircularProgressIndicator()),
             ),
           if (s != null) ...[
-            const SizedBox(height: 10),
-            _kpis(context, s),
             if (_series != null) ...[
               _sectionTitle(context, 'Activity'),
               ActivityChart(series: _series!),
             ],
-            ..._providerLimits(context),
             ..._sessionsCard(context),
-            ..._modelsCard(context, s),
+            ..._fold(
+              context,
+              'totals',
+              'Totals',
+              '${_plural(s.requests, 'request')} · ${fmtCount(s.errors)} failed',
+              () => [_kpis(context, s)],
+            ),
+            if (_limits case final limits? when limits.accounts.isNotEmpty)
+              ..._fold(
+                context,
+                'providers',
+                'Provider limits',
+                _plural(limits.accounts.length, 'account'),
+                () => _providerLimits(context, limits),
+              ),
+            if (s.models.isNotEmpty)
+              ..._fold(
+                context,
+                'models',
+                'Models',
+                _plural(s.models.length, 'model'),
+                () => _modelsCard(context, s),
+              ),
             if (_userId == null && s.users.length >= 2)
-              ..._usersCard(context, s),
+              ..._fold(
+                context,
+                'users',
+                'Users',
+                _plural(s.users.length, 'user'),
+                () => _usersCard(context, s),
+              ),
           ],
         ],
       ),
     );
+  }
+
+  /// A section that shows only its title and [line] until it is opened.
+  List<Widget> _fold(
+    BuildContext context,
+    String key,
+    String title,
+    String line,
+    List<Widget> Function() body,
+  ) {
+    final open = _opened.contains(key);
+    final theme = Theme.of(context);
+    return [
+      const SizedBox(height: 8),
+      ListTile(
+        key: Key('goproxy-fold-$key'),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+        title: Text(
+          title,
+          style: theme.textTheme.titleSmall?.copyWith(
+            color: theme.colorScheme.primary,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(line, style: theme.textTheme.bodySmall),
+            const SizedBox(width: 4),
+            Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded),
+          ],
+        ),
+        onTap: () {
+          setState(() => open ? _opened.remove(key) : _opened.add(key));
+          widget.controller.store.setGoProxyStatsOpen(_opened);
+        },
+      ),
+      if (open) ...body(),
+    ];
   }
 
   Widget _kpis(BuildContext context, GpStats s) {
@@ -355,14 +428,11 @@ class _StatsTabState extends State<StatsTab> {
     );
   }
 
-  List<Widget> _providerLimits(BuildContext context) {
-    final limits = _limits;
-    if (limits == null || limits.accounts.isEmpty) return const [];
+  List<Widget> _providerLimits(BuildContext context, GpProviderLimits limits) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final now = DateTime.now().toUtc();
     return [
-      _sectionTitle(context, 'Provider limits'),
       if (limits.userFiltered)
         Padding(
           padding: const EdgeInsets.only(bottom: 6),
@@ -440,9 +510,11 @@ class _StatsTabState extends State<StatsTab> {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    w.goproxyCredits != null
-                        ? 'GoProxy ≈ ${fmtCount(w.goproxyCredits!)} credits'
+                    a.provider == 'open-design'
+                        // The field is left out when it is 0.
+                        ? 'GoProxy ≈ ${fmtCount(w.goproxyCredits ?? 0)} credits'
                               '${w.creditGapPercent == null ? '' : ' (${w.creditGapPercent! >= 0 ? '+' : ''}${w.creditGapPercent!.toStringAsFixed(1)}% vs provider)'}'
+                              '${w.listUsd > 0 ? ' · list ${fmtUsd(w.listUsd)}' : ''}'
                         : 'GoProxy ≈ ${fmtUsd(w.chargedUsd)}'
                               '${w.unit == 'usd' && w.limit != null && w.limit! > 0 ? ' · ${(w.chargedUsd * 100 / w.limit!).round()}% of ${fmtUsd(w.limit!)}' : ''}'
                               '${(w.listUsd - w.chargedUsd).abs() > 0.005 ? ' · list ${fmtUsd(w.listUsd)}' : ''}'
@@ -471,8 +543,6 @@ class _StatsTabState extends State<StatsTab> {
                         backgroundColor: scheme.surfaceContainerHighest,
                       ),
                     ),
-                    if (w.usedText.isNotEmpty)
-                      Text(w.usedText, style: theme.textTheme.labelSmall),
                   ],
                 ],
               ],
@@ -481,7 +551,8 @@ class _StatsTabState extends State<StatsTab> {
         ),
       if (limits.accounts.any((a) => a.provider == 'open-design'))
         Text(
-          '1 credit = \$0.0001 list price',
+          'Open-Design: 1 credit = \$0.0001. Plan credits = list price × the '
+          'model’s plan share, rounded up per request as Open-Design does.',
           style: theme.textTheme.labelSmall,
         ),
     ];
@@ -604,10 +675,8 @@ class _StatsTabState extends State<StatsTab> {
   }
 
   List<Widget> _modelsCard(BuildContext context, GpStats s) {
-    if (s.models.isEmpty) return const [];
     final theme = Theme.of(context);
     return [
-      _sectionTitle(context, 'Models'),
       for (final m in s.models)
         ListTile(
           dense: true,
@@ -651,7 +720,6 @@ class _StatsTabState extends State<StatsTab> {
   List<Widget> _usersCard(BuildContext context, GpStats s) {
     final theme = Theme.of(context);
     return [
-      _sectionTitle(context, 'Users'),
       for (final u in s.users)
         ListTile(
           key: Key('goproxy-stats-user-${u.id}'),
@@ -925,7 +993,8 @@ class _WindowRequestsPageState extends State<WindowRequestsPage> {
               padding: const EdgeInsets.all(12),
               children: [
                 Text(
-                  '${rows.length} requests · charged ${fmtUsd(sum((r) => r.charged))}'
+                  '${rows.length} requests · '
+                  '${sum((r) => r.credits) > 0 ? '${fmtCount(sum((r) => r.credits))} credits' : 'charged ${fmtUsd(sum((r) => r.charged))}'}'
                   ' · list ${fmtUsd(sum((r) => r.listUsd))}\n'
                   'New ${fmtCount(sum((r) => r.freshInput.toDouble()))} · Cached '
                   '${fmtCount(sum((r) => r.cached.toDouble()))} · Out '
@@ -946,7 +1015,13 @@ class _WindowRequestsPageState extends State<WindowRequestsPage> {
                       mainAxisSize: MainAxisSize.min,
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Text(r.priced ? fmtUsd(r.charged) : 'no price'),
+                        Text(
+                          r.credits > 0
+                              ? '${fmtCount(r.credits)} credits'
+                              : r.priced
+                              ? fmtUsd(r.charged)
+                              : 'no price',
+                        ),
                         if (r.time != null)
                           Text(
                             _when(r.time!),

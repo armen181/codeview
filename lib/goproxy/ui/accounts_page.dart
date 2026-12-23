@@ -122,13 +122,8 @@ class _ProvidersPaneState extends State<ProvidersPane> {
     if (ok == true && done != null && mounted) gpSnack(context, done);
   }
 
-  List<String> _fullOrder(GpState s) => [
-    ...s.order.where((id) => s.accounts.any((a) => a.id == id)),
-    ...s.accounts.map((a) => a.id).where((id) => !s.order.contains(id)),
-  ];
-
   Future<void> _move(GpState s, String id, int delta) async {
-    final order = _fullOrder(s);
+    final order = [for (final a in s.accountsInOrder) a.id];
     final i = order.indexOf(id), j = i + delta;
     if (i < 0 || j < 0 || j >= order.length) return;
     order
@@ -169,7 +164,12 @@ class _ProvidersPaneState extends State<ProvidersPane> {
 
   Future<void> _reveal(GpAccount a) async {
     if (_keys.isEmpty) {
-      final keys = await gpCall(context, _api.accountKeys);
+      final keys = await gpWeb(
+        context,
+        _gp,
+        (web, password) => web.accountKeys(password: password),
+        verb: 'Show',
+      );
       if (keys == null) return;
       _keys = keys;
     }
@@ -248,7 +248,7 @@ class _ProvidersPaneState extends State<ProvidersPane> {
       if (s == null) return const Center(child: CircularProgressIndicator());
       final theme = Theme.of(context);
       final scheme = theme.colorScheme;
-      final order = _fullOrder(s);
+      final order = [for (final a in s.accountsInOrder) a.id];
       final accounts = [
         for (final id in order) ...s.accounts.where((a) => a.id == id),
       ];
@@ -389,7 +389,7 @@ class _ProvidersPaneState extends State<ProvidersPane> {
                       gpChip(a.providerLabel, scheme.primary),
                       gpChip(status, statusColor),
                       if (s.preferred == a.id)
-                        gpChip('preferred', scheme.tertiary),
+                        gpChip('used first', scheme.tertiary),
                       if (a.quotaAdvisory)
                         gpChip('control quota', scheme.outline),
                       if (group != null)

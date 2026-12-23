@@ -341,6 +341,17 @@ class SettingsStore {
     await _saveString(_goProxyUsernameKey, connection.username);
   }
 
+  static const String _goProxyStatsOpenKey = 'goproxyStatsOpen';
+
+  /// The Statistics sections the user opened.
+  Future<Set<String>> loadGoProxyStatsOpen() async => (await _loadString(
+    _goProxyStatsOpenKey,
+    '',
+  )).split(',').where((k) => k.isNotEmpty).toSet();
+
+  Future<void> setGoProxyStatsOpen(Set<String> keys) =>
+      _saveString(_goProxyStatsOpenKey, keys.join(','));
+
   /// GoProxy's admin password ENCRYPTED with the Android Keystore (see
   /// `goproxy_password_vault.dart`) — this store never sees it in clear.
   Future<String?> loadGoProxyPasswordSealed() async {

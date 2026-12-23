@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'package:codeview/goproxy/goproxy_controller.dart';
 
+export 'package:codeview/goproxy/goproxy_models.dart' show fmtCount, fmtUsd;
+
 String _span(Duration d) {
   if (d.inDays >= 1) return '${d.inDays}d';
   if (d.inHours >= 1) {
@@ -25,14 +27,6 @@ String fmtAgo(DateTime t, [DateTime? now]) {
   if (d.inDays < 1) return '${d.inHours} h ago';
   return '${d.inDays} d ago';
 }
-
-String fmtCount(num n) {
-  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
-  if (n >= 10000) return '${(n / 1000).toStringAsFixed(1)}k';
-  return n.round().toString();
-}
-
-String fmtUsd(double v) => '\$${v.toStringAsFixed(2)}';
 
 /// Green → amber → red as a quota fills up.
 Color quotaColor(double percent, ColorScheme scheme) {
