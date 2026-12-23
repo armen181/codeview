@@ -212,6 +212,28 @@ void main() {
     expect(exists('t'), isTrue);
   });
 
+  testWidgets('only the pages a swipe leads to are loaded ahead', (
+    tester,
+  ) async {
+    await home(tester, servers: ['a', 'b', 'c', 'd', 'e']);
+    List<String> loaded() => [
+      for (final id in 'abcde'.split(''))
+        if (find
+            .byKey(ValueKey('webview-$id'), skipOffstage: false)
+            .evaluate()
+            .isNotEmpty)
+          id,
+    ];
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(minutes: 1));
+    expect(loaded(), ['a', 'b', 'e']);
+
+    await tapRow(tester, 'c'); // its neighbours follow, the others stay
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump(const Duration(minutes: 1));
+    expect(loaded(), ['a', 'b', 'c', 'd', 'e']);
+  });
+
   testWidgets('the drawer opens as soon as the finger went far enough', (
     tester,
   ) async {

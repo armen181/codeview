@@ -228,8 +228,8 @@ class _HomeScreenState extends State<HomeScreen>
   final ValueNotifier<double> _loadProgress = ValueNotifier<double>(1.0);
 
   /// Pages that exist (server ids). At the start only the shown one: all of
-  /// them loading at once made each one slow. The others follow one by one
-  /// ([_schedulePreload]), saved tabs only when they are opened.
+  /// them loading at once made each one slow. Its neighbours follow one by
+  /// one ([_schedulePreload]), the others when they are opened.
   final Set<String> _live = {};
   Timer? _preloadTimer;
 
@@ -461,16 +461,21 @@ class _HomeScreenState extends State<HomeScreen>
 
   // ---- Creating pages ----------------------------------------------------
 
-  /// The page to create next: the nearest swipe neighbours first. Tabs are
-  /// created when they are opened.
+  /// The page to create next: the two a swipe leads to, so that they are
+  /// there at once. The others are created when they are opened: every page
+  /// costs memory and keeps its connections open.
   String? _nextToPreload() {
-    for (var distance = 1; distance < _servers.length; distance++) {
-      for (final step in [distance, -distance]) {
-        final s = _servers[(_activeIndex + step) % _servers.length];
-        if (!s.temporary && !_live.contains(s.id)) return s.id;
-      }
-    }
-    return null;
+    final shown = _activeServerId;
+    final pages = [
+      for (final s in _servers)
+        if (!s.temporary || s.id == shown) s.id,
+    ];
+    final at = pages.indexOf(shown ?? '');
+    if (at < 0) return null;
+    return [
+      pages[(at + 1) % pages.length],
+      pages[(at - 1) % pages.length],
+    ].where((id) => !_live.contains(id)).firstOrNull;
   }
 
   /// The pages were taken away (they wait for the VPN, or it was switched):

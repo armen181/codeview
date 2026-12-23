@@ -91,7 +91,7 @@ flutter build apk --debug
   pages. Never set `_servers`/`_activeIndex` apart from it. Everything that
   follows the shown page is in `_activeChanged`.
 - Pages are created one by one (`_live`, `_schedulePreload`): the shown one,
-  then its neighbours, a saved tab only when it is opened. Taking pages away
+  then the two a swipe leads to; the others and saved tabs when opened. Taking pages away
   (VPN) resets this, so they come back the same way.
 - Switching pages (`lib/widgets/server_switch_controller.dart`): the next
   page is a PICTURE that slides over the live one and fades out over the
