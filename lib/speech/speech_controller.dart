@@ -76,6 +76,10 @@ const String kStillWorkingMessage = 'Still working on your last dictation.';
 const String kInterruptedMessage =
     'Dictation interrupted. The text was not inserted.';
 
+/// The same, for a hands-free dictation nobody ended.
+const String kHandsFreeLimitMessage =
+    'Hands-free dictation stopped by itself. The text was not inserted.';
+
 /// One press of the button, from the start to the inserted text.
 class _Session {
   _Session(
@@ -99,8 +103,12 @@ class _Session {
   /// Released: the text is awaited or being inserted.
   bool released = false;
 
-  /// Ended by the system, not by the user: the text is only offered.
-  bool interrupted = false;
+  /// Goes on without a finger on the button.
+  bool handsFree = false;
+
+  /// Ended by the system, not by the user: the text is only offered, with
+  /// this message.
+  String? interruptedMessage;
 }
 
 /// Orchestrates the push-to-talk flow: press -> listen, release -> insert.
@@ -123,6 +131,7 @@ class SpeechController extends ChangeNotifier {
     this.previewLinger = const Duration(milliseconds: 1500),
     this.insertTimeout = const Duration(seconds: 10),
     this.resultTimeout = const Duration(seconds: 75),
+    this.handsFreeLimit = const Duration(minutes: 2),
     RecentDictations? recent,
     this.systemLocale,
   }) : recent = recent ?? RecentDictations() {
@@ -143,6 +152,9 @@ class SpeechController extends ChangeNotifier {
   /// From the release to the text. The native side gives up after a
   /// minute; this only covers it never saying so.
   final Duration resultTimeout;
+
+  /// A forgotten hands-free dictation ends by itself.
+  final Duration handsFreeLimit;
 
   final SpeechService service;
   final Future<bool> Function(String script) evaluate;
@@ -182,11 +194,23 @@ class SpeechController extends ChangeNotifier {
   bool _disposed = false;
   Timer? _errorResetTimer;
   Timer? _resultTimer;
+  Timer? _handsFreeTimer;
 
   VoiceInputState get state => _state;
 
   /// Which button [state] is about; null when idle.
   PttMode? get activeMode => _state == VoiceInputState.idle ? null : _mode;
+
+  /// How loud it is right now, 0 to 1 (0 when not listening). Apart from
+  /// the controller's own listeners: it changes ten times a second.
+  ValueListenable<double> get level => _level;
+  final ValueNotifier<double> _level = ValueNotifier(0);
+
+  /// The dictation goes on without a finger on the button, until [stop].
+  bool get handsFree {
+    final session = _session;
+    return session != null && session.handsFree && !session.released;
+  }
 
   /// Whether a press starts a dictation now (false while one is recorded,
   /// recognized or inserted).
@@ -202,6 +226,8 @@ class SpeechController extends ChangeNotifier {
     _errorResetTimer?.cancel();
     _previewClearTimer?.cancel();
     _resultTimer?.cancel();
+    _handsFreeTimer?.cancel();
+    _level.dispose();
     _subscription.cancel();
     final session = _session;
     _session = null;
@@ -268,6 +294,25 @@ class SpeechController extends ChangeNotifier {
     _setState(VoiceInputState.listening);
   }
 
+  /// Keeps the running dictation going when the finger is lifted; [stop]
+  /// ends it, [interrupt] or [handsFreeLimit] at the latest.
+  void lockHandsFree() {
+    final session = _session;
+    if (session == null || session.released || session.handsFree) return;
+    session.handsFree = true;
+    _handsFreeTimer = Timer(
+      handsFreeLimit,
+      () => interrupt(kHandsFreeLimitMessage),
+    );
+    notifyListeners();
+  }
+
+  /// The recording is over (any way).
+  void _endRecording() {
+    _handsFreeTimer?.cancel();
+    if (!_disposed) _level.value = 0;
+  }
+
   /// Release: stop listening; the final result is inserted when it lands.
   Future<void> stop() async {
     final session = _session;
@@ -276,6 +321,7 @@ class SpeechController extends ChangeNotifier {
     // question): there is nothing to recognize.
     if (!session.listening) return cancel();
     session.released = true;
+    _endRecording();
     _setState(VoiceInputState.processing);
     _resultTimer?.cancel();
     _resultTimer = Timer(resultTimeout, () {
@@ -293,6 +339,7 @@ class SpeechController extends ChangeNotifier {
     final session = _session;
     if (session == null || session.released) return;
     _session = null;
+    _endRecording();
     final cancelled = session.requested ? service.cancel(session.id) : null;
     _setState(VoiceInputState.idle);
     await cancelled;
@@ -300,11 +347,11 @@ class SpeechController extends ChangeNotifier {
 
   /// The hold ended without a release: the system took the touch away, or
   /// the app went to the background. What was said is recognized and then
-  /// offered ([onOffer]), not inserted or sent.
-  Future<void> interrupt() async {
+  /// offered ([onOffer]) with [message], not inserted or sent.
+  Future<void> interrupt([String message = kInterruptedMessage]) async {
     final session = _session;
     if (session == null || session.released) return;
-    session.interrupted = true;
+    session.interruptedMessage = message;
     await stop();
   }
 
@@ -338,6 +385,9 @@ class SpeechController extends ChangeNotifier {
       case SpeechEventType.retrying:
         if (!session.released) _setState(VoiceInputState.listening);
         break;
+      case SpeechEventType.level:
+        if (!session.released) _level.value = event.level!.clamp(0, 1);
+        break;
       case SpeechEventType.partial:
         _previewText = event.text;
         notifyListeners();
@@ -356,6 +406,7 @@ class SpeechController extends ChangeNotifier {
 
   Future<void> _handleResult(_Session session, String text) async {
     session.released = true;
+    _endRecording();
     _resultTimer?.cancel();
     String? failure;
     if (text.trim().isEmpty) {
@@ -364,7 +415,7 @@ class SpeechController extends ChangeNotifier {
       recent.add(text);
       _previewText = text;
       _setState(VoiceInputState.processing);
-      if (!session.interrupted) {
+      if (session.interruptedMessage == null) {
         failure = await _guarded(() => _insert(session, text));
       }
     }
@@ -376,7 +427,8 @@ class SpeechController extends ChangeNotifier {
     } else {
       _session = null;
       _setState(VoiceInputState.idle);
-      if (session.interrupted) offer(text, kInterruptedMessage);
+      final message = session.interruptedMessage;
+      if (message != null) offer(text, message);
     }
   }
 
@@ -423,6 +475,7 @@ class SpeechController extends ChangeNotifier {
   /// Ends the session with an error; a recognized [text] is offered.
   void _fail(String? code, {String text = ''}) {
     _session = null;
+    _endRecording();
     _errorResetTimer?.cancel();
     _setState(VoiceInputState.error);
     final message = voiceErrorMessage(code);

@@ -169,6 +169,59 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
+  testWidgets('a hands-free recording never goes on out of sight', (
+    tester,
+  ) async {
+    Widget host({required bool hidden, bool shown = true}) => MaterialApp(
+      home: Scaffold(
+        body: Column(
+          children: [
+            // Listeners elsewhere must not be told during a build.
+            ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => Text(controller.state.name),
+            ),
+            if (shown)
+              DockAutoHide(
+                hidden: hidden,
+                child: PttDock(
+                  controller: controller,
+                  showAi: false,
+                  onMicStart: () => micStarts++,
+                  onAiStart: () => aiStarts++,
+                  onPressEnd: () => ends++,
+                  onPressCancel: () => cancels++,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    Future<void> record() async {
+      await controller.start(autoFocus: true, autoSend: false);
+      controller.lockHandsFree();
+      await tester.pump();
+      expect(find.text('listening'), findsOneWidget);
+    }
+
+    Future<void> endsWith(Widget next) async {
+      await tester.pumpWidget(next);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('processing'), findsOneWidget);
+      // The fake never answers: let the controller give up.
+      await tester.pump(controller.resultTimeout);
+      await tester.pump(const Duration(seconds: 3));
+    }
+
+    await tester.pumpWidget(host(hidden: false));
+    await record();
+    await endsWith(host(hidden: true));
+    await tester.pumpWidget(host(hidden: false));
+    await record();
+    await endsWith(host(hidden: false, shown: false));
+  });
+
   Finder thinkingIn(String key) => find.descendant(
     of: find.byKey(Key(key)),
     matching: find.byWidgetPredicate((w) => w is AiSparkles && w.animate),

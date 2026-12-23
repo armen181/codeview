@@ -213,8 +213,8 @@ class MainActivity : FlutterActivity() {
         // device's recognition service, so it works on any Android
         // device with internet. Dart drives the session via start/stop/
         // cancel/done; results and errors stream back as events on the same
-        // channel (onListening/onPartial/onResult/onError), each with the
-        // id of its session.
+        // channel (onListening/onLevel/onPartial/onResult/onError), each
+        // with the id of its session.
         speechChannelRef = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             speechChannel,
@@ -366,6 +366,7 @@ class MainActivity : FlutterActivity() {
                 preview = preview,
                 emit = emit,
                 onHeartbeat = onHeartbeat,
+                onLevel = { emit("onLevel", it) },
                 previewApi = GoogleSpeechApi(language),
                 previewTail = previewSilence::frames,
             )

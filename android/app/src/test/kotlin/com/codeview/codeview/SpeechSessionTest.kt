@@ -77,6 +77,7 @@ class SpeechSessionTest {
         previewApi: SpeechApi = api,
         recorder: SpeechRecorder = this.recorder,
         onHeartbeat: () -> Unit = {},
+        onLevel: (Double) -> Unit = {},
         pause: (Long) -> Unit = { Thread.sleep(1) },
     ) = SpeechSession(
         recorder = recorder,
@@ -84,6 +85,7 @@ class SpeechSessionTest {
         preview = preview,
         emit = { method, value -> events += method to value },
         onHeartbeat = onHeartbeat,
+        onLevel = onLevel,
         previewApi = previewApi,
         now = clock::get,
         pause = pause,
@@ -118,6 +120,21 @@ class SpeechSessionTest {
         recorder.running = true
         nextEvent()
         assertEquals(300, recorder.recordedMs - before) // 250 ms in 100 ms chunks
+    }
+
+    @Test
+    fun `the level is told while the button is held, not after`() {
+        val levels = LinkedBlockingQueue<Double>()
+        val session = session(FakeApi({ "hello" }), onLevel = { levels += it })
+        hold(session)
+        assertEquals(0.0, levels.poll(5, SECONDS)!!, 0.0)
+        recorder.running = false
+        Thread.sleep(20)
+        session.stop()
+        levels.clear()
+        recorder.running = true
+        assertEquals("onResult" to "hello", nextEvent())
+        assertTrue(levels.isEmpty())
     }
 
     @Test

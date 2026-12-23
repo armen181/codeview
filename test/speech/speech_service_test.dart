@@ -91,6 +91,7 @@ void main() {
     addTearDown(sub.cancel);
     for (final (method, value) in const [
       ('onListening', null),
+      ('onLevel', 0.25),
       ('onPartial', 'hel'),
       ('onResult', 'hello'),
       ('onError', 'network'),
@@ -105,8 +106,9 @@ void main() {
           );
     }
     await tester.pump(const Duration(milliseconds: 10));
-    expect(received.map((e) => e.session), [3, 3, 3, 3]);
-    expect(received.map((e) => e.text), [null, 'hel', 'hello', null]);
+    expect(received.map((e) => e.session), [3, 3, 3, 3, 3]);
+    expect(received.map((e) => e.text), [null, null, 'hel', 'hello', null]);
+    expect(received.map((e) => e.level), [null, 0.25, null, null, null]);
     expect(received.last.errorCode, 'network');
   });
 }

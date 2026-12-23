@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 enum SpeechEventType {
   listening,
   partial,
+
+  /// How loud it is ([SpeechEvent.level]), about ten times a second.
+  level,
   result,
   error,
 
@@ -18,24 +21,34 @@ class SpeechEvent {
   const SpeechEvent.listening({this.session})
     : type = SpeechEventType.listening,
       text = null,
+      level = null,
       errorCode = null;
 
   const SpeechEvent.retrying({this.session})
     : type = SpeechEventType.retrying,
       text = null,
+      level = null,
       errorCode = null;
 
   const SpeechEvent.partial(this.text, {this.session})
     : type = SpeechEventType.partial,
+      level = null,
       errorCode = null;
 
   const SpeechEvent.result(this.text, {this.session})
     : type = SpeechEventType.result,
+      level = null,
       errorCode = null;
 
   const SpeechEvent.error(this.errorCode, {this.session})
     : type = SpeechEventType.error,
+      level = null,
       text = null;
+
+  const SpeechEvent.level(double this.level, {this.session})
+    : type = SpeechEventType.level,
+      text = null,
+      errorCode = null;
 
   final SpeechEventType type;
 
@@ -44,6 +57,9 @@ class SpeechEvent {
 
   /// Recognized text (partial/result) or null.
   final String? text;
+
+  /// Loudness from 0 (silence) to 1, or null.
+  final double? level;
 
   /// Machine error code ('permission', 'network', 'no-match', 'timeout',
   /// 'busy', 'unavailable', ...) or null.
@@ -139,6 +155,11 @@ class NativeSpeechService implements SpeechService {
         break;
       case 'onRetrying':
         _events.add(SpeechEvent.retrying(session: session));
+        break;
+      case 'onLevel':
+        if (value is num) {
+          _events.add(SpeechEvent.level(value.toDouble(), session: session));
+        }
         break;
       case 'onPartial':
         _events.add(SpeechEvent.partial(text, session: session));

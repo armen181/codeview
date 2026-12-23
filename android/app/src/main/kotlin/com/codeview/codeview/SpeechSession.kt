@@ -60,6 +60,8 @@ class SpeechSession(
     private val emit: (method: String, argument: Any?) -> Unit,
     /** About once a second while audio arrives. */
     private val onHeartbeat: () -> Unit = {},
+    /** How loud each piece of audio is (see [audioLevel]), until the release. */
+    private val onLevel: (Double) -> Unit = {},
     /** The preview's own connection; dropped when the button is released. */
     private val previewApi: SpeechApi = api,
     /** Silence appended to a preview clip, so its last word is finished. */
@@ -113,6 +115,7 @@ class SpeechSession(
 
         override fun onAudio(pcm: ByteArray, size: Int) {
             recordedMs += size / BYTES_PER_MS
+            if (releasedAt == null && !ended.get()) onLevel(audioLevel(pcm, size))
             val time = now()
             if (time - lastBeat < HEARTBEAT_MS) return
             lastBeat = time

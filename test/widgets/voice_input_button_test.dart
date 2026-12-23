@@ -310,6 +310,127 @@ void main() {
     expect((glow(tester) - first).abs(), greaterThan(0.2));
   });
 
+  group('hands-free', () {
+    /// Holds the button of a real dictation until it listens.
+    Future<TestGesture> hold(WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: VoiceInputButton(
+                controller: controller,
+                onPressStart: () {
+                  starts++;
+                  startListening();
+                },
+                onPressEnd: () {
+                  ends++;
+                  controller.stop();
+                },
+                onPressCancel: controller.cancel,
+              ),
+            ),
+          ),
+        ),
+      );
+      final gesture = await tester.startGesture(
+        tester.getCenter(find.byKey(const Key('voice-input-button'))),
+      );
+      await tester.pump(kPttQuickTapGuard + const Duration(milliseconds: 50));
+      expect(controller.state, VoiceInputState.listening);
+      return gesture;
+    }
+
+    testWidgets('slide up, let go, touch to finish', (tester) async {
+      final gesture = await hold(tester);
+      await gesture.moveBy(const Offset(0, -40));
+      await tester.pump();
+      expect(find.byIcon(Icons.lock_open_rounded), findsOneWidget);
+      expect(controller.handsFree, isFalse);
+      await gesture.moveBy(const Offset(0, -40));
+      await tester.pump();
+      expect(controller.handsFree, isTrue);
+      expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
+
+      await gesture.up();
+      await tester.pump(const Duration(seconds: 5));
+      expect(controller.state, VoiceInputState.listening);
+      expect(ends, 0);
+
+      // The touch that ends it does not start the next one.
+      await tester.tap(find.byKey(const Key('voice-input-button')));
+      await tester.pump();
+      expect([starts, ends], [1, 1]);
+      expect(controller.state, VoiceInputState.processing);
+      await endUnanswered(tester);
+    });
+
+    testWidgets('back down before the lock: an ordinary release', (
+      tester,
+    ) async {
+      final gesture = await hold(tester);
+      await gesture.moveBy(const Offset(0, -50));
+      await tester.pump();
+      await gesture.moveBy(const Offset(0, 50));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byIcon(Icons.lock_open_rounded), findsNothing);
+      expect(find.byIcon(Icons.mic), findsOneWidget);
+      await gesture.up();
+      await tester.pump();
+      expect(ends, 1);
+      await endUnanswered(tester);
+    });
+
+    testWidgets('a slide to the side does not lock', (tester) async {
+      final gesture = await hold(tester);
+      await gesture.moveBy(const Offset(-120, -90));
+      await tester.pump();
+      expect(controller.handsFree, isFalse);
+      await gesture.up();
+      expect(ends, 1);
+      await endUnanswered(tester);
+    });
+
+    testWidgets('the system taking the touch away does not end it', (
+      tester,
+    ) async {
+      final gesture = await hold(tester);
+      await gesture.moveBy(const Offset(0, -90));
+      await gesture.cancel();
+      await tester.pump();
+      expect(controller.state, VoiceInputState.listening);
+      await controller.cancel();
+    });
+
+    testWidgets('a tap by a screen reader starts one', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await pumpButton(tester);
+      final starting = startListening();
+      tester.semantics.tap(find.semantics.byLabel('Dictate'));
+      await starting;
+      expect(controller.handsFree, isTrue);
+      await controller.cancel();
+      semantics.dispose();
+    });
+  });
+
+  testWidgets('the ring grows with the voice', (tester) async {
+    double scale() =>
+        tester.widget<AnimatedScale>(find.byKey(const Key('ptt-level'))).scale;
+    await pumpButton(tester);
+    await startListening();
+    await tester.pump();
+    expect(scale(), 1);
+    service.emit(const SpeechEvent.level(1));
+    await tester.pump();
+    await tester.pump();
+    expect(scale(), closeTo(1.3, 0.001));
+    await controller.cancel();
+    await tester.pump();
+    expect(scale(), 1);
+  });
+
   testWidgets('only the segment in use lights up', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
