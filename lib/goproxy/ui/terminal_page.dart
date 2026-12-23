@@ -306,6 +306,7 @@ class TerminalPage extends StatefulWidget {
     this.shown = true,
     this.zoom = 100,
     this.controls,
+    this.onShowAsServer,
     this.keepAlive,
   });
 
@@ -331,6 +332,10 @@ class TerminalPage extends StatefulWidget {
 
   /// The menu's reload (the shown server's page only).
   final WebViewControls? controls;
+
+  /// Makes this PC's terminal a server of the list and shows it there, with
+  /// the shell given ('' = none yet). Null: it cannot (or is one already).
+  final void Function(String terminal)? onShowAsServer;
 
   /// Defaults to [BackgroundKeepAlive.instance].
   final BackgroundKeepAlive? keepAlive;
@@ -559,8 +564,20 @@ class TerminalPageState extends State<TerminalPage>
     }
   }
 
+  /// The shell goes on as a server of the list.
+  bool _handedOver = false;
+
+  void _showAsServer() {
+    _handedOver = true;
+    widget.onShowAsServer!(_link.id);
+  }
+
+  /// The kept shell ('' = none).
+  String get shell => _link.id;
+
   /// Leaving: a shell somebody used goes on, another one ends.
   void _left() {
+    if (_handedOver) return;
     _web?.evaluateJavascript(
       source: 'cvClose(${_link.id.isNotEmpty && !_link.typed})',
     );
@@ -695,6 +712,13 @@ class TerminalPageState extends State<TerminalPage>
             ],
           ),
           actions: [
+            if (widget.onShowAsServer != null)
+              IconButton(
+                key: const Key('terminal-as-server'),
+                tooltip: 'Show as server',
+                icon: const Icon(Icons.playlist_add_rounded),
+                onPressed: _showAsServer,
+              ),
             IconButton(
               key: const Key('terminal-reconnect'),
               tooltip: 'Reconnect',

@@ -6,7 +6,6 @@ import 'package:codeview/goproxy/goproxy_connect.dart';
 import 'package:codeview/goproxy/goproxy_connection.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_import.dart';
-import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 
 typedef GoProxyConnectFn =
@@ -17,14 +16,20 @@ typedef GoProxyConnectFn =
       required String deviceName,
     });
 
-/// Imports GoProxy's Remote PCs into codeview's servers (HomeScreen owns
-/// the list). [session] is a WEB session client.
+/// Lets the user choose which of GoProxy's Remote PCs become codeview servers
+/// (HomeScreen owns the list), and says itself what goes wrong. [session] is a
+/// WEB session client with its [password], right after the login; without it
+/// one is made when it is needed. Null: nothing was imported.
 typedef GoProxyImportFn =
-    Future<PcImportPlan> Function(GoProxyClient session, String? adminPassword);
+    Future<PcImportPlan?> Function(
+      BuildContext context, {
+      GoProxyClient? session,
+      String? password,
+    });
 
 /// Settings > GoProxy: connect once (the admin password is kept on the
-/// phone, encrypted, only when "Remember" is ticked), import the Remote
-/// PCs' opencode web UIs, wire AI editing, disconnect.
+/// phone, encrypted, only when "Remember" is ticked), choose which Remote
+/// PCs become servers, wire AI editing, disconnect.
 class GoProxySettingsTab extends StatefulWidget {
   const GoProxySettingsTab({
     super.key,
@@ -128,26 +133,27 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
     await _gp.setConnection(result.connection);
     _log.add((true, 'Connected — codeview has its own device token'));
     if (_rememberPassword) await _gp.rememberPassword(password);
-    if (_importPcs && widget.onImportPcs != null) {
-      await _importWith(
-        GoProxyClient(
+    if (_importPcs) {
+      await _import(
+        session: GoProxyClient(
           adminUrl: result.connection.adminUrl,
           token: result.sessionToken,
         ),
-        password,
+        password: password,
       );
     }
     if (_useForAi) await _setupAi(result.connection);
     await _gp.refresh();
   });
 
-  Future<void> _importWith(GoProxyClient session, String? password) async {
-    try {
-      final plan = await widget.onImportPcs!(session, password);
-      _log.add((true, 'Remote PCs: ${plan.summary}'));
-    } on GoProxyException catch (e) {
-      _log.add((false, 'Remote PCs: ${e.message}'));
-    }
+  /// The choice shows its own progress.
+  Future<void> _import({GoProxyClient? session, String? password}) async {
+    final import = widget.onImportPcs;
+    if (import == null || !mounted) return;
+    final plan = await _whileIdle(
+      () => import(context, session: session, password: password),
+    );
+    if (plan != null) _log.add((true, 'Remote PCs: ${plan.summary}'));
   }
 
   Future<void> _setupAi(GoProxyConnection connection) async {
@@ -160,22 +166,12 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
     }
   }
 
-  /// Re-import with GoProxy's web login: the remembered admin password,
-  /// else asked (see [GoProxyController.withWeb]).
-  Future<void> _reimport() => _run(() async {
-    final plan = await _gp.withWeb(_askWhileIdle, widget.onImportPcs!);
-    if (plan != null) _log.add((true, 'Remote PCs: ${plan.summary}'));
-  });
-
-  /// The admin-password prompt, with the progress bar hidden while it is
-  /// open (nothing is running until the password is in).
-  Future<GoProxyPassword?> _askWhileIdle() async {
+  /// Something is open that waits for the user: nothing else runs, so the
+  /// progress bar is hidden.
+  Future<T> _whileIdle<T>(Future<T> Function() open) async {
     setState(() => _busy = false);
     try {
-      return await askGoProxyAdminPassword(
-        context,
-        username: _gp.connection.username,
-      );
+      return await open();
     } finally {
       if (mounted) setState(() => _busy = true);
     }
@@ -216,8 +212,8 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
   List<Widget> _form(ThemeData theme) => [
     Text(
       'Connect codeview to your GoProxy: accounts, limits, statistics and '
-      'sessions in the drawer, your Remote PCs\' opencode added '
-      'automatically, and AI editing through your own accounts.',
+      'sessions in the drawer, your Remote PCs as servers, and AI editing '
+      'through your own accounts.',
       style: theme.textTheme.bodyMedium,
     ),
     const SizedBox(height: 16),
@@ -268,10 +264,9 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
         contentPadding: EdgeInsets.zero,
         value: _importPcs,
         onChanged: (v) => setState(() => _importPcs = v ?? false),
-        title: const Text('Add my Remote PCs\' opencode'),
+        title: const Text('Add my Remote PCs'),
         subtitle: const Text(
-          'Each PC whose opencode web UI is on the network becomes a server '
-          'that signs in by itself.',
+          'You choose what becomes a server: opencode, DSH or a terminal.',
         ),
       ),
     CheckboxListTile(
@@ -338,8 +333,8 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
           key: 'goproxy-reimport',
           icon: Icons.computer_rounded,
           title: 'Import Remote PCs',
-          subtitle: 'Add or update the PCs\' opencode web UIs.',
-          onTap: _reimport,
+          subtitle: 'Choose which web UIs and terminals become servers.',
+          onTap: () => _run(_import),
         ),
       _action(
         key: 'goproxy-ai',

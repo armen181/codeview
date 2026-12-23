@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +9,7 @@ import 'package:codeview/data/server_store.dart';
 import 'package:codeview/goproxy/goproxy_connection.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/terminal_server.dart';
+import 'package:codeview/goproxy/ui/goproxy_screen.dart';
 import 'package:codeview/goproxy/ui/goproxy_settings_tab.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/screens/home_screen.dart';
@@ -301,6 +304,81 @@ void main() {
     expect(terminals(), hasLength(1));
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(minutes: 3));
+  });
+
+  group('"Show as server" on the terminal page', () {
+    /// GoProxy > PCs > Terminal, with the shell [id] running.
+    Future<FakeWebPage> openPage(WidgetTester tester, {String id = 'x'}) async {
+      await openMenu(tester);
+      await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('PCs').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('goproxy-terminal-m1')));
+      await tester.pumpAndSettle();
+      final page = terminals().last..ready();
+      await tester.pumpAndSettle();
+      page.opens(id: id);
+      await tester.pumpAndSettle();
+      return page;
+    }
+
+    List<Object?> shells() => [
+      for (final w in fake.writes)
+        if (w.contains('terminal-ticket'))
+          (jsonDecode(w.substring(w.indexOf('{'))) as Map)['terminal'],
+    ];
+
+    setUp(() {
+      fake.answers['GET /api/machines'] = (_) => {
+        'machines': [
+          {
+            'id': 'm1',
+            'name': 'Office',
+            'host': 'office',
+            'confirmed': true,
+            'status': {'online': true, 'checked': '2026-12-24T11:00:00Z'},
+          },
+        ],
+      };
+    });
+
+    testWidgets('adds it, shows it, and goes on in the same shell', (
+      tester,
+    ) async {
+      await home(tester, [a]);
+      final page = await openPage(tester);
+      await tester.tap(find.byKey(const Key('terminal-as-server')));
+      await tester.pumpAndSettle();
+      expect(find.byType(GoProxyScreen), findsNothing);
+      expect(page.gone, isTrue);
+      // Nobody typed in it: leaving the page would have ended it.
+      expect(page.scripts.where((s) => s.startsWith('cvClose')), isEmpty);
+      expect((await store.load()).map((s) => s.id), ['a', shell.id]);
+      await connect(tester);
+      expect(shells(), [null, 'x']);
+      expect(find.text('Connected to Office · Terminal'), findsOneWidget);
+      // On its own page in the list there is nothing to add.
+      expect(find.byKey(const Key('terminal-as-server')), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 1));
+    });
+
+    testWidgets('it is in the list already, with another shell: takes this '
+        'one', (tester) async {
+      await home(tester, [a, shell]);
+      await goTo(tester, shell.id);
+      final before = await connect(tester);
+      await openPage(tester, id: 'y');
+      await tester.tap(find.byKey(const Key('terminal-as-server')));
+      await tester.pumpAndSettle();
+      expect(before.gone, isTrue);
+      expect((await store.load()), hasLength(2));
+      await connect(tester);
+      expect(shells().last, 'y');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 1));
+    });
   });
 
   group('dictation', () {

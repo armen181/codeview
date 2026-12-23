@@ -144,14 +144,19 @@ Future<_Busy?> _askBusy(
   return (lines: lines, news: news);
 }
 
+/// Makes the terminal of [machine] a server of codeview's list and shows it,
+/// with the kept shell [terminal] ('' = none).
+typedef TerminalAsServer = void Function(GpMachine machine, String terminal);
+
 /// Opens a terminal on [m]: the kept one with the id [terminal], or a new one
 /// ('').
 Future<void> openTerminal(
   BuildContext context,
   GoProxyController gp,
   GpMachine m,
-  String terminal,
-) async {
+  String terminal, {
+  TerminalAsServer? asServer,
+}) async {
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => TerminalPage(
@@ -159,6 +164,7 @@ Future<void> openTerminal(
         machineId: m.id,
         label: '${m.user.isEmpty ? '' : '${m.user}@'}${m.host}',
         terminal: terminal,
+        onShowAsServer: asServer == null ? null : (id) => asServer(m, id),
       ),
     ),
   );
@@ -180,12 +186,20 @@ class PcListTab extends StatefulWidget {
     required this.controller,
     required this.onOpenPc,
     this.onImportPcs,
+    this.onRefreshPc,
+    this.onTerminalAsServer,
     this.onOpenDsh,
   });
 
   final GoProxyController controller;
   final Future<void> Function(GpMachine machine) onOpenPc;
+
+  /// Lets the user choose what becomes a server; says what became of it.
   final Future<String?> Function()? onImportPcs;
+
+  /// See [PcPage.onRefreshPc].
+  final Future<String?> Function(GpMachine machine)? onRefreshPc;
+  final TerminalAsServer? onTerminalAsServer;
 
   /// Opens the PC's DSH web UI in codeview (importing it first when needed).
   final Future<void> Function(GpMachine machine)? onOpenDsh;
@@ -271,7 +285,8 @@ class _PcListTabState extends State<PcListTab> with GpWhileShown {
           machineId: m.id,
           onOpenPc: widget.onOpenPc,
           onOpenDsh: widget.onOpenDsh,
-          onImportPcs: widget.onImportPcs,
+          onRefreshPc: widget.onRefreshPc,
+          onTerminalAsServer: widget.onTerminalAsServer,
         ),
       ),
     );
@@ -408,7 +423,7 @@ class _PcListTabState extends State<PcListTab> with GpWhileShown {
                     }
                   },
                   icon: const Icon(Icons.download_rounded),
-                  label: const Text('Add / update all in codeview'),
+                  label: const Text('Import to codeview'),
                 ),
               ),
             if (machines != null && machines.any((m) => m.confirmed))
@@ -507,6 +522,7 @@ class _PcListTabState extends State<PcListTab> with GpWhileShown {
                                         _gp,
                                         m,
                                         m.lastTerminal,
+                                        asServer: widget.onTerminalAsServer,
                                       );
                                       await _load();
                                     }
@@ -571,7 +587,8 @@ class PcPage extends StatefulWidget {
     required this.machineId,
     required this.onOpenPc,
     this.onOpenDsh,
-    this.onImportPcs,
+    this.onRefreshPc,
+    this.onTerminalAsServer,
     this.jobPollEvery = const Duration(seconds: 3),
   });
 
@@ -584,7 +601,11 @@ class PcPage extends StatefulWidget {
 
   /// Re-imports the Remote PCs into codeview (after DSH setup or restart,
   /// so the drawer has the DSH server); returns a summary.
-  final Future<String?> Function()? onImportPcs;
+
+  /// An action changed where the PC's web UIs are: updates what codeview has
+  /// of them already; says what became of it (null: nothing to say).
+  final Future<String?> Function(GpMachine machine)? onRefreshPc;
+  final TerminalAsServer? onTerminalAsServer;
   final Duration jobPollEvery;
 
   @override
@@ -615,9 +636,9 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
   static const _jobFailsMax = 5;
   bool get _jobLost => _jobFails >= _jobFailsMax;
 
-  /// The running job changes where DSH's web UI is: re-import when it
-  /// finishes well.
-  bool _importAfterJob = false;
+  /// The running job changes where DSH's web UI is: codeview's server
+  /// follows when it finishes well.
+  bool _refreshAfterJob = false;
 
   // Models section.
   GpMachineModels? _models;
@@ -777,7 +798,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
     Future<String> Function(GoProxyClient web, String? password, bool idle)
     start, {
     String? label,
-    bool importAfter = false,
+    bool refreshAfter = false,
     bool canWait = true,
   }) async {
     if (_busy) {
@@ -802,21 +823,21 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
       return;
     }
     _showJobCard();
-    await _follow(jobId, action, name, importAfter: importAfter);
+    await _follow(jobId, action, name, refreshAfter: refreshAfter);
   }
 
   Future<void> _follow(
     String jobId,
     String action,
     String label, {
-    bool importAfter = false,
+    bool refreshAfter = false,
   }) async {
     setState(() {
       _jobId = jobId;
       _jobAction = action;
       _jobLabel = label;
       _job = null;
-      _importAfterJob = importAfter;
+      _refreshAfterJob = refreshAfter;
     });
     await _readJob();
   }
@@ -901,7 +922,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
         job.id,
         job.action,
         _jobs[job.action]?.$1 ?? job.action,
-        importAfter: job.action.startsWith('dsh-'),
+        refreshAfter: job.action.startsWith('dsh-'),
       );
     }
     await _load();
@@ -1010,8 +1031,8 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
       job.ok ? '$_jobLabel finished.' : '$_jobLabel failed: ${job.error}',
     );
     final savedModels = job.ok && _jobAction == 'models';
-    final import = job.ok && _importAfterJob;
-    _importAfterJob = false;
+    final refresh = job.ok && _refreshAfterJob;
+    _refreshAfterJob = false;
     try {
       await _gp.withWeb(
         () async => null,
@@ -1026,8 +1047,9 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
     // Ticks that are not saved yet stay.
     if (_models != null && (savedModels || !_modelsDirty)) await _loadModels();
     _gp.refresh();
-    if (!import || !mounted || widget.onImportPcs == null) return;
-    final summary = await widget.onImportPcs!();
+    final machine = _m;
+    if (!refresh || !mounted || machine == null) return;
+    final summary = await widget.onRefreshPc?.call(machine);
     if (summary != null && mounted) gpSnack(context, summary);
   }
 
@@ -1204,7 +1226,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
           },
         );
       },
-      importAfter: true,
+      refreshAfter: true,
     );
   }
 
@@ -1212,7 +1234,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
     String action,
     String label, {
     String? confirm,
-    bool importAfter = false,
+    bool refreshAfter = false,
   }) async {
     if (confirm != null &&
         !await gpConfirm(
@@ -1234,7 +1256,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
         action,
         body: {if (idle) 'whenIdle': true},
       ),
-      importAfter: importAfter,
+      refreshAfter: refreshAfter,
     );
   }
 
@@ -1557,7 +1579,13 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
   }
 
   Future<void> _terminal(GpMachine m, String id) async {
-    await openTerminal(context, _gp, m, id);
+    await openTerminal(
+      context,
+      _gp,
+      m,
+      id,
+      asServer: widget.onTerminalAsServer,
+    );
     await _load();
   }
 
@@ -1944,8 +1972,11 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
               OutlinedButton(
                 key: const Key('goproxy-pc-dsh-update'),
                 onPressed: usable
-                    ? () =>
-                          _single('dsh-update', 'Update DSH', importAfter: true)
+                    ? () => _single(
+                        'dsh-update',
+                        'Update DSH',
+                        refreshAfter: true,
+                      )
                     : null,
                 child: const Text('Update DSH'),
               ),
@@ -1956,7 +1987,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
                       ? () => _single(
                           'dsh-rollback',
                           'Change to DSH $back',
-                          importAfter: true,
+                          refreshAfter: true,
                           confirm:
                               'DSH changes from ${m.dshVersion} to $back and '
                               'its web UI restarts. '
@@ -1974,7 +2005,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
                     ? () => _single(
                         'dsh-restart',
                         'Restart web UI',
-                        importAfter: true,
+                        refreshAfter: true,
                       )
                     : null,
                 child: const Text('Restart web UI'),

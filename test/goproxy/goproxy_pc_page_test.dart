@@ -305,7 +305,8 @@ void main() {
   Future<void> pumpPage(
     WidgetTester tester, {
     Future<void> Function(GpMachine machine)? onOpenDsh,
-    Future<String?> Function()? onImportPcs,
+    Future<String?> Function(GpMachine machine)? onRefreshPc,
+    TerminalAsServer? onTerminalAsServer,
   }) async {
     tester.view.physicalSize = const Size(1080, 2600);
     tester.view.devicePixelRatio = 2.6;
@@ -323,7 +324,8 @@ void main() {
                       machineId: 'm1',
                       onOpenPc: (_) async {},
                       onOpenDsh: onOpenDsh,
-                      onImportPcs: onImportPcs,
+                      onRefreshPc: onRefreshPc,
+                      onTerminalAsServer: onTerminalAsServer,
                       jobPollEvery: const Duration(milliseconds: 100),
                     ),
                   ),
@@ -1024,23 +1026,26 @@ void main() {
       expect(fake.calls, contains('mcp [m2] admin=adminpw'));
     });
 
-    testWidgets('successful dsh-setup job imports the PCs', (tester) async {
-      var imports = 0;
-      await pumpPage(
-        tester,
-        onImportPcs: () async {
-          imports++;
-          return 'added Office · DSH';
-        },
-      );
-      await tapKey(tester, 'goproxy-pc-dsh-setup');
-      await startDialog(tester);
-      await enterAdminPassword(tester, 'adminpw');
-      await tester.pump(const Duration(milliseconds: 150));
-      await tester.pumpAndSettle();
-      expect(imports, 1);
-      expect(find.text('added Office · DSH'), findsOneWidget);
-    });
+    testWidgets(
+      'successful dsh-setup job updates what codeview has of the PC',
+      (tester) async {
+        final refreshed = <String>[];
+        await pumpPage(
+          tester,
+          onRefreshPc: (machine) async {
+            refreshed.add(machine.id);
+            return 'updated Office · DSH';
+          },
+        );
+        await tapKey(tester, 'goproxy-pc-dsh-setup');
+        await startDialog(tester);
+        await enterAdminPassword(tester, 'adminpw');
+        await tester.pump(const Duration(milliseconds: 150));
+        await tester.pumpAndSettle();
+        expect(refreshed, ['m1']);
+        expect(find.text('updated Office · DSH'), findsOneWidget);
+      },
+    );
 
     testWidgets('Disconnect asks first', (tester) async {
       _dshStatus = {..._dshInstalled, 'dshConnected': true};

@@ -28,6 +28,8 @@ class GoProxyScreen extends StatefulWidget {
     required this.controller,
     required this.onOpenPc,
     this.onImportPcs,
+    this.onRefreshPc,
+    this.onTerminalAsServer,
     this.onOpenDsh,
     this.onOpenWebUi,
     this.onOpenUrl,
@@ -38,8 +40,12 @@ class GoProxyScreen extends StatefulWidget {
   /// Opens a Remote PC's opencode web UI in codeview.
   final Future<void> Function(GpMachine machine) onOpenPc;
 
-  /// Imports / updates every PC (asks the admin password itself).
+  /// Lets the user choose which PCs' web UIs and terminals become servers.
   final Future<String?> Function()? onImportPcs;
+
+  /// See [PcPage.onRefreshPc].
+  final Future<String?> Function(GpMachine machine)? onRefreshPc;
+  final TerminalAsServer? onTerminalAsServer;
 
   /// Opens a PC's DSH web UI in codeview (importing it first when needed).
   final Future<void> Function(GpMachine machine)? onOpenDsh;
@@ -168,6 +174,8 @@ class _GoProxyScreenState extends State<GoProxyScreen>
               controller: _gp,
               onOpenPc: widget.onOpenPc,
               onImportPcs: widget.onImportPcs,
+              onRefreshPc: widget.onRefreshPc,
+              onTerminalAsServer: widget.onTerminalAsServer,
               onOpenDsh: widget.onOpenDsh,
             ),
             _MoreTab(

@@ -59,6 +59,12 @@ GpMachine _dshPc(
   dshLocalOnly: localOnly,
 );
 
+/// The web UIs of [pcs], whether they can be opened or not.
+List<PcImportItem> _webUis(List<GpMachine> pcs) => [
+  for (final i in pcImportItems(pcs, const []))
+    if (i.kind != PcImportKind.terminal) i,
+];
+
 class _DshGoProxy extends GoProxyClient {
   _DshGoProxy(this.pcs) : super(adminUrl: 'http://gp');
 
@@ -83,7 +89,8 @@ void main() {
   test('openable PCs become OpenCode servers with their password', () {
     final plan = planPcImport(
       existing: const [],
-      machines: [_pc('m1', 'Office PC', '192.168.1.30')],
+      chosen: _webUis([_pc('m1', 'Office PC', '192.168.1.30')]),
+      adminUrl: 'http://gp:4881',
       passwords: {'m1': 'Abc123'},
     );
     final server = plan.servers.single;
@@ -106,7 +113,8 @@ void main() {
     );
     final plan = planPcImport(
       existing: const [mine],
-      machines: [_pc('m1', 'Office PC', '192.168.1.30')],
+      chosen: _webUis([_pc('m1', 'Office PC', '192.168.1.30')]),
+      adminUrl: 'http://gp:4881',
       passwords: {'m1': 'new'},
     );
     expect(plan.servers, hasLength(1));
@@ -127,7 +135,8 @@ void main() {
     );
     final plan = planPcImport(
       existing: const [imported],
-      machines: [_pc('m1', 'Office PC', '192.168.1.44')],
+      chosen: _webUis([_pc('m1', 'Office PC', '192.168.1.44')]),
+      adminUrl: 'http://gp:4881',
       passwords: {'m1': 'p'},
     );
     expect(plan.servers.single.url, 'http://192.168.1.44:49374');
@@ -143,7 +152,8 @@ void main() {
     );
     final plan = planPcImport(
       existing: const [imported],
-      machines: [_pc('m1', 'Office PC', '192.168.1.30')],
+      chosen: _webUis([_pc('m1', 'Office PC', '192.168.1.30')]),
+      adminUrl: 'http://gp:4881',
       passwords: {'m1': 'p'},
     );
     expect(plan.added, isEmpty);
@@ -151,7 +161,8 @@ void main() {
     expect(plan.unchanged, ['Office PC']);
   });
 
-  test('every skipped PC says why; other servers stay untouched', () {
+  test('an opencode without a password is skipped, and says so; other servers '
+      'stay untouched', () {
     const other = Server(
       id: 'k',
       name: 'VS Code',
@@ -160,20 +171,163 @@ void main() {
     );
     final plan = planPcImport(
       existing: const [other],
-      machines: [
-        _pc('m1', 'Off', '10.0.0.1', online: false, openable: false),
-        _pc('m2', 'Local only', '10.0.0.2', openable: false),
-        _pc('m3', 'No opencode', '10.0.0.3', opencode: '', openable: false),
-        _pc('m4', 'No password', '10.0.0.4'),
-      ],
-      passwords: const {},
+      chosen: _webUis([_pc('m4', 'No password', '10.0.0.4')]),
+      adminUrl: 'http://gp:4881',
     );
     expect(plan.servers, [other]);
-    expect(plan.skipped, {
-      'Off': 'offline',
-      'Local only': 'web UI not on the local network',
-      'No opencode': 'opencode not installed',
-      'No password': 'no web UI password set',
+    expect(plan.skipped, {'No password': 'no web UI password set'});
+  });
+
+  group('what there is to choose from', () {
+    List<String> offered(List<GpMachine> pcs, [List<Server> have = const []]) =>
+        [
+          for (final i in pcImportItems(pcs, have))
+            '${i.machine.name} ${i.kind.name}'
+                '${i.problem.isEmpty ? '' : ': ${i.problem}'}'
+                '${i.present ? ' (there)' : ''}',
+        ];
+
+    test('each web UI and a terminal, with the reason why not', () {
+      expect(
+        offered([
+          _pc('m1', 'Both', '192.0.2.5', dsh: '0.3', dshListen: '192.0.2.5:1'),
+          _pc('m2', 'Local', '192.0.2.6', openable: false),
+          _dshPc('m3', 'Off', '192.0.2.7', listen: ':'),
+          _pc('m4', 'Bare', '192.0.2.8', opencode: '', openable: false),
+        ]),
+        [
+          'Both opencode',
+          'Both dsh',
+          'Both terminal',
+          'Local opencode: web UI not on the local network',
+          'Local terminal',
+          'Off dsh: web UI not running',
+          'Off terminal',
+          'Bare terminal',
+        ],
+      );
+    });
+
+    test('nothing of a PC nobody reaches, and why', () {
+      final off = _pc('m1', 'Off', '192.0.2.5', online: false);
+      const neu = GpMachine(
+        id: 'm2',
+        name: 'New',
+        host: '192.0.2.6',
+        confirmed: true,
+        hostKeyChanged: false,
+        online: false,
+        connected: false,
+        webUiHost: '',
+        webUiPort: 0,
+        webUiOn: false,
+        opencodeVersion: '',
+      );
+      const strange = GpMachine(
+        id: 'm3',
+        name: 'Strange',
+        host: '192.0.2.7',
+        confirmed: true,
+        hostKeyChanged: true,
+        online: true,
+        connected: true,
+        webUiHost: '0.0.0.0',
+        webUiPort: 1,
+        webUiOn: true,
+        opencodeVersion: '2.5.3',
+      );
+      expect(offered([off, neu, strange]), isEmpty);
+      expect([off, neu, strange].map(pcImportProblem), [
+        'offline',
+        'never checked',
+        'host key not confirmed',
+      ]);
+    });
+
+    test('what codeview has: by its id, or added by hand at that address', () {
+      const servers = [
+        Server(id: 'mine', name: 'x', url: 'http://192.0.2.5:49374/'),
+        Server(
+          id: 'goproxy-dsh-m2',
+          name: 'moved',
+          url: 'http://192.0.2.99:1/',
+          type: ServerType.dsh,
+        ),
+        Server(
+          id: 'goproxy-terminal-m2',
+          name: 't',
+          url: 'http://old:4881',
+          type: ServerType.terminal,
+        ),
+      ];
+      expect(
+        offered([
+          _pc('m1', 'One', '192.0.2.5'),
+          _dshPc('m2', 'Two', '192.0.2.6'),
+        ], servers),
+        [
+          'One opencode (there)',
+          'One terminal',
+          'Two dsh (there)',
+          'Two terminal (there)',
+        ],
+      );
+    });
+
+    test('only opencode, and a DSH behind GoProxy, take its web login', () {
+      bool web(GpMachine m, PcImportKind kind) =>
+          PcImportItem(machine: m, kind: kind).needsWeb;
+      final pc = _pc('m1', 'One', '192.0.2.5');
+      expect(web(pc, PcImportKind.opencode), isTrue);
+      expect(web(pc, PcImportKind.terminal), isFalse);
+      expect(web(_dshPc('a', 'A', '192.0.2.5'), PcImportKind.dsh), isFalse);
+      expect(
+        web(_dshPc('a', 'A', '192.0.2.5', localOnly: true), PcImportKind.dsh),
+        isTrue,
+      );
+    });
+  });
+
+  group('terminals', () {
+    List<PcImportItem> terminals(List<String> ids) => [
+      for (final id in ids)
+        PcImportItem(
+          machine: _pc(id, 'PC $id', '192.0.2.5'),
+          kind: PcImportKind.terminal,
+        ),
+    ];
+
+    test('one per PC, although all have the address of GoProxy', () {
+      final plan = planPcImport(
+        existing: const [],
+        chosen: terminals(['a', 'b']),
+        adminUrl: 'http://gp:4881',
+      );
+      expect(plan.added, ['PC a · Terminal', 'PC b · Terminal']);
+      expect(plan.servers.map((s) => (s.id, s.url, s.type, s.password)), [
+        ('goproxy-terminal-a', 'http://gp:4881', ServerType.terminal, null),
+        ('goproxy-terminal-b', 'http://gp:4881', ServerType.terminal, null),
+      ]);
+      final again = planPcImport(
+        existing: [plan.servers.first.copyWith(name: 'Mine')],
+        chosen: terminals(['a', 'b']),
+        adminUrl: 'http://gp:4881',
+      );
+      expect(again.servers.map((s) => s.name), ['Mine', 'PC b · Terminal']);
+      expect(again.unchanged, ['Mine']);
+    });
+
+    test('they need no password and no web login', () async {
+      final gp = _DshGoProxy(const [])
+        ..error = const GoProxyException(403, 'web login needed');
+      final plan = await importFromGoProxy(
+        session: gp,
+        chosen: terminals(['a']),
+        existing: () => const [],
+        adminUrl: 'http://gp:4881',
+      );
+      expect(plan.added, ['PC a · Terminal']);
+      expect(gp.opened, isEmpty);
     });
   });
 
@@ -181,7 +335,8 @@ void main() {
     test('adds a DSH server per openable DSH', () {
       final plan = planPcImport(
         existing: const [],
-        machines: [_dshPc('pc1', 'PC1', '192.0.2.5')],
+        chosen: _webUis([_dshPc('pc1', 'PC1', '192.0.2.5')]),
+        adminUrl: 'http://gp:4881',
         passwords: const {},
       );
       final server = plan.servers.single;
@@ -215,7 +370,8 @@ void main() {
       );
       final plan = planPcImport(
         existing: const [],
-        machines: [pc],
+        chosen: _webUis([pc]),
+        adminUrl: 'http://gp:4881',
         passwords: {'pc1': 'Abc123'},
       );
       expect(plan.servers.map((s) => s.id), ['goproxy-pc1', 'goproxy-dsh-pc1']);
@@ -233,7 +389,8 @@ void main() {
       );
       final plan = planPcImport(
         existing: const [mine],
-        machines: [_dshPc('pc1', 'PC1', '192.0.2.5')],
+        chosen: _webUis([_dshPc('pc1', 'PC1', '192.0.2.5')]),
+        adminUrl: 'http://gp:4881',
         passwords: const {},
       );
       expect(plan.servers, hasLength(1));
@@ -254,7 +411,8 @@ void main() {
       );
       final plan = planPcImport(
         existing: const [opencode],
-        machines: [_dshPc('pc1', 'PC1', '192.0.2.5')],
+        chosen: _webUis([_dshPc('pc1', 'PC1', '192.0.2.5')]),
+        adminUrl: 'http://gp:4881',
         passwords: const {},
       );
       expect(plan.servers, hasLength(2));
@@ -270,7 +428,10 @@ void main() {
       );
       final plan = planPcImport(
         existing: const [old],
-        machines: [_dshPc('pc1', 'PC1', '192.0.2.9', listen: '192.0.2.9:3090')],
+        chosen: _webUis([
+          _dshPc('pc1', 'PC1', '192.0.2.9', listen: '192.0.2.9:3090'),
+        ]),
+        adminUrl: 'http://gp:4881',
         passwords: const {},
       );
       expect(plan.servers.single.url, 'http://192.0.2.9:3090/');
@@ -285,8 +446,10 @@ void main() {
         _dshPc('b', 'Loop', '192.0.2.6', listen: '127.0.0.1:3080'),
         _dshPc('c', 'Firewall', '192.0.2.7', webOn: false),
       ]);
-      final plan = await importGoProxyPcs(
+      final plan = await importFromGoProxy(
         session: gp,
+        chosen: _webUis(gp.pcs),
+        adminUrl: 'http://gp:4881',
         existing: () => const [
           Server(
             id: 'goproxy-dsh-a',
@@ -317,7 +480,12 @@ void main() {
       final gp = _DshGoProxy([_dshPc('b', 'Loop', '192.0.2.6', webOn: false)])
         // Asking the PCs takes seconds; meanwhile a server is renamed.
         ..onOpen = () => servers = [mine.copyWith(name: 'Renamed')];
-      final plan = await importGoProxyPcs(session: gp, existing: () => servers);
+      final plan = await importFromGoProxy(
+        session: gp,
+        chosen: _webUis(gp.pcs),
+        adminUrl: 'http://gp:4881',
+        existing: () => servers,
+      );
       expect(plan.servers.map((s) => s.name), ['Renamed', 'Loop · DSH']);
     });
 
@@ -328,8 +496,10 @@ void main() {
       ]);
       Future<Map<String, String>> skipped(GoProxyException e) async {
         gp.error = e;
-        return (await importGoProxyPcs(
+        return (await importFromGoProxy(
           session: gp,
+          chosen: _webUis(gp.pcs),
+          adminUrl: 'http://gp:4881',
           existing: () => const [],
         )).skipped;
       }
@@ -353,7 +523,8 @@ void main() {
     test('PC without DSH adds nothing for DSH', () {
       final plan = planPcImport(
         existing: const [],
-        machines: [_pc('m1', 'Office PC', '192.168.1.30')],
+        chosen: _webUis([_pc('m1', 'Office PC', '192.168.1.30')]),
+        adminUrl: 'http://gp:4881',
         passwords: {'m1': 'Abc123'},
       );
       expect(plan.servers.map((s) => s.type), [ServerType.opencode]);

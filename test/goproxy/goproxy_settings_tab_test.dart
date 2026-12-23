@@ -81,7 +81,7 @@ void main() {
 
   testWidgets('connect: one login, PCs imported with the fresh session, AI '
       'editing configured; only the device token is kept', (tester) async {
-    String? sentPassword, importSession, aiFor;
+    String? sentPassword, importSession, importPassword, aiFor;
     await pump(
       tester,
       GoProxySettingsTab(
@@ -101,8 +101,11 @@ void main() {
                 sessionToken: 'sess',
               );
             },
-        onImportPcs: (session, adminPassword) async {
-          importSession = session.token;
+        onImportPcs: (context, {session, password}) async {
+          importSession = session?.token;
+          importPassword = password;
+          // The user chooses now: nothing else runs.
+          expect(find.byType(LinearProgressIndicator), findsNothing);
           return _plan();
         },
         configureAi: (connection) async {
@@ -121,7 +124,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(sentPassword, 'pw');
-    expect(importSession, 'sess');
+    expect((importSession, importPassword), ('sess', 'pw'));
     expect(aiFor, 'http://192.168.1.20:4880');
     expect((await store.loadGoProxy()).deviceToken, 'gpx_1');
     expect(find.textContaining('added Office PC'), findsOneWidget);
@@ -146,7 +149,7 @@ void main() {
               connection: _conn,
               sessionToken: 'sess',
             ),
-        onImportPcs: (session, adminPassword) async {
+        onImportPcs: (context, {session, password}) async {
           imported = true;
           return _plan();
         },
@@ -208,53 +211,33 @@ void main() {
     expect(find.byKey(const Key('goproxy-connect')), findsOneWidget);
   });
 
-  testWidgets('connected: re-import asks the admin password, logs in once; '
-      'only kept when remembered', (tester) async {
-    final vault = _MemoryVault();
-    String? loginUser, loginPassword, importPassword, importSession;
-    controller = GoProxyController(
-      store: store,
-      clientFor: (_) => client,
-      vault: vault,
-      login: (adminUrl, username, password) async {
-        loginUser = username;
-        loginPassword = password;
-        return const GoProxyLogin(token: 'sess2', mustChangePassword: false);
-      },
-    );
+  testWidgets('connected: "Import Remote PCs" lets the user choose, and says '
+      'what came of it', (tester) async {
+    final sessions = <GoProxyClient?>[];
+    PcImportPlan? plan;
     await store.setGoProxy(_conn);
     await controller.load();
     await pump(
       tester,
       GoProxySettingsTab(
         controller: controller,
-        onImportPcs: (session, adminPassword) async {
-          importSession = session.token;
-          importPassword = adminPassword;
-          return _plan();
+        onImportPcs: (context, {session, password}) async {
+          sessions.add(session);
+          return plan;
         },
       ),
     );
-    await tester.tap(find.byKey(const Key('goproxy-reimport')));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const Key('goproxy-admin-password')),
-      'pw2',
-    );
-    await tester.tap(find.byKey(const Key('goproxy-admin-password-remember')));
-    await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
-    await tester.pumpAndSettle();
-    expect(loginUser, 'admin');
-    expect(loginPassword, 'pw2');
-    expect(importSession, 'sess2');
-    expect(importPassword, 'pw2');
+    Future<void> import() async {
+      await tester.tap(find.byKey(const Key('goproxy-reimport')));
+      await tester.pumpAndSettle();
+    }
+
+    await import();
+    expect(sessions, [null]); // it signs in itself, when it has to
+    expect(find.textContaining('Remote PCs:'), findsNothing); // cancelled
+    plan = _plan();
+    await import();
     expect(find.textContaining('added Office PC'), findsOneWidget);
-    expect(vault.saved, isNull); // "Remember" was unticked
-    final prefs = await SharedPreferences.getInstance();
-    expect(
-      prefs.getKeys().map(prefs.get).whereType<String>(),
-      isNot(contains('pw2')),
-    );
   });
 
   testWidgets('connect remembers the admin password (encrypted) when ticked; '

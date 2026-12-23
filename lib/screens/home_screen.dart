@@ -23,6 +23,7 @@ import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/terminal_server.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_screen.dart';
+import 'package:codeview/goproxy/ui/pc_import_sheet.dart';
 import 'package:codeview/goproxy/ui/terminal_page.dart';
 import 'package:codeview/models/bookmark.dart';
 import 'package:codeview/models/server_match.dart';
@@ -286,6 +287,9 @@ class _HomeScreenState extends State<HomeScreen>
   /// An address to open in a server's page when it is created next (a
   /// bookmark or link into a page that does not exist yet).
   final Map<String, Uri> _startUrls = {};
+
+  /// The same for a terminal: the kept shell to go on with.
+  final Map<String, String> _startShells = {};
 
   /// Which servers answer (server id → yes/no), asked only while the menu
   /// is open. Missing: not known.
@@ -556,6 +560,7 @@ class _HomeScreenState extends State<HomeScreen>
     _direct.removeWhere((id, _) => !ids.contains(id));
     _answering.removeWhere((id, _) => !ids.contains(id));
     _startUrls.removeWhere((id, _) => !ids.contains(id));
+    _startShells.removeWhere((id, _) => !ids.contains(id));
     if (_activeServer?.id != before) {
       _activeChanged(banner: banner);
     } else {
@@ -2230,7 +2235,11 @@ class _HomeScreenState extends State<HomeScreen>
           controller: _goProxy,
           onOpenPc: (machine) => _openGoProxyPc(routeContext, machine),
           onOpenDsh: (machine) => _openGoProxyDsh(routeContext, machine),
-          onImportPcs: () => _importGoProxyPcsInteractive(routeContext),
+          onImportPcs: () async =>
+              (await _chooseGoProxyImport(routeContext))?.summary,
+          onRefreshPc: (machine) => _refreshGoProxyPc(routeContext, machine),
+          onTerminalAsServer: (machine, shell) =>
+              _showTerminalAsServer(routeContext, machine, shell),
           onOpenWebUi: () {
             Navigator.of(routeContext).popUntil((r) => r.isFirst);
             _openUrl(_goProxy.connection.adminUrl);
@@ -2244,39 +2253,126 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  /// Merges GoProxy's Remote PCs into the servers (web [session] needed
-  /// to read the web UI passwords) and persists the result.
-  Future<PcImportPlan> _applyGoProxyImport(
-    GoProxyClient session,
-    String? adminPassword,
-  ) async {
-    final plan = await importGoProxyPcs(
+  /// The user chooses which of GoProxy's web UIs and terminals become servers.
+  /// [session] and [password]: from a login a moment ago. Null: nothing was
+  /// imported.
+  Future<PcImportPlan?> _chooseGoProxyImport(
+    BuildContext context, {
+    GoProxyClient? session,
+    String? password,
+  }) => showPcImportSheet(
+    context,
+    machines: () => (session ?? _goProxy.api).machines(),
+    existing: () => _servers,
+    import: (context, chosen) => _importFromGoProxy(
+      context,
+      chosen,
       session: session,
-      existing: () => _servers,
-      adminPassword: adminPassword,
-    );
-    if (!mounted) return plan;
+      password: password,
+    ),
+  );
+
+  /// Makes [chosen] servers, or updates them, and saves the list. Asks the
+  /// admin password only when GoProxy's web login is needed for them and
+  /// there is none (never stored here). Null: cancelled there.
+  Future<PcImportPlan?> _importFromGoProxy(
+    BuildContext context,
+    List<PcImportItem> chosen, {
+    GoProxyClient? session,
+    String? password,
+  }) async {
+    Future<PcImportPlan> run(GoProxyClient client, String? password) =>
+        importFromGoProxy(
+          session: client,
+          chosen: chosen,
+          existing: () => _servers,
+          adminUrl: _goProxy.connection.adminUrl,
+          adminPassword: password,
+        );
+    final plan = session != null
+        ? await run(session, password)
+        : !chosen.any((i) => i.needsWeb)
+        ? await run(_goProxy.api, null)
+        : await _goProxy.withWeb(
+            () => askGoProxyAdminPassword(
+              context,
+              username: _goProxy.connection.username,
+            ),
+            run,
+          );
+    if (plan == null || !mounted) return plan;
     _listChanged(plan.servers);
     await _persist();
     return plan;
   }
 
-  /// "Add / update all": imports with GoProxy's web session (asks the admin
-  /// password only when there is none, or GoProxy wants it again; never
-  /// stored). Returns a summary for a snackbar.
-  Future<String?> _importGoProxyPcsInteractive(BuildContext context) async {
+  /// "Open" on a Remote PC whose [kind] is not in codeview yet (or moved):
+  /// adds just that, and says what became of it.
+  Future<void> _importOne(
+    BuildContext context,
+    GpMachine machine,
+    PcImportKind kind,
+  ) async {
+    String? says;
     try {
-      final plan = await _goProxy.withWeb(
-        () => askGoProxyAdminPassword(
-          context,
-          username: _goProxy.connection.username,
-        ),
-        _applyGoProxyImport,
-      );
-      return plan?.summary;
+      final plan = await _importFromGoProxy(context, [
+        PcImportItem(machine: machine, kind: kind),
+      ]);
+      says = plan?.summary;
+    } on GoProxyException catch (e) {
+      says = e.message;
+    }
+    if (says == null || !context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(says)));
+  }
+
+  /// An action on [machine] may have moved its web UIs: codeview's servers of
+  /// it follow. Adds none. Null: nothing changed.
+  Future<String?> _refreshGoProxyPc(
+    BuildContext context,
+    GpMachine machine,
+  ) async {
+    final here = [
+      for (final i in pcImportItems([machine], _servers))
+        if (i.present && i.problem.isEmpty) i,
+    ];
+    if (here.isEmpty) return null;
+    try {
+      final plan = await _importFromGoProxy(context, here);
+      return plan == null || plan.updated.isEmpty && plan.skipped.isEmpty
+          ? null
+          : plan.summary;
     } on GoProxyException catch (e) {
       return e.message;
     }
+  }
+
+  /// "Show as server" on a terminal of [machine]: it becomes one, when it is
+  /// none yet, and goes on there in the same [shell].
+  void _showTerminalAsServer(
+    BuildContext context,
+    GpMachine machine,
+    String shell,
+  ) {
+    final id = terminalServerId(machine.id);
+    final server = _serverById(id);
+    if (shell.isNotEmpty) _startShells[id] = shell;
+    if (server == null) {
+      _listChanged([
+        ..._servers,
+        terminalServer(
+          machineId: machine.id,
+          pcName: machine.name,
+          adminUrl: _goProxy.connection.adminUrl,
+        ),
+      ]);
+      _persist();
+    } else if (shell.isNotEmpty && _terminalOf(server) != null) {
+      // It has another shell open, or had this one until it was opened there.
+      setState(() => _newPages([server]));
+    }
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    _goTo(_servers.indexWhere((s) => s.id == id));
   }
 
   int _serverIndexForPc(GpMachine machine) {
@@ -2311,20 +2407,15 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
-  /// "Open DSH" on a Remote PC: switch to its DSH server (importing the
-  /// PCs first when it is not in codeview yet, or when DSH now answers only
+  /// "Open DSH" on a Remote PC: switch to its DSH server (importing it
+  /// first when it is not in codeview yet, or when DSH now answers only
   /// on the PC itself and its server still has the PC's address).
   Future<void> _openGoProxyDsh(BuildContext context, GpMachine machine) async {
     bool usable(int i) =>
         i >= 0 && (machine.dshOpenable || isDshThroughGoProxy(_servers[i].url));
     var index = _serverIndexForDsh(machine);
     if (!usable(index)) {
-      final summary = await _importGoProxyPcsInteractive(context);
-      if (summary != null && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(summary)));
-      }
+      await _importOne(context, machine, PcImportKind.dsh);
       index = _serverIndexForDsh(machine);
       if (!usable(index)) return;
     }
@@ -2338,12 +2429,7 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _openGoProxyPc(BuildContext context, GpMachine machine) async {
     var index = _serverIndexForPc(machine);
     if (index < 0) {
-      final summary = await _importGoProxyPcsInteractive(context);
-      if (summary != null && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(summary)));
-      }
+      await _importOne(context, machine, PcImportKind.opencode);
       index = _serverIndexForPc(machine);
       if (index < 0) return;
     }
@@ -2362,7 +2448,7 @@ class _HomeScreenState extends State<HomeScreen>
           vpnController: _vpn,
           onVpnSwitch: _onVpnEnabledChanged,
           goProxy: _goProxy,
-          onGoProxyImport: _applyGoProxyImport,
+          onGoProxyImport: _chooseGoProxyImport,
           onOpenGoProxyWebUi: (url) {
             Navigator.of(context).pop();
             _openUrl(url);
@@ -2496,6 +2582,7 @@ class _HomeScreenState extends State<HomeScreen>
               controller: _goProxy,
               machineId: terminalMachineIdOf(server),
               label: server.name,
+              terminal: _startShells.remove(server.id) ?? '',
               inList: true,
               shown: index == _activeIndex,
               zoom: _zoomPercentFor(server),

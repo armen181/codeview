@@ -244,7 +244,7 @@ void main() {
     expect(stack.index, 1);
   });
 
-  testWidgets('Open DSH switches to the PC\'s DSH server, importing it first', (
+  testWidgets('Open DSH switches to the PC\'s DSH server, adding just that', (
     tester,
   ) async {
     fake.dsh = true;
@@ -259,17 +259,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('goproxy-open-dsh-m1')));
     await tester.pumpAndSettle();
-    // The import needs GoProxy's web login.
-    await tester.enterText(
-      find.byKey(const Key('goproxy-admin-password')),
-      'adminpw',
-    );
-    await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
-    await tester.pumpAndSettle();
+    // At its own address it needs no login of GoProxy.
+    expect(find.byKey(const Key('goproxy-admin-password')), findsNothing);
 
     expect(find.byType(GoProxyScreen), findsNothing);
     final saved = await serverStore.load();
-    final dsh = saved.singleWhere((s) => s.id == 'goproxy-dsh-m1');
+    expect(saved.map((s) => s.id), ['a', 'goproxy-dsh-m1']);
+    final dsh = saved.last;
     expect(dsh.type, ServerType.dsh);
     expect(dsh.url, 'http://192.168.1.30:3080/');
     // The DSH server is the visible one.
@@ -341,6 +337,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('goproxy-import-all')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pc-import-go')));
+    await tester.pumpAndSettle();
     await tester.enterText(
       find.byKey(const Key('goproxy-admin-password')),
       'adminpw',
@@ -356,6 +354,107 @@ void main() {
     expect(saved.single.id, 'goproxy-m1');
     expect(saved.single.password, 'web-ui-pw');
     expect(find.byKey(const ValueKey('webview-goproxy-m1')), findsOneWidget);
+  });
+
+  Future<void> openPcs(WidgetTester tester) async {
+    await _openDrawer(tester);
+    await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PCs').last);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> password(WidgetTester tester) async {
+    await tester.enterText(
+      find.byKey(const Key('goproxy-admin-password')),
+      'adminpw',
+    );
+    await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('"Open" on a PC adds its opencode, and nothing else', (
+    tester,
+  ) async {
+    fake.dsh = true;
+    await pumpHome(
+      tester,
+      servers: const [Server(id: 'a', name: 'A', url: 'http://a:1')],
+    );
+    await openPcs(tester);
+    await tester.tap(find.byKey(const Key('goproxy-open-pc-m1')));
+    await tester.pumpAndSettle();
+    await password(tester);
+    final saved = await serverStore.load();
+    expect(saved.map((s) => s.id), ['a', 'goproxy-m1']);
+    expect(saved.last.password, 'web-ui-pw');
+    final stack = tester.widget<IndexedStack>(find.byType(IndexedStack).first);
+    expect(stack.index, 1);
+  });
+
+  testWidgets('a chosen terminal is added without the password; the rest is '
+      'left out', (tester) async {
+    fake.dsh = true;
+    await pumpHome(
+      tester,
+      servers: const [Server(id: 'a', name: 'A', url: 'http://a:1')],
+    );
+    await openPcs(tester);
+    await tester.tap(find.byKey(const Key('goproxy-import-all')));
+    await tester.pumpAndSettle();
+    for (final id in ['goproxy-m1', 'goproxy-dsh-m1', 'goproxy-terminal-m1']) {
+      await tester.tap(find.byKey(Key('pc-import-$id')));
+      await tester.pump();
+    }
+    await tester.tap(find.byKey(const Key('pc-import-go')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('goproxy-admin-password')), findsNothing);
+    expect(find.text('added Office PC · Terminal'), findsOneWidget);
+    final saved = await serverStore.load();
+    expect(saved.map((s) => s.id), ['a', 'goproxy-terminal-m1']);
+    expect(saved.last.url, 'http://gp:4881');
+    expect(saved.last.type, ServerType.terminal);
+  });
+
+  testWidgets('what is there and has no tick stays as it is', (tester) async {
+    const mine = Server(
+      id: 'goproxy-m1',
+      name: 'Mine',
+      url: 'http://192.168.1.99:49374',
+      password: 'old',
+    );
+    fake.dsh = true;
+    await pumpHome(tester, servers: const [mine]);
+    await openPcs(tester);
+    await tester.tap(find.byKey(const Key('goproxy-import-all')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pc-import-goproxy-m1')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('pc-import-go')));
+    await tester.pumpAndSettle();
+    final saved = await serverStore.load();
+    expect(saved.map((s) => s.id), ['goproxy-m1', 'goproxy-dsh-m1']);
+    expect(saved.first.toJson(), mine.toJson());
+  });
+
+  testWidgets('after an action on a PC only what codeview has of it follows', (
+    tester,
+  ) async {
+    fake.dsh = true;
+    const mine = Server(
+      id: 'goproxy-dsh-m1',
+      name: 'My DSH',
+      url: 'http://192.168.1.99:3080/',
+      type: ServerType.dsh,
+    );
+    await pumpHome(tester, servers: const [mine]);
+    await openPcs(tester);
+    final screen = tester.widget<GoProxyScreen>(find.byType(GoProxyScreen));
+    final pc = (await fake.machines()).single;
+    expect(await screen.onRefreshPc!(pc), 'updated My DSH');
+    expect(await screen.onRefreshPc!(pc), isNull);
+    final saved = await serverStore.load();
+    expect(saved.single.url, 'http://192.168.1.30:3080/');
   });
 
   testWidgets('drawer: the active account\'s 5 h and 7 d usage on GoProxy', (

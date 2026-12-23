@@ -43,7 +43,7 @@ class StartView extends StatelessWidget {
                 const SizedBox(height: 8),
                 Text(
                   'Add an opencode, DSH or VS Code web UI to start browsing. '
-                  'With GoProxy, codeview takes over all your PCs at once.',
+                  'With GoProxy, you pick them from your PCs.',
                   style: theme.textTheme.bodyMedium,
                   textAlign: TextAlign.center,
                 ),
