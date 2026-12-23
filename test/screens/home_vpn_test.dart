@@ -12,6 +12,7 @@ import 'package:codeview/vpn/vpn_controller.dart';
 import 'package:codeview/vpn/vpn_notification.dart';
 
 import '../support/fake_vpn_engine.dart';
+import '../support/still_screen.dart';
 
 /// The VPN as the home screen drives it: dialing, dialing again, giving
 /// the reason of a failure, and following Settings.
@@ -22,6 +23,7 @@ void main() {
     String config = 'client\nremote 1.2.3.4',
     VPNStage stageAtStart = VPNStage.disconnected,
   }) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settings = SettingsStore();

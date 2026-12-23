@@ -33,7 +33,8 @@ phone (allow installing from your browser or file manager when Android asks).
 
 - Each server is a full-screen webview of its web UI, rendered exactly as
   served. Swipe right from the top area to open the server list, swipe at
-  the bottom to move to the next server.
+  the bottom to move to the next server: the page follows the finger, and a
+  short flick is enough. codeview opens with the server you left.
 - Server types: **opencode** (HTTP Basic login, filled in automatically),
   **DSH** (DeepSeek Harness; signs in with DSH's login link, renewed through
   GoProxy by itself), **VS Code / code-server** (password form login) and
@@ -43,7 +44,9 @@ phone (allow installing from your browser or file manager when Android asks).
   list: reload, PC mode (desktop layout), text size, and a strip with the
   VPN switch, GoProxy, the browser panel and Settings.
 - Links to other sites open as temporary tabs in the app, with a small
-  browser panel (back, forward, bookmarks, address field).
+  browser panel (back, forward, bookmarks, address field). Back (or ✕)
+  closes a tab and returns to the page it came from; *Undo* brings it back.
+  A link or bookmark to one of your servers opens on that server's page.
 - HTTPS: self-signed certificates are accepted only for local-network
   hosts and your configured servers; public sites keep full validation.
 
@@ -81,6 +84,9 @@ phone (allow installing from your browser or file manager when Android asks).
   fresh once it is up. While it is off, a PC that only answers through it
   shows a notice (with Turn VPN on) instead of its page. The VPN
   notification has a Disconnect button.
+- A lost connection is dialed again for as long as it takes, and at once
+  when you come back to codeview. Only a refused login or a refused
+  permission stops it; the pill at the top left says why when you tap it.
 
 ### GoProxy
 

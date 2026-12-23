@@ -66,10 +66,17 @@ void main() {
           store: store,
           settingsStore: settings,
           webViewBuilder: _fakeWebView,
+          serverProbe: (_) async => true, // nothing leaves the test
         ),
       ),
     );
     await tester.pumpAndSettle();
+  }
+
+  /// A VPN profile, switched off: the menu has its switch.
+  Future<void> withVpnProfile() async {
+    await settings.setVpnConfig('client\nremote 1.2.3.4');
+    await settings.setVpnEnabled(false);
   }
 
   testWidgets('servers take the room: ~10 one-line rows on the cover screen', (
@@ -93,6 +100,7 @@ void main() {
 
   testWidgets('order: header in the top band, servers, page tools, then '
       'VPN / GoProxy / Browser / Settings', (tester) async {
+    await withVpnProfile();
     _coverScreen(tester);
     await pump(tester, _servers(2));
     await _openDrawer(tester);
@@ -192,6 +200,7 @@ void main() {
   testWidgets('VPN is just its icon and the switch (state in the tooltip)', (
     tester,
   ) async {
+    await withVpnProfile();
     _coverScreen(tester);
     await settings.setVpnEnabled(false);
     await pump(tester, _servers(1));

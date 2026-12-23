@@ -76,7 +76,23 @@ flutter build apk --debug
   id|url): inappwebview 6.1.5 silently drops loadUrl on live views;
   recreation routes through the reliable first-load path. Cookies
   (sessions) survive in the shared jar.
-- Widget tests fake the webview via `HomeScreen.webViewBuilder`.
+- Widget tests fake the webview via `HomeScreen.webViewBuilder` and must
+  pass `serverProbe` when a VPN profile is set: the real one opens sockets.
+- The server list (home_screen): every change goes through `_setServers`,
+  which keeps the SHOWN server by id and forgets what belonged to removed
+  pages. Never set `_servers`/`_activeIndex` apart from it. Everything that
+  follows the shown page is in `_activeChanged`.
+- Pages are created one by one (`_live`, `_schedulePreload`): the shown one,
+  then its neighbours, a saved tab only when it is opened. Taking pages away
+  (VPN) resets this, so they come back the same way.
+- Switching pages (`lib/widgets/server_switch_controller.dart`): the next
+  page is a PICTURE that slides over the live one and fades out over the
+  real page. Pictures are taken only while nothing moves and no finger is
+  down (`takeScreenshot` draws the whole page on the UI thread; doing it at
+  the start of a swipe is what made it stutter). A new gesture during the
+  settling finishes the pending switch at once, it is never ignored.
+- Messages: `_showSnack` only. The home screen has two nested Scaffolds, so
+  messages show above the open menu.
 - AI Editing Assistant (Settings > AI Editing): when enabled and the
   OpenCode composer already contains text, dictated speech is treated as
   an EDITING INSTRUCTION — the existing text + instruction go to an LLM

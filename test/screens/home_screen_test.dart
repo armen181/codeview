@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:codeview/data/bookmarks_store.dart';
 import 'package:codeview/data/server_store.dart';
 import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/models/bookmark.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/platform/screen_awake.dart';
 import 'package:codeview/screens/home_screen.dart';
@@ -17,6 +18,7 @@ import 'package:codeview/widgets/debug_overlay.dart';
 import 'package:codeview/widgets/webview_controls.dart';
 
 import '../support/fake_vpn_engine.dart';
+import '../support/still_screen.dart';
 
 Widget fakeWebView(Server server, WebViewControls? controls) =>
     Container(key: ValueKey('webview-${server.id}'), color: Colors.blue);
@@ -227,6 +229,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5)); // the second page
 
       // Inactive IndexedStack children are kept offstage — find them anyway.
       expect(
@@ -1273,32 +1276,41 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Bookmark the current (active) server page. The drawer and the
-    // browser panel stay open throughout this test.
-    await _openDrawer(tester);
-    await tester.tap(find.byKey(const Key('browser-button')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-bookmarks')));
-    await tester.pumpAndSettle();
+    Future<void> openBookmarks() async {
+      await _openDrawer(tester);
+      if (find.byKey(const Key('browser-bookmarks')).evaluate().isEmpty) {
+        await tester.tap(find.byKey(const Key('browser-button')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const Key('browser-bookmarks')));
+      await tester.pumpAndSettle();
+    }
+
+    await openBookmarks();
     await tester.tap(find.byKey(const Key('bookmark-current')));
     await tester.pumpAndSettle();
-
     final saved = await bookmarksStore.load();
     expect(saved.single.url, 'http://a:1');
     expect(saved.single.name, 'a');
-
-    // Open the bookmark from the sheet -> a temporary tab appears.
-    await tester.tap(find.byKey(const Key('browser-bookmarks')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(Key('bookmark-http://a:1')));
+    await tester.tapAt(const Offset(780, 300)); // closes the drawer
     await tester.pumpAndSettle();
 
+    // A bookmark of a server's page opens there, any other one as a tab.
+    await openBookmarks();
+    await tester.tap(find.byKey(const Key('bookmark-http://a:1')));
+    await tester.pumpAndSettle();
+    expect(await store.load(), hasLength(1));
+    await bookmarksStore.save([
+      const Bookmark(name: 'Docs', url: 'http://docs:1'),
+    ]);
+    await openBookmarks();
+    await tester.tap(find.byKey(const Key('bookmark-http://docs:1')));
+    await tester.pumpAndSettle();
     final servers = await store.load();
-    expect(servers.where((s) => s.temporary).single.url, 'http://a:1');
+    expect(servers.where((s) => s.temporary).single.url, 'http://docs:1');
 
     // Deleting the bookmark works from the sheet too.
-    await tester.tap(find.byKey(const Key('browser-bookmarks')));
-    await tester.pumpAndSettle();
+    await openBookmarks();
     await tester.tap(find.byTooltip('Delete bookmark'));
     await tester.pumpAndSettle();
     expect(await bookmarksStore.load(), isEmpty);
@@ -1306,6 +1318,7 @@ void main() {
 
   testWidgets('vpn enabled + not connected holds server pages until the '
       'tunnel is up', (tester) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1365,6 +1378,7 @@ void main() {
 
   testWidgets("the VPN notification's Disconnect switches the VPN off like "
       'the drawer switch (no auto-reconnect)', (tester) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1417,6 +1431,7 @@ void main() {
   testWidgets('vpn switch off disables the pause and disconnects', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1468,6 +1483,7 @@ void main() {
 
   testWidgets('vpn indicator shows while connecting, hides 3s after '
       'connect, and returns on interruption', (tester) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1525,6 +1541,7 @@ void main() {
   testWidgets('vpn: stored credentials ride the unified connect path', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1559,6 +1576,7 @@ void main() {
   testWidgets('vpn: an engine-caused drop auto-reconnects with backoff', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1609,6 +1627,7 @@ void main() {
   testWidgets('vpn: user disconnect stops the auto-reconnect cycle', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1647,6 +1666,7 @@ void main() {
   testWidgets('vpn: a hung connect times out and releases the pages', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1739,6 +1759,7 @@ void main() {
 
   testWidgets('switching the VPN on holds the pages until it is up '
       '(no requests without the tunnel)', (tester) async {
+    stillScreen(tester);
     final (_, vpn) = await vpnHome(tester, vpnOn: false);
     expect(pages(), findsOneWidget);
 
@@ -1757,6 +1778,7 @@ void main() {
   testWidgets('a VPN drop holds the pages until the tunnel is back', (
     tester,
   ) async {
+    stillScreen(tester);
     final (_, vpn) = await vpnHome(tester, vpnOn: true);
     await tunnelUp(tester, vpn);
     expect(pages(), findsOneWidget);
@@ -1783,6 +1805,7 @@ void main() {
 
   testWidgets('a page still waiting after the tunnel is back from a drop, '
       'on a PC that answers, restarts codeview — once', (tester) async {
+    stillScreen(tester);
     var restarts = 0;
     final probed = <Uri>[];
     final (settingsStore, vpn) = await vpnHome(
@@ -1816,6 +1839,7 @@ void main() {
 
   testWidgets('no restart without a drop (the pages never ran without the '
       'tunnel)', (tester) async {
+    stillScreen(tester);
     var restarts = 0;
     final (_, vpn) = await vpnHome(
       tester,
@@ -1832,6 +1856,7 @@ void main() {
   testWidgets('no restart when the page loaded or the PC does not answer', (
     tester,
   ) async {
+    stillScreen(tester);
     var restarts = 0;
     var waiting = false;
     var answers = true;
@@ -1859,6 +1884,7 @@ void main() {
   testWidgets('in the background the restart waits until codeview is back', (
     tester,
   ) async {
+    stillScreen(tester);
     var restarts = 0;
     final (_, vpn) = await vpnHome(
       tester,
@@ -1887,6 +1913,7 @@ void main() {
 
   testWidgets('switching the VPN off removes the pages BEFORE the tunnel '
       'goes (no retries over the other network)', (tester) async {
+    stillScreen(tester);
     final (_, vpn) = await vpnHome(tester, vpnOn: true);
     await tunnelUp(tester, vpn);
     final engine = vpn.engine as FakeVpnEngine;
@@ -1911,6 +1938,7 @@ void main() {
       'a notice instead of its page — the page loads once it answers', (
     tester,
   ) async {
+    stillScreen(tester);
     var answers = false;
     await vpnHome(tester, vpnOn: false, serverProbe: (_) async => answers);
     expect(pages(), findsNothing);
@@ -1927,6 +1955,7 @@ void main() {
   testWidgets("the notice's Turn VPN on connects; the page comes fresh", (
     tester,
   ) async {
+    stillScreen(tester);
     final (settingsStore, vpn) = await vpnHome(
       tester,
       vpnOn: false,

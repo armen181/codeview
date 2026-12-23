@@ -24,6 +24,9 @@ const Map<String, String> kFallbackRecognitionLanguages = {
   'de-DE': 'German',
 };
 
+/// The tabs of [SettingsScreen], in their order.
+enum SettingsTab { voice, gestures, vpn, display, aiEditing, goProxy }
+
 /// App settings screen.
 ///
 /// Sections: Voice Input (push-to-talk), Debug. New settings are added as
@@ -32,6 +35,7 @@ class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.store,
+    this.initialTab = SettingsTab.voice,
     this.vpnController,
     this.onVpnSwitch,
     this.aiConnectionCheck = checkAiConnection,
@@ -56,6 +60,9 @@ class SettingsScreen extends StatefulWidget {
   final ValueChanged<String>? onOpenGoProxyWebUi;
 
   final SettingsStore store;
+
+  /// The tab to open with.
+  final SettingsTab initialTab;
 
   /// Settings > AI Editing > Test connection (injectable for tests).
   final Future<AiConnectionResult> Function(AiSettings settings)
@@ -259,7 +266,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return DefaultTabController(
-      length: 6,
+      length: SettingsTab.values.length,
+      initialIndex: widget.initialTab.index,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Settings'),

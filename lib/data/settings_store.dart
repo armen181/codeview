@@ -11,6 +11,7 @@ class SettingsStore {
   const SettingsStore();
 
   static const String _debugOverlayKey = 'debugOverlay';
+  static const String _gestureHintSeenKey = 'gestureHintSeen';
   static const String _voiceEnabledKey = 'voiceInputEnabled';
   static const String _voiceAutoFocusKey = 'voiceInputAutoFocus';
   static const String _voiceAutoSendKey = 'voiceInputAutoSend';
@@ -322,6 +323,11 @@ class SettingsStore {
 
   Future<void> setKeepScreenOn(bool value) =>
       _saveBool(_keepScreenOnKey, value);
+
+  /// The swipes were explained once (after the first server).
+  Future<bool> loadGestureHintSeen() => _loadBool(_gestureHintSeenKey);
+
+  Future<void> setGestureHintSeen() => _saveBool(_gestureHintSeenKey, true);
 
   /// The GoProxy connection (Settings > GoProxy). The device token is
   /// stored in plaintext like the AI key and VPN credentials — never log it.

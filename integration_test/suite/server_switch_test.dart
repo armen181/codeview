@@ -10,7 +10,7 @@ void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(
-    'bottom zone swipe switches servers (cube) with a name banner',
+    'bottom zone swipe switches servers with a name banner',
     timeout: const Timeout(Duration(minutes: 5)),
     (tester) async {
       final h = await DeviceHarness.boot(tester);
@@ -25,7 +25,7 @@ void main() {
       await waitForServerHit(h, h.mock, '/page2');
 
       // Right swipe in the BOTTOM zone (y >= 680 on the 800dp-tall
-      // device) -> previous server (Mock A). The cube overlay runs while
+      // device) -> previous server (Mock A). The next page slides in while
       // dragging; the commit shows the name banner.
       // The second addServer went through the drawer, which stays open —
       // close it so the bottom gesture zone is exposed.

@@ -7,6 +7,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/dsh/dsh_page_sign_in.dart';
 import 'package:codeview/dsh/dsh_sign_in.dart';
+import 'package:codeview/models/bookmark.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/opencode/bottom_sheet_script.dart';
 import 'package:codeview/opencode/composer_script.dart';
@@ -88,6 +89,10 @@ InAppWebViewSettings serverWebViewSettings({
   userAgent: pcMode ? kDesktopUserAgent : null,
   textZoom: textZoom,
   useOnRenderProcessGone: true,
+  // Set here, not left to the plugin's guess from the callbacks: it guesses
+  // only at the creation, and the first settings update (zoom, a server
+  // switch) turned link handling off.
+  useShouldOverrideUrlLoading: true,
 );
 
 /// Decides an HTTPS certificate error from [host] inside [server]'s
@@ -110,6 +115,35 @@ ServerTrustAuthResponse serverTrustResponse({
   );
 }
 
+/// What a page may do with a link.
+enum LinkAction {
+  /// The page opens it itself.
+  allow,
+
+  /// Another site: a tab of its own.
+  openTab,
+
+  /// Not a web address (`mailto:`, `tel:`, an app's own): the webview would
+  /// put an error page over the server's.
+  unsupported,
+}
+
+/// Decides a navigation to [target] from the page [reference].
+LinkAction linkActionFor({
+  required Uri reference,
+  required Uri target,
+  required bool isRedirect,
+  required bool isMainFrame,
+}) {
+  if (!isMainFrame) return LinkAction.allow;
+  const web = {'http', 'https', 'about', 'data', 'blob', 'javascript'};
+  if (!web.contains(target.scheme)) return LinkAction.unsupported;
+  if (isRedirect) return LinkAction.allow;
+  return isExternalUrl(reference, target)
+      ? LinkAction.openTab
+      : LinkAction.allow;
+}
+
 /// Full-bleed webview for one server.
 ///
 /// Deliberately bare: no URL rewriting, no content modification — the
@@ -130,6 +164,9 @@ class ServerWebView extends StatefulWidget {
     this.controls,
     this.onManualAuth,
     this.onOpenExternalUrl,
+    this.onUnsupportedLink,
+    this.startUrl,
+    this.onLoaded,
     this.onLoadProgress,
     this.onBottomSheetChanged,
     this.onSignInRequired,
@@ -150,6 +187,16 @@ class ServerWebView extends StatefulWidget {
   /// is clicked. The caller opens it as a temporary tab in the app
   /// instead of the system browser. Navigation is cancelled.
   final ValueChanged<String>? onOpenExternalUrl;
+
+  /// A link with this scheme (`mailto`, …) was tapped; nothing opened.
+  final ValueChanged<String>? onUnsupportedLink;
+
+  /// The address to begin with instead of the server's own (read once, when
+  /// the page is created).
+  final Uri? startUrl;
+
+  /// The page finished loading.
+  final VoidCallback? onLoaded;
 
   /// Page-load progress (0..100) as reported by the webview — only the
   /// ACTIVE server receives it (drives the top loading bar).
@@ -181,8 +228,8 @@ class ServerWebView extends StatefulWidget {
   State<ServerWebView> createState() => ServerWebViewState();
 }
 
-/// Public so HomeScreen can capture page snapshots (via a GlobalKey) for
-/// the server-switch cube animation.
+/// Public so HomeScreen can reach the page (via a GlobalKey): history,
+/// dictation, and its picture for the switch animation.
 class ServerWebViewState extends State<ServerWebView> {
   InAppWebViewController? _controller;
   bool _loadFailed = false;
@@ -210,6 +257,13 @@ class ServerWebViewState extends State<ServerWebView> {
   /// reference for "is this link external". Redirects change it (e.g.
   /// http -> https), so it must NOT be the server's configured URL.
   Uri? _currentUrl;
+
+  /// Where the page is now, also after it moved by itself without loading
+  /// (chat pages do that); null before the first answer.
+  Uri? _shownUrl;
+
+  /// [_shownUrl] without a login link's token.
+  Uri? get currentUrl => _withoutDshToken(_shownUrl ?? _currentUrl);
 
   /// When the page last finished loading successfully (null = never) —
   /// used to detect stale pages after a VPN reconnect.
@@ -307,9 +361,7 @@ class ServerWebViewState extends State<ServerWebView> {
   /// Captures the current page as an image (null when the webview isn't
   /// ready or on platforms that don't support it).
   ///
-  /// JPEG, not PNG: the gesture switch captures on every drag start, and
-  /// JPEG encodes a full-screen shot several times faster than PNG — the
-  /// snapshot lands before the finger has moved far.
+  /// JPEG, not PNG: it encodes a full screen several times faster.
   Future<Uint8List?> capture() async {
     final controller = _controller;
     if (controller == null) return null;
@@ -323,6 +375,31 @@ class ServerWebViewState extends State<ServerWebView> {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Goes to [url] through the first-load path (a new platform view).
+  void open(Uri url) {
+    if (!mounted) return;
+    setState(() {
+      _controller = null;
+      _restartUrl = url;
+      _generation++;
+    });
+  }
+
+  /// The page as a bookmark: its title and where it is now; null before it
+  /// has loaded.
+  Future<Bookmark?> bookmark() async {
+    final url = currentUrl;
+    if (url == null || !hasLoaded) return null;
+    String? title;
+    try {
+      title = (await _controller?.getTitle())?.trim();
+    } catch (_) {}
+    return Bookmark(
+      name: title == null || title.isEmpty ? displayNameForUrl('$url') : title,
+      url: '$url',
+    );
   }
 
   /// Runs [source] in the page and reports whether it succeeded.
@@ -413,6 +490,7 @@ class ServerWebViewState extends State<ServerWebView> {
     _lastReloadTick = widget.controls?.reloadTick ?? 0;
     _lastZoom = widget.controls?.zoom ?? 1.0;
     widget.controls?.addListener(_onControlsChanged);
+    _restartUrl = widget.startUrl;
     final link = widget.signInLink;
     if (link != null) {
       _restartUrl = link.uri;
@@ -540,7 +618,7 @@ class ServerWebViewState extends State<ServerWebView> {
     if (!mounted) return;
     setState(() {
       _controller = null;
-      _restartUrl = _withoutDshToken(_currentUrl);
+      _restartUrl = currentUrl;
       _generation++;
       _dsh?.rendererGone();
     });
@@ -652,11 +730,15 @@ class ServerWebViewState extends State<ServerWebView> {
           },
           onLoadStart: (controller, url) {
             _currentUrl = url;
+            _shownUrl = url;
             _setFailed(false);
             // A new page has no sheet open.
             if (_watchesSheets) {
               widget.onBottomSheetChanged?.call(false);
             }
+          },
+          onUpdateVisitedHistory: (controller, url, isReload) {
+            if (url != null) _shownUrl = url;
           },
           onLoadStop: (controller, url) {
             widget.onLoadProgress?.call(100);
@@ -668,6 +750,7 @@ class ServerWebViewState extends State<ServerWebView> {
             _applySafeAreaTopFix();
             _applyComposerHelper();
             _watchBottomSheets();
+            if (!_loadFailed) widget.onLoaded?.call();
           },
           onReceivedError: (controller, request, error) {
             if (!(request.isForMainFrame ?? true)) return;
@@ -708,13 +791,20 @@ class ServerWebViewState extends State<ServerWebView> {
           shouldOverrideUrlLoading: (controller, action) async {
             final target = action.request.url;
             if (target == null) return NavigationActionPolicy.ALLOW;
-            if (action.isRedirect == true) return NavigationActionPolicy.ALLOW;
-            final reference = _currentUrl ?? Uri.parse(widget.server.url);
-            if (isExternalUrl(reference, target)) {
-              widget.onOpenExternalUrl?.call(target.toString());
-              return NavigationActionPolicy.CANCEL;
+            switch (linkActionFor(
+              reference: _currentUrl ?? Uri.parse(widget.server.url),
+              target: target,
+              isRedirect: action.isRedirect ?? false,
+              isMainFrame: action.isForMainFrame,
+            )) {
+              case LinkAction.allow:
+                return NavigationActionPolicy.ALLOW;
+              case LinkAction.openTab:
+                widget.onOpenExternalUrl?.call(target.toString());
+              case LinkAction.unsupported:
+                widget.onUnsupportedLink?.call(target.scheme);
             }
-            return NavigationActionPolicy.ALLOW;
+            return NavigationActionPolicy.CANCEL;
           },
           onCreateWindow: (controller, createWindowAction) async {
             final url = createWindowAction.request.url;
