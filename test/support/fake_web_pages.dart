@@ -92,7 +92,12 @@ class FakeWebPage extends PlatformInAppWebViewController {
     this,
   );
 
-  String get url => '${_view.params.initialUrlRequest!.url}';
+  /// Its address; a page codeview wrote itself says where it belongs to.
+  String get url =>
+      '${_view.params.initialUrlRequest?.url ?? _view.params.initialData!.baseUrl}';
+
+  /// The page codeview wrote itself ('' = one from a server).
+  String get html => _view.params.initialData?.data ?? '';
 
   /// The page has come.
   void loads() {
@@ -139,18 +144,63 @@ class FakeWebPage extends PlatformInAppWebViewController {
     textZooms.add(textZoom);
   }
 
+  /// What the page answers to a script.
+  Object? Function(String script) answer = (_) => null;
+
   @override
   Future<dynamic> evaluateJavascript({
     required String source,
     ContentWorld? contentWorld,
   }) async {
     scripts.add(source);
-    return null;
+    return answer(source);
   }
+
+  final _handlers = <String, JavaScriptHandlerCallback>{};
 
   @override
   void addJavaScriptHandler({
     required String handlerName,
     required JavaScriptHandlerCallback callback,
-  }) {}
+  }) => _handlers[handlerName] = callback;
+
+  /// The page calls codeview.
+  void say(String handler, [List<Object?> args = const []]) =>
+      _handlers[handler]!(args);
+}
+
+/// A terminal's page: the test plays xterm.js in it.
+extension FakeTerminal on FakeWebPage {
+  bool get isTerminal => html.contains('/vendor/xterm/xterm.js');
+
+  /// xterm.js runs.
+  void ready() {
+    answer = (script) => switch (script) {
+      'cvSize()' => [100, 30],
+      _ when script.startsWith('cvInsert(') => connected,
+      _ => null,
+    };
+    say('cvReady', [100, 30]);
+  }
+
+  /// The addresses it was told to connect to, the newest last.
+  List<String> get connects => [
+    for (final s in scripts)
+      if (s.startsWith('cvConnect(')) s,
+  ];
+
+  static final _open = Expando<bool>();
+  bool get connected => _open[this] ?? false;
+
+  /// The connection is there, to the shell [id] ('' = an older GoProxy).
+  void opens({String id = 'sh1', bool replay = false}) {
+    _open[this] = true;
+    say('cvStatus', ['open', 0, '']);
+    if (id.isNotEmpty) say('cvTerminal', [id, replay]);
+  }
+
+  void closes(int code) {
+    _open[this] = false;
+    say('cvClosed', [code]);
+  }
 }
