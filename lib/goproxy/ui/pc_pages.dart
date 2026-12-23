@@ -154,17 +154,30 @@ Future<_Busy?> _askBusy(
   return (lines: lines, news: news);
 }
 
-void openTerminal(BuildContext context, GoProxyController gp, GpMachine m) {
-  Navigator.of(context).push(
+/// Opens a terminal on [m]: the kept one with the id [terminal], or a new one
+/// ('').
+Future<void> openTerminal(
+  BuildContext context,
+  GoProxyController gp,
+  GpMachine m,
+  String terminal,
+) async {
+  await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => TerminalPage(
         controller: gp,
         machineId: m.id,
         label: '${m.user.isEmpty ? '' : '${m.user}@'}${m.host}',
+        terminal: terminal,
       ),
     ),
   );
+  // GoProxy notices a moment later that the window is gone.
+  await Future<void>.delayed(const Duration(milliseconds: 700));
 }
+
+String _terminalLabel(GpMachine m) =>
+    m.terminals.isEmpty ? 'Terminal' : 'Back to terminal';
 
 // ---- list -------------------------------------------------------------------
 
@@ -491,13 +504,21 @@ class _PcListTabState extends State<PcListTab> {
                             TextButton.icon(
                               key: Key('goproxy-terminal-${m.id}'),
                               onPressed: m.confirmed
-                                  ? () => openTerminal(context, _gp, m)
+                                  ? () async {
+                                      await openTerminal(
+                                        context,
+                                        _gp,
+                                        m,
+                                        m.lastTerminal,
+                                      );
+                                      await _load();
+                                    }
                                   : null,
                               icon: const Icon(
                                 Icons.terminal_rounded,
                                 size: 18,
                               ),
-                              label: const Text('Terminal'),
+                              label: Text(_terminalLabel(m)),
                             ),
                             TextButton.icon(
                               key: Key('goproxy-check-${m.id}'),
@@ -1352,6 +1373,7 @@ class _PcPageState extends State<PcPage> {
         if (m.fingerprint.isNotEmpty) _fact('Host key', m.fingerprint),
         if (m.error.isNotEmpty)
           Text(m.error, style: TextStyle(color: scheme.error)),
+        for (final t in m.terminals) _keptTerminal(m, t),
         const SizedBox(height: 6),
         Wrap(
           spacing: 8,
@@ -1360,11 +1382,17 @@ class _PcPageState extends State<PcPage> {
             FilledButton.tonalIcon(
               key: const Key('goproxy-pc-terminal'),
               onPressed: m.confirmed
-                  ? () => openTerminal(context, _gp, m)
+                  ? () => _terminal(m, m.lastTerminal)
                   : null,
               icon: const Icon(Icons.terminal_rounded),
-              label: const Text('Terminal'),
+              label: Text(_terminalLabel(m)),
             ),
+            if (m.terminals.isNotEmpty)
+              OutlinedButton(
+                key: const Key('goproxy-pc-terminal-new'),
+                onPressed: m.confirmed ? () => _terminal(m, '') : null,
+                child: const Text('New terminal'),
+              ),
             FilledButton.tonalIcon(
               onPressed: blocker.isEmpty ? () => widget.onOpenPc(m) : null,
               icon: const Icon(Icons.open_in_new_rounded),
@@ -1395,6 +1423,43 @@ class _PcPageState extends State<PcPage> {
       ],
     );
   }
+
+  Future<void> _terminal(GpMachine m, String id) async {
+    await openTerminal(context, _gp, m, id);
+    await _load();
+  }
+
+  Widget _keptTerminal(GpMachine m, GpTerminal t) => Row(
+    children: [
+      Expanded(
+        child: Text(
+          t.open || t.left == null
+              ? 'Terminal, open now'
+              : 'Terminal, left ${fmtAgo(t.left!)}',
+        ),
+      ),
+      TextButton(
+        key: Key('goproxy-terminal-go-${t.id}'),
+        onPressed: m.confirmed ? () => _terminal(m, t.id) : null,
+        child: const Text('Open'),
+      ),
+      TextButton(
+        key: Key('goproxy-terminal-end-${t.id}'),
+        onPressed: () async {
+          if (await gpEndTerminal(
+            context,
+            _gp,
+            machineId: m.id,
+            name: m.name,
+            terminal: t.id,
+          )) {
+            await _load();
+          }
+        },
+        child: const Text('End'),
+      ),
+    ],
+  );
 
   Widget _jobPanel() {
     final scheme = Theme.of(context).colorScheme;

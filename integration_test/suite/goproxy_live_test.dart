@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -170,6 +171,36 @@ void main() {
       await shot('pcs');
       await tap(find.text('Laptop'));
       await see('Address');
+
+      // A terminal goes on when its connection breaks and when it is left.
+      Future<void> type(String text) async {
+        await Clipboard.setData(ClipboardData(text: text));
+        await tap(find.text('Paste'));
+      }
+
+      await tap(key('goproxy-pc-terminal'));
+      await until(() => key('goproxy-admin-password').evaluate().isNotEmpty);
+      await tester.enterText(key('goproxy-admin-password'), _password);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tap(key('goproxy-admin-password-ok'));
+      await see('Connected to alice');
+      await type('KEPT=same-shell\n');
+      await shot('terminal');
+      debugPrint('CUT the connections'); // done on the computer
+      await see('Connecting again');
+      await see('Connected to alice');
+      await type('echo 1 \$KEPT\n');
+      await shot('terminal-again');
+      await back();
+      await see('Back to terminal');
+      await shot('pc-terminal');
+      await tap(key('goproxy-pc-terminal'));
+      await see('Connected to alice');
+      await type('echo 2 \$KEPT\n');
+      await shot('terminal-back');
+      await tap(key('terminal-end'));
+      await tap(key('gp-confirm-ok'));
+      await until(() => find.text('Terminal').evaluate().isNotEmpty);
       await scrollTo(key('goproxy-pc-dsh-restart'));
       await shot('pc-dsh');
       await tap(key('goproxy-pc-dsh-restart'));
@@ -177,12 +208,6 @@ void main() {
       await shot('pc-ask');
       await tap(key('goproxy-busy-cancel'));
       await tap(key('goproxy-pc-dsh-open'));
-      await h.pumpUntil(
-        () => key('goproxy-admin-password').evaluate().isNotEmpty,
-      );
-      await tester.enterText(key('goproxy-admin-password'), _password);
-      await tester.pump(const Duration(milliseconds: 300));
-      await tap(key('goproxy-admin-password-ok'));
       await h.pumpUntil(
         () => find.byType(GoProxyScreen).evaluate().isEmpty,
         timeout: const Duration(seconds: 40),

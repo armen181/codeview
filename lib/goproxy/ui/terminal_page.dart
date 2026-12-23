@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/platform/keep_alive.dart';
 
 /// `ws(s)://<admin host>/api/machines/<id>/terminal?ticket=…` — the ticket
@@ -28,11 +30,91 @@ String terminalCloseText(int code) => switch (code) {
   1001 => 'Session ended',
   1008 => 'Login ended',
   4001 => 'Closed after 30 minutes idle',
-  4002 => 'Too many terminals open (4 max)',
+  4002 => "Too many terminals open. End one on its PC's page first",
   4003 => "This PC's identity changed",
   4004 => "Couldn't connect",
-  _ => 'Connection lost',
+  4005 => 'Opened in another window or on another device',
+  4006 => 'This terminal has ended',
+  _ => _lostText,
 };
+
+const _lostText = 'Connection lost';
+
+/// What a terminal page knows about its shell. GoProxy keeps the shell when
+/// the connection ends (a phone that sleeps); an older GoProxy never says an
+/// [id] and keeps none.
+class TerminalLink {
+  TerminalLink([this.id = '']);
+
+  static const _waits = [500, 1000, 2000, 4000, 8000, 15000];
+
+  /// The kept shell ('' = none yet).
+  String id;
+
+  /// Something was typed in it. One nobody used ends with the page.
+  bool typed = false;
+
+  /// The connection broke off and the shell goes on.
+  bool lost = false;
+  int _tries = 0;
+
+  /// The shell goes on when the page is left.
+  bool get goesOn => id.isNotEmpty && typed;
+
+  void started(String id, {required bool replay}) {
+    this.id = id;
+    lost = false;
+    tryAgain();
+    if (replay) typed = true;
+  }
+
+  void tryAgain() => _tries = 0;
+
+  /// The wait before the next try by itself; null after the last one.
+  Duration? nextTry() =>
+      _tries < _waits.length ? Duration(milliseconds: _waits[_tries++]) : null;
+
+  /// The socket closed with [code]: the wait before going back to the shell,
+  /// null when that is up to the user.
+  Duration? closed(int code) {
+    if (id.isNotEmpty && terminalCloseText(code) == _lostText) {
+      lost = true;
+      return nextTry();
+    }
+    // Idle, or opened somewhere else: the shell still runs.
+    if (code != 4001 && code != 4005) {
+      id = '';
+      typed = false;
+    }
+    lost = false;
+    return null;
+  }
+}
+
+/// Asks, then ends a kept terminal; whether it has ended.
+Future<bool> gpEndTerminal(
+  BuildContext context,
+  GoProxyController gp, {
+  required String machineId,
+  required String name,
+  required String terminal,
+}) async {
+  if (!await gpConfirm(
+    context,
+    title: 'End terminal',
+    body: 'End this terminal on $name? What runs in it stops.',
+    ok: 'End terminal',
+    danger: true,
+  )) {
+    return false;
+  }
+  if (!context.mounted) return false;
+  final done = await gpWeb(context, gp, (web, _) async {
+    await web.endTerminal(machineId, terminal);
+    return true;
+  }, verb: 'End terminal');
+  return done == true;
+}
 
 /// codeview's OWN terminal page (not a server page): xterm.js 5.5 served by
 /// GoProxy (`/vendor/xterm/`, no auth) with GoProxy's terminal theme. It
@@ -73,10 +155,11 @@ String buildTerminalHtml() => r'''
   xt.open(document.getElementById('t'));
   fit.fit();
   const enc = new TextEncoder();
-  let ws = null, ctrl = false, timer = null;
+  let ws = null, ctrl = false, timer = null, typed = false, mute = 0;
   const open = () => ws && ws.readyState === 1;
   const send = (s) => {
     if (!open()) return;
+    if (!typed) { typed = true; host('cvTyped'); }
     const b = enc.encode(s);
     let i = 0;
     while (i < b.length) {
@@ -89,10 +172,8 @@ String buildTerminalHtml() => r'''
   const sendResize = () => {
     if (open()) ws.send(JSON.stringify({ type: 'resize', cols: xt.cols, rows: xt.rows }));
   };
-  const reasons = { 1000: 'Shell exited', 1001: 'Session ended', 1008: 'Login ended',
-    4001: 'Closed after 30 minutes idle', 4002: 'Too many terminals open (4 max)',
-    4003: "This PC's identity changed", 4004: "Couldn't connect" };
   xt.onData((d) => {
+    if (mute) return;
     if (!open()) { if (d === '\r') host('cvReconnect'); return; }
     if (ctrl && d.length === 1) {
       const c = d.charCodeAt(0);
@@ -104,20 +185,44 @@ String buildTerminalHtml() => r'''
   window.addEventListener('resize', () => {
     fit.fit(); clearTimeout(timer); timer = setTimeout(sendResize, 150);
   });
-  window.cvConnect = (url) => {
+  // goOn: back to a shell GoProxy kept (its last output comes first).
+  window.cvConnect = (url, goOn) => {
     if (ws) { try { ws.close(1000); } catch (e) {} }
-    xt.reset();
+    if (!goOn) { xt.reset(); typed = false; }
     host('cvStatus', 'connecting', 0, '');
-    ws = new WebSocket(url);
-    ws.binaryType = 'arraybuffer';
-    ws.onopen = () => { host('cvStatus', 'open', 0, ''); fit.fit(); sendResize(); xt.focus(); };
-    ws.onmessage = (e) => { if (typeof e.data !== 'string') xt.write(new Uint8Array(e.data)); };
-    ws.onclose = (e) => {
-      ws = null;
-      const r = reasons[e.code] || 'Connection lost';
-      xt.write('\r\n\x1b[0m\x1b[31m' + r + '.\x1b[0m Press Enter to connect again.\r\n');
-      host('cvStatus', 'closed', e.code, r);
+    const s = new WebSocket(url);
+    let replay = false; // the next bytes are the shell's last output
+    ws = s;
+    s.binaryType = 'arraybuffer';
+    s.onopen = () => {
+      if (ws !== s) return;
+      host('cvStatus', 'open', 0, ''); fit.fit(); sendResize(); xt.focus();
     };
+    s.onmessage = (e) => {
+      if (ws !== s) return;
+      if (typeof e.data === 'string') {
+        const m = JSON.parse(e.data);
+        if (m.type !== 'terminal') return;
+        replay = !!m.replay;
+        xt.reset(); // what an old connection left on the screen
+        host('cvTerminal', m.id, !!m.replay);
+        return;
+      }
+      if (!replay) { xt.write(new Uint8Array(e.data)); return; }
+      // Old output may hold questions to the terminal. They were answered
+      // then: an answer now would be typed input.
+      replay = false;
+      mute++;
+      xt.write(new Uint8Array(e.data), () => { mute--; });
+    };
+    s.onclose = (e) => {
+      if (ws !== s) return;
+      ws = null;
+      host('cvClosed', e.code);
+    };
+  };
+  window.cvSay = (text, next) => {
+    xt.write('\r\n\x1b[0m\x1b[31m' + text + '.\x1b[0m Press Enter ' + next + '.\r\n');
   };
   window.cvKey = (k) => {
     const app = xt.modes && xt.modes.applicationCursorKeysMode;
@@ -129,7 +234,12 @@ String buildTerminalHtml() => r'''
   };
   window.cvSetCtrl = (on) => { ctrl = !!on; xt.focus(); };
   window.cvPaste = (text) => { xt.paste(text); xt.focus(); };
-  window.cvClose = () => { if (ws) ws.close(1000); };
+  // end: nobody used the shell, GoProxy need not keep it.
+  window.cvClose = (end) => {
+    if (!ws) return;
+    if (end && open()) ws.send(JSON.stringify({ type: 'end' }));
+    ws.close(1000);
+  };
   window.cvSize = () => [xt.cols, xt.rows];
   window.cvFocus = () => xt.focus();
   let readySent = false;
@@ -159,6 +269,7 @@ class TerminalPage extends StatefulWidget {
     required this.controller,
     required this.machineId,
     required this.label,
+    this.terminal = '',
     this.keepAlive,
   });
 
@@ -168,6 +279,9 @@ class TerminalPage extends StatefulWidget {
   /// "user@host".
   final String label;
 
+  /// A kept terminal to go back to ('' = a new one).
+  final String terminal;
+
   /// Defaults to [BackgroundKeepAlive.instance].
   final BackgroundKeepAlive? keepAlive;
 
@@ -175,7 +289,10 @@ class TerminalPage extends StatefulWidget {
   State<TerminalPage> createState() => _TerminalPageState();
 }
 
-class _TerminalPageState extends State<TerminalPage> {
+class _TerminalPageState extends State<TerminalPage>
+    with WidgetsBindingObserver {
+  late final _link = TerminalLink(widget.terminal);
+  Timer? _retryTimer;
   InAppWebViewController? _web;
   String _status = 'Starting…';
   bool _connected = false;
@@ -190,6 +307,7 @@ class _TerminalPageState extends State<TerminalPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _releaseKeepAlive = (widget.keepAlive ?? BackgroundKeepAlive.instance).hold(
       'Terminal open: ${widget.label}',
     );
@@ -197,12 +315,78 @@ class _TerminalPageState extends State<TerminalPage> {
 
   @override
   void dispose() {
+    _retryTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
     _releaseKeepAlive();
     super.dispose();
   }
 
+  /// The phone is in use again: back to the shell whose connection was lost.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed || _connected || !_link.lost) return;
+    _link.tryAgain();
+    _retry(_link.nextTry());
+  }
+
+  /// Goes back to the shell after [wait]; null: the tries are used up.
+  void _retry(Duration? wait) {
+    _retryTimer?.cancel();
+    if (wait == null) return _closed(_lostText);
+    setState(() => _status = '$_lostText. Connecting again…');
+    _retryTimer = Timer(wait, () {
+      final state = WidgetsBinding.instance.lifecycleState;
+      final hidden = state != null && state != AppLifecycleState.resumed;
+      if (mounted && !hidden && !_connected) _reconnect();
+    });
+  }
+
+  void _closed(String text) {
+    setState(() => _status = 'Closed: $text');
+    final next = _link.id.isEmpty ? 'for a new terminal' : 'to go on';
+    _web?.evaluateJavascript(
+      source: 'cvSay(${jsonEncode(text)}, ${jsonEncode(next)})',
+    );
+  }
+
+  void _socketClosed(int code) {
+    _connected = false;
+    final wait = _link.closed(code);
+    if (_link.lost) {
+      _retry(wait);
+    } else {
+      _closed(terminalCloseText(code));
+    }
+  }
+
+  Future<void> _end() async {
+    final ended = await gpEndTerminal(
+      context,
+      widget.controller,
+      machineId: widget.machineId,
+      name: widget.label,
+      terminal: _link.id,
+    );
+    if (!ended || !mounted) return;
+    _link.id = '';
+    Navigator.of(context).pop();
+  }
+
+  /// Leaving: a shell somebody used goes on, another one ends.
+  void _left() {
+    _web?.evaluateJavascript(
+      source: 'cvClose(${_link.id.isNotEmpty && !_link.typed})',
+    );
+    if (!_link.goesOn) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(
+        content: Text('The terminal goes on. Open it again within 24 hours.'),
+      ),
+    );
+  }
+
   /// Handled, the app lives on (unhandled, Android kills the whole app).
-  /// The shell session died with the page; a new one connects.
+  /// A new page connects, and goes on with the shell GoProxy kept.
   void _rendererGone() {
     if (!mounted) return;
     setState(() {
@@ -229,6 +413,7 @@ class _TerminalPageState extends State<TerminalPage> {
           widget.machineId,
           cols: cols.clamp(20, 500),
           rows: rows.clamp(5, 200),
+          terminal: _link.id,
           password: password,
         ),
       );
@@ -242,9 +427,16 @@ class _TerminalPageState extends State<TerminalPage> {
         widget.machineId,
         ticket,
       );
-      await _web?.evaluateJavascript(source: 'cvConnect(${jsonEncode(url)})');
+      await _web?.evaluateJavascript(
+        source: 'cvConnect(${jsonEncode(url)}, ${_link.id.isNotEmpty})',
+      );
     } on GoProxyException catch (e) {
-      if (mounted) setState(() => _status = e.message);
+      if (!mounted) return;
+      if (_link.lost && e.status == 0) {
+        _retry(_link.nextTry()); // GoProxy did not answer
+      } else {
+        setState(() => _status = e.message);
+      }
     } finally {
       _fetching = false;
     }
@@ -274,7 +466,7 @@ class _TerminalPageState extends State<TerminalPage> {
     final theme = Theme.of(context);
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop) _web?.evaluateJavascript(source: 'cvClose()');
+        if (didPop) _left();
       },
       child: Scaffold(
         backgroundColor: const Color(0xFF0F172A),
@@ -301,6 +493,12 @@ class _TerminalPageState extends State<TerminalPage> {
               tooltip: 'Reconnect',
               icon: const Icon(Icons.refresh_rounded),
               onPressed: _connected || _fetching ? null : _reconnect,
+            ),
+            IconButton(
+              key: const Key('terminal-end'),
+              tooltip: 'End terminal',
+              icon: const Icon(Icons.stop_circle_outlined),
+              onPressed: _link.id.isEmpty ? null : _end,
             ),
           ],
         ),
@@ -340,17 +538,43 @@ class _TerminalPageState extends State<TerminalPage> {
                           _status = switch (state) {
                             'open' => 'Connected to ${widget.label}',
                             'connecting' => 'Connecting to ${widget.label}…',
-                            'failed' => 'Terminal failed: ${args.last}',
-                            _ =>
-                              'Closed: ${args.length > 2 ? args[2] : 'Connection lost'}',
+                            _ => 'Terminal failed: ${args.last}',
                           };
                         });
                         return null;
                       },
                     );
                     c.addJavaScriptHandler(
+                      handlerName: 'cvTerminal',
+                      callback: (args) {
+                        if (!mounted) return null;
+                        setState(
+                          () => _link.started(
+                            '${args[0]}',
+                            replay: args[1] == true,
+                          ),
+                        );
+                        return null;
+                      },
+                    );
+                    c.addJavaScriptHandler(
+                      handlerName: 'cvTyped',
+                      callback: (_) {
+                        _link.typed = true;
+                        return null;
+                      },
+                    );
+                    c.addJavaScriptHandler(
+                      handlerName: 'cvClosed',
+                      callback: (args) {
+                        if (mounted) _socketClosed((args.first as num).toInt());
+                        return null;
+                      },
+                    );
+                    c.addJavaScriptHandler(
                       handlerName: 'cvReconnect',
                       callback: (_) {
+                        _link.tryAgain();
                         _reconnect();
                         return null;
                       },

@@ -209,7 +209,11 @@ flutter build apk --debug
   `KeepAliveService.kt`, foreground service type specialUse, quiet
   "Terminal open: …" notification) so Android's background cleaner
   (seen: exit reason KILL BACKGROUND) does not close it; GoProxy itself
-  still closes a terminal idle for 30 minutes. Live updates: `GET /api/events` with
+  still closes the connection of a terminal idle for 30 minutes. GoProxy
+  keeps the shell for 24 hours (`keep: true`): `TerminalLink` holds its id,
+  goes back to it after a lost connection (6 tries, and again when the app
+  comes to the front), and ends one nobody typed in when the page is left. An
+  older GoProxy never sends an id; then nothing is kept. Live updates: `GET /api/events` with
   the device token while the GoProxy screen is open. Its netguard rejects
   Host names it doesn't know (421): connect by the PC's LAN IP. Tests:
   `test/goproxy/` (fakes subclass `GoProxyClient`; tests using real

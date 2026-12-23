@@ -428,16 +428,20 @@ class GoProxyClient {
   }
 
   /// A one-time (60 s) terminal ticket for [cols]×[rows]; needs the admin
-  /// [password] when the last entry is over 10 minutes old.
+  /// [password] when the last entry is over 10 minutes old. GoProxy keeps the
+  /// shell when the phone goes away; [terminal] is a kept one to go back to.
   Future<String> terminalTicket(
     String id, {
     required int cols,
     required int rows,
+    String terminal = '',
     String? password,
   }) async {
     final json = await sendJson('POST', '${_pc(id)}/terminal-ticket', {
       'cols': cols,
       'rows': rows,
+      'keep': true,
+      if (terminal.isNotEmpty) 'terminal': terminal,
       'password': ?password,
     });
     final ticket = json is Map ? json['ticket'] : null;
@@ -445,6 +449,18 @@ class GoProxyClient {
       throw const GoProxyException(500, 'no terminal ticket');
     }
     return ticket;
+  }
+
+  /// Ends a kept terminal and what runs in it (it may have ended already).
+  Future<void> endTerminal(String id, String terminal) async {
+    try {
+      await sendJson(
+        'DELETE',
+        '${_pc(id)}/terminals/${Uri.encodeComponent(terminal)}',
+      );
+    } on GoProxyException catch (e) {
+      if (e.status != 404) rethrow;
+    }
   }
 
   Future<void> renameMachine(String id, String name) =>

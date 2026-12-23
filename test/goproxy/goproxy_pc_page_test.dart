@@ -8,6 +8,7 @@ import 'package:codeview/goproxy/goproxy_connection.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/pc_pages.dart';
+import 'package:codeview/goproxy/ui/terminal_page.dart';
 
 /// DSH on the PC: not installed (empty), installed, connected, openable.
 Map<String, Object?> _dshTop = const {};
@@ -150,6 +151,12 @@ class _Fake extends GoProxyClient {
       }
     }
     return 'j1';
+  }
+
+  @override
+  Future<void> endTerminal(String id, String terminal) async {
+    calls.add('end $terminal');
+    _dshTop = const {};
   }
 
   @override
@@ -735,6 +742,69 @@ void main() {
       await tapKey(tester, 'goproxy-pc-dsh-restart');
       await enterAdminPassword(tester, 'adminpw');
       expect(fake.calls, contains('action dsh-restart null null'));
+    });
+
+    testWidgets('a kept terminal: back to it, a new one, or end it', (
+      tester,
+    ) async {
+      _dshTop = {
+        'terminals': [
+          {
+            'id': 't1',
+            'started': '2026-12-18T09:00:00Z',
+            'left': '2026-12-18T09:30:00Z',
+          },
+          {
+            'id': 't2',
+            'started': '2026-12-18T08:00:00Z',
+            'left': '2026-12-18T10:30:00Z',
+          },
+        ],
+      };
+      Future<String> opened(String button) async {
+        await tester.tap(find.byKey(Key(button)));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        tester.takeException(); // no webview in this test
+        final page = tester.widget<TerminalPage>(find.byType(TerminalPage));
+        tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+        await tester.pumpAndSettle();
+        tester.takeException();
+        return page.terminal;
+      }
+
+      await pumpPage(tester);
+      expect(find.text('Back to terminal'), findsOneWidget);
+      // The one left last.
+      expect(await opened('goproxy-pc-terminal'), 't2');
+      expect(await opened('goproxy-pc-terminal-new'), '');
+      expect(await opened('goproxy-terminal-go-t1'), 't1');
+
+      // GoProxy notices a moment later that the window is gone.
+      final kept = _dshTop;
+      await tester.tap(find.byKey(const Key('goproxy-pc-terminal')));
+      await tester.pump(const Duration(seconds: 1));
+      tester.takeException();
+      _dshTop = {
+        'terminals': [
+          {'id': 't1', 'started': '2026-12-18T09:00:00Z', 'open': true},
+        ],
+      };
+      tester.state<NavigatorState>(find.byType(Navigator).first).pop();
+      await tester.pump(const Duration(milliseconds: 300));
+      _dshTop = kept;
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Terminal, open now'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('goproxy-terminal-end-t1')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('What runs in it stops'), findsOneWidget);
+      await tester.tap(find.text('End terminal').last);
+      await tester.pumpAndSettle();
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('end t1'));
+      expect(find.text('Terminal'), findsOneWidget);
     });
 
     testWidgets('an action that waits: do it now, or cancel', (tester) async {

@@ -105,7 +105,8 @@ phone's keystore. Then:
   exceptions for single models and what happens when quota runs low;
 - AI editing can go through GoProxy with its own API user;
 - the GoProxy screen has everything of GoProxy's web UI: overview,
-  statistics, sessions, Remote PCs (setup, models, web UI, a terminal),
+  statistics, sessions, Remote PCs (setup, models, web UI, a terminal
+  that goes on when the phone sleeps),
   accounts, users, routing, models, settings, request log, sign-ins, MCP
   keys and the daemon log.
 

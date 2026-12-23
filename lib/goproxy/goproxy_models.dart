@@ -1330,6 +1330,23 @@ class GpWork {
   final DateTime? ended;
 }
 
+/// A shell GoProxy keeps on a PC, so that a terminal can go on with it.
+class GpTerminal {
+  const GpTerminal({
+    required this.id,
+    this.started,
+    this.left,
+    this.open = false,
+  });
+
+  final String id;
+  final DateTime? started;
+
+  /// When the last window left it; null while [open].
+  final DateTime? left;
+  final bool open;
+}
+
 class GpMachine {
   const GpMachine({
     required this.id,
@@ -1379,6 +1396,7 @@ class GpMachine {
     this.opencodeUpdate = '',
     this.dshUpdate = '',
     this.work = const {},
+    this.terminals = const [],
     this.job,
     this.waitingJob,
   });
@@ -1448,6 +1466,16 @@ class GpMachine {
         for (final e in _map(m['work']).entries)
           if (e.value is Map) e.key: GpWork.fromJson(_map(e.value)),
       },
+      terminals: [
+        for (final t in _list(m['terminals']).map(_map))
+          if (_str(t['id']).isNotEmpty)
+            GpTerminal(
+              id: _str(t['id']),
+              started: _time(t['started']),
+              left: _time(t['left']),
+              open: _bool(t['open']),
+            ),
+      ],
       job: _jobRef(m['job']),
       waitingJob: _jobRef(m['waitingJob']),
     );
@@ -1561,6 +1589,20 @@ class GpMachine {
 
   /// `opencode` / `dsh` → what a restart would interrupt now.
   final Map<String, GpWork> work;
+
+  /// The shells GoProxy keeps on this PC.
+  final List<GpTerminal> terminals;
+
+  /// The kept terminal used last ('' = none).
+  String get lastTerminal {
+    GpTerminal? last;
+    DateTime at(GpTerminal t) =>
+        t.open ? DateTime(9999) : (t.left ?? t.started ?? DateTime(0));
+    for (final t in terminals) {
+      if (last == null || !at(t).isBefore(at(last))) last = t;
+    }
+    return last?.id ?? '';
+  }
 
   /// The action that runs on the PC, and the one that waits for it to be
   /// idle.
