@@ -10,6 +10,7 @@ import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/models_page.dart';
+import 'package:codeview/goproxy/ui/notifications_page.dart';
 import 'package:codeview/goproxy/ui/overview_tab.dart';
 import 'package:codeview/goproxy/ui/pc_pages.dart';
 import 'package:codeview/goproxy/ui/requests_page.dart';
@@ -276,6 +277,13 @@ class _MoreTab extends StatelessWidget {
           () => GpSettingsPage(controller: gp),
         ),
         const Divider(),
+        item(
+          'notifications',
+          Icons.notifications_outlined,
+          'Notifications',
+          'What GoProxy reported: quota, PCs, backups',
+          () => NotificationsPage(controller: gp),
+        ),
         item(
           'requests',
           Icons.receipt_long_outlined,

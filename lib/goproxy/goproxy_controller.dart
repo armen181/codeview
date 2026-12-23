@@ -129,7 +129,7 @@ class GoProxyController extends ChangeNotifier {
   // ---- live updates (GET /api/events, Server-Sent Events) -----------------
 
   late final _stream = GoProxyLive(
-    onEvent: _onEvent,
+    onEvent: onLiveEvent,
     onChange: _liveChanged,
     retry: liveRetry,
     silence: liveSilence,
@@ -151,6 +151,11 @@ class GoProxyController extends ChangeNotifier {
   /// Things worth a toast: all accounts limited, an account rate-limited
   /// or invalid, a session stopped by the cache guard.
   Stream<String> get notices => _notices.stream;
+
+  final _notifications = StreamController<void>.broadcast();
+
+  /// GoProxy reported something: a new entry of [GoProxyClient.notifications].
+  Stream<void> get notifications => _notifications.stream;
 
   /// Follows GoProxy while a page that shows it is looked at; each page ends
   /// it with [stopLive] when it is not any more.
@@ -207,7 +212,8 @@ class GoProxyController extends ChangeNotifier {
     });
   }
 
-  void _onEvent(String event, String data) {
+  @visibleForTesting
+  void onLiveEvent(String event, String data) {
     Map<String, Object?> json = const {};
     try {
       final decoded = jsonDecode(data);
@@ -221,6 +227,9 @@ class GoProxyController extends ChangeNotifier {
     }
     final message = json['message'] is String ? json['message'] as String : '';
     switch (event) {
+      case 'notification':
+        _notifications.add(null);
+        return; // the state does not change with it
       case 'all.limited':
         _notices.add(
           message.isEmpty ? 'All accounts are out of quota' : message,
@@ -247,6 +256,7 @@ class GoProxyController extends ChangeNotifier {
     _watchers = 0;
     _unfollow();
     _notices.close();
+    _notifications.close();
     refreshing.dispose();
     super.dispose();
   }
