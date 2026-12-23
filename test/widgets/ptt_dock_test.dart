@@ -10,6 +10,9 @@ import 'package:codeview/widgets/ptt_dock.dart';
 import 'package:codeview/widgets/voice_input_button.dart';
 
 class _FakeService implements SpeechService {
+  @override
+  Future<bool> retry(int session, List<String> languages) async => false;
+
   final _events = StreamController<SpeechEvent>.broadcast();
 
   @override

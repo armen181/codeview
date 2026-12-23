@@ -41,6 +41,15 @@ interface SpeechApi {
     fun abort()
 }
 
+/** A clip recorded before, to be sent once more. */
+class SavedClip(private val clip: ByteArray) : SpeechRecorder {
+    override fun record(control: RecorderControl) = clip
+
+    override fun snapshot() = clip
+
+    override fun abort() = Unit
+}
+
 /** The speech service answered with an error status. */
 class SpeechHttpException(val status: Int) : IOException("HTTP $status")
 
@@ -77,8 +86,12 @@ class SpeechSession(
         const val HEARTBEAT_MS = 1000L
         const val MIN_PREVIEW_BYTES = 4096 // ~0.4 s of FLAC
 
-        /** The clip is sent again once when the first try does not get through. */
-        const val SEND_ATTEMPTS = 2
+        /**
+         * The waits before a clip that did not get through is sent again: the
+         * phone has often no network for a few seconds (another cell, Wi-Fi
+         * to mobile data), and the clip is all there is of a dictation.
+         */
+        val RETRY_WAITS_MS = longArrayOf(1000, 2000, 4000, 8000)
 
         /**
          * The wait before the next preview of a clip this long: every preview
@@ -93,6 +106,10 @@ class SpeechSession(
 
     /** The final event is out, or the session was cancelled. */
     private val ended = AtomicBoolean(false)
+
+    /** The finished clip while the service has not answered it. */
+    @Volatile var unsent: ByteArray? = null
+        private set
 
     @Volatile private var releasedAt: Long? = null
     @Volatile private var recordedMs = 0L
@@ -185,10 +202,13 @@ class SpeechSession(
     }
 
     private fun send(clip: ByteArray) {
-        for (attempt in 1..SEND_ATTEMPTS) {
+        unsent = clip
+        for (wait in longArrayOf(0) + RETRY_WAITS_MS) {
+            if (wait > 0) pause(wait)
             if (ended.get()) return
             try {
                 val text = api.recognize(clip)
+                unsent = null
                 if (text == null) finish("onError", "no-match") else finish("onResult", text)
                 return
             } catch (e: Exception) {

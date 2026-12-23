@@ -178,21 +178,41 @@ class SpeechSessionTest {
     }
 
     @Test
-    fun `a clip that did not get through is sent once more`() {
-        val api = FakeApi({ throw IOException("reset") }, { "second try" })
-        val session = session(api)
+    fun `a short gap in the network does not cost the dictation`() {
+        val gap = { throw IOException("no route") }
+        val api = FakeApi(gap, gap, gap, gap, { "at last" })
+        val waits = LinkedBlockingQueue<Long>()
+        val session = session(api, pause = { waits += it })
         hold(session)
         session.stop()
-        assertEquals("onResult" to "second try", nextEvent())
-        assertEquals(2, api.calls.size)
+        assertEquals("onResult" to "at last", nextEvent())
+        assertEquals(listOf(1000L, 2000L, 4000L, 8000L), waits.toList())
+        assertNull(session.unsent)
     }
 
     @Test
-    fun `two failures are a network error, a refusal is not repeated`() {
+    fun `cancelled between two tries, it is not sent again`() {
+        val api = FakeApi({ throw IOException("no route") })
+        lateinit var session: SpeechSession
+        session = session(api, pause = { session.cancel() })
+        hold(session)
+        session.stop()
+        noMoreEvents()
+        assertEquals(1, api.calls.size)
+    }
+
+    @Test
+    fun `a longer one is a network error and the clip is kept, a refusal is not repeated`() {
         val down = FakeApi({ throw IOException("reset") })
-        session(down).let { hold(it); it.stop() }
+        val session = session(down).also { hold(it); it.stop() }
         assertEquals("onError" to "network", nextEvent())
-        assertEquals(2, down.calls.size)
+        assertEquals(5, down.calls.size)
+        assertEquals(5000, session.unsent?.size)
+
+        // Sent once more, without a microphone.
+        val again = session(FakeApi({ "here" }), recorder = SavedClip(session.unsent!!))
+        again.start()
+        assertEquals("onResult" to "here", nextEvent())
 
         val refused = FakeApi({ throw SpeechHttpException(403) })
         session(refused, recorder = FakeRecorder(clock)).let { hold(it); it.stop() }
@@ -202,8 +222,9 @@ class SpeechSessionTest {
 
     @Test
     fun `nothing understood and an empty clip are no-match`() {
-        session(FakeApi({ null })).let { hold(it); it.stop() }
+        val session = session(FakeApi({ null })).also { hold(it); it.stop() }
         assertEquals("onError" to "no-match", nextEvent())
+        assertNull("nothing to send again", session.unsent)
 
         val api = FakeApi({ "x" })
         session(api, recorder = FakeRecorder(clock, ByteArray(0))).let { hold(it); it.stop() }

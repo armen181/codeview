@@ -80,6 +80,17 @@ const String kInterruptedMessage =
 const String kHandsFreeLimitMessage =
     'Hands-free dictation stopped by itself. The text was not inserted.';
 
+/// The recording stopped by itself while the button was held.
+const String kMicStoppedMessage =
+    'The microphone stopped. The text was not inserted.';
+
+/// The recording did not reach the speech service; it is still there.
+const String kUnsentMessage =
+    'No connection to the speech service. Your recording is kept.';
+
+/// [DictationOffer.onRetry] after the recording was dropped.
+const String kClipGoneMessage = 'The recording is no longer there.';
+
 /// One press of the button, from the start to the inserted text.
 class _Session {
   _Session(
@@ -105,6 +116,9 @@ class _Session {
 
   /// Goes on without a finger on the button.
   bool handsFree = false;
+
+  /// The languages it is recognized in.
+  List<String> languages = const [];
 
   /// Ended by the system, not by the user: the text is only offered, with
   /// this message.
@@ -274,15 +288,16 @@ class SpeechController extends ChangeNotifier {
     }
     if (_session != session) return;
     session.requested = true;
+    session.languages = languages.isNotEmpty
+        ? languages
+        : [
+            speechLanguageTag(
+              systemLocale?.call() ?? PlatformDispatcher.instance.locale,
+            ),
+          ];
     final result = await service.start(
       session: session.id,
-      languages: languages.isNotEmpty
-          ? languages
-          : [
-              speechLanguageTag(
-                systemLocale?.call() ?? PlatformDispatcher.instance.locale,
-              ),
-            ],
+      languages: session.languages,
       preview: preview,
     );
     if (_session != session || session.released) return;
@@ -322,6 +337,11 @@ class SpeechController extends ChangeNotifier {
     if (!session.listening) return cancel();
     session.released = true;
     _endRecording();
+    _awaitResult(session);
+    await service.stop(session.id);
+  }
+
+  void _awaitResult(_Session session) {
     _setState(VoiceInputState.processing);
     _resultTimer?.cancel();
     _resultTimer = Timer(resultTimeout, () {
@@ -329,7 +349,49 @@ class SpeechController extends ChangeNotifier {
       service.cancel(session.id);
       _fail('timeout');
     });
-    await service.stop(session.id);
+  }
+
+  /// The recording of [lost] did not get through. What the preview knew of
+  /// it is offered, and to send it again.
+  void _offerRetry(_Session lost) {
+    final soFar = _previewText ?? '';
+    recent.add(soFar);
+    _fail(
+      'network',
+      text: soFar,
+      message: kUnsentMessage,
+      onRetry: () => _retry(lost),
+    );
+  }
+
+  Future<void> _retry(_Session lost) async {
+    if (_disposed) return;
+    final running = _session;
+    if (running != null) {
+      if (running.released) onError?.call(kStillWorkingMessage);
+      return;
+    }
+    final session = _session =
+        _Session(
+            ++_lastSessionId,
+            mode: lost.mode,
+            autoFocus: lost.autoFocus,
+            autoSend: lost.autoSend,
+          )
+          ..requested = true
+          ..released = true
+          ..languages = lost.languages
+          ..interruptedMessage = lost.interruptedMessage;
+    _mode = session.mode;
+    _errorResetTimer?.cancel();
+    _previewText = null;
+    _awaitResult(session);
+    if (await service.retry(session.id, session.languages)) return;
+    if (_session != session) return;
+    _resultTimer?.cancel();
+    _session = null;
+    _setState(VoiceInputState.idle);
+    onError?.call(kClipGoneMessage);
   }
 
   /// The gesture was cancelled (a mis-tap): the dictation is thrown away
@@ -356,11 +418,11 @@ class SpeechController extends ChangeNotifier {
   }
 
   /// Hands [text] back to the user with [message] (see [onOffer]).
-  void offer(String text, String message) {
+  void offer(String text, String message, {void Function()? onRetry}) {
     if (_disposed) return;
     final onOffer = this.onOffer;
     if (onOffer != null) {
-      onOffer(DictationOffer(text: text, message: message));
+      onOffer(DictationOffer(text: text, message: message, onRetry: onRetry));
     } else {
       onError?.call(message);
     }
@@ -397,7 +459,14 @@ class SpeechController extends ChangeNotifier {
         break;
       case SpeechEventType.error:
         _resultTimer?.cancel();
-        _fail(event.errorCode);
+        // Recorded, but not recognized: the native side has the recording.
+        final unsent =
+            event.errorCode == 'network' || event.errorCode == 'timeout';
+        if (session.released && unsent) {
+          _offerRetry(session);
+        } else {
+          _fail(event.errorCode);
+        }
         break;
     }
   }
@@ -405,6 +474,8 @@ class SpeechController extends ChangeNotifier {
   PageProfile get _profile => pageProfile?.call() ?? kOpencodeProfile;
 
   Future<void> _handleResult(_Session session, String text) async {
+    // Nobody ended it: nothing goes into the page under a held finger.
+    if (!session.released) session.interruptedMessage ??= kMicStoppedMessage;
     session.released = true;
     _endRecording();
     _resultTimer?.cancel();
@@ -472,14 +543,22 @@ class SpeechController extends ChangeNotifier {
     }
   }
 
-  /// Ends the session with an error; a recognized [text] is offered.
-  void _fail(String? code, {String text = ''}) {
+  /// Ends the session with an error; a recognized [text] is offered, and
+  /// [onRetry].
+  void _fail(
+    String? code, {
+    String text = '',
+    String? message,
+    void Function()? onRetry,
+  }) {
     _session = null;
     _endRecording();
     _errorResetTimer?.cancel();
     _setState(VoiceInputState.error);
-    final message = voiceErrorMessage(code);
-    text.trim().isEmpty ? onError?.call(message) : offer(text, message);
+    final says = message ?? voiceErrorMessage(code);
+    text.trim().isEmpty && onRetry == null
+        ? onError?.call(says)
+        : offer(text, says, onRetry: onRetry);
     // Drop back to idle shortly after (a press before that works too).
     _errorResetTimer = Timer(const Duration(milliseconds: 2500), () {
       if (_state == VoiceInputState.error) _setState(VoiceInputState.idle);

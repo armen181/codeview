@@ -163,4 +163,27 @@ void main() {
     },
     skip: _hasNode ? false : 'needs Node.js',
   );
+
+  test('a page that hung inserts nothing when it wakes up: the text was '
+      'offered to the user by then', () {
+    for (final editor in [false, true]) {
+      String run(DateTime now) =>
+          Process.runSync('node', [
+                '-e',
+                _page.replaceFirst('eval(process.argv[2]);', r'''
+const answer = eval(process.argv[2]);
+console.error(answer);'''),
+                jsonEncode(['DIV']),
+                buildInsertScript(
+                  text: 'hello',
+                  editorHandlesInput: editor,
+                  now: now,
+                ),
+              ]).stderr
+              as String;
+      expect(run(DateTime.now()), contains('"ok":true'));
+      final late = run(DateTime.now().subtract(const Duration(seconds: 6)));
+      expect(late, contains('too-late'));
+    }
+  }, skip: _hasNode ? false : 'Node is not installed');
 }

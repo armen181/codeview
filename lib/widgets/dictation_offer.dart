@@ -16,13 +16,19 @@ void showDictationOffer(
     ..showSnackBar(
       SnackBar(
         key: const Key('dictation-offer'),
-        // Two choices to read; with a screen reader it takes longer.
-        duration: MediaQuery.accessibleNavigationOf(context)
+        // Two choices to read; with a screen reader it takes longer. The
+        // way back to a recording is only here.
+        duration:
+            offer.onRetry != null || MediaQuery.accessibleNavigationOf(context)
             ? const Duration(minutes: 1)
             : const Duration(seconds: 12),
         showCloseIcon: true,
         content: _OfferContent(
           offer: offer,
+          onRetry: () {
+            messenger.hideCurrentSnackBar();
+            offer.onRetry!();
+          },
           onInsert: () {
             messenger.hideCurrentSnackBar();
             onInsert(offer.text);
@@ -39,11 +45,13 @@ void showDictationOffer(
 class _OfferContent extends StatelessWidget {
   const _OfferContent({
     required this.offer,
+    required this.onRetry,
     required this.onInsert,
     required this.onCopy,
   });
 
   final DictationOffer offer;
+  final VoidCallback onRetry;
   final VoidCallback onInsert;
   final VoidCallback onCopy;
 
@@ -54,34 +62,46 @@ class _OfferContent extends StatelessWidget {
     final button = TextButton.styleFrom(
       foregroundColor: theme.colorScheme.inversePrimary,
     );
+    final hasText = offer.text.trim().isNotEmpty;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(offer.message),
-        const SizedBox(height: 4),
-        Text(
-          offer.text,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: color.withValues(alpha: 0.75),
+        if (hasText) ...[
+          const SizedBox(height: 4),
+          Text(
+            offer.text,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: color.withValues(alpha: 0.75),
+            ),
           ),
-        ),
+        ],
         Wrap(
           children: [
-            TextButton(
-              key: const Key('dictation-offer-insert'),
-              style: button,
-              onPressed: onInsert,
-              child: const Text('Insert as text'),
-            ),
-            TextButton(
-              key: const Key('dictation-offer-copy'),
-              style: button,
-              onPressed: onCopy,
-              child: const Text('Copy'),
-            ),
+            if (offer.onRetry != null)
+              TextButton(
+                key: const Key('dictation-offer-retry'),
+                style: button,
+                onPressed: onRetry,
+                child: const Text('Try again'),
+              ),
+            if (hasText) ...[
+              TextButton(
+                key: const Key('dictation-offer-insert'),
+                style: button,
+                onPressed: onInsert,
+                child: const Text('Insert as text'),
+              ),
+              TextButton(
+                key: const Key('dictation-offer-copy'),
+                style: button,
+                onPressed: onCopy,
+                child: const Text('Copy'),
+              ),
+            ],
           ],
         ),
       ],

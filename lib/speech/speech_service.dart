@@ -100,6 +100,12 @@ abstract class SpeechService {
   /// Stops listening; the final result arrives via [events].
   Future<void> stop(int session);
 
+  /// Sends the last recording that did not get through (`network` or
+  /// `timeout` error) once more, as [session]: its `result` or `error`
+  /// follows. False when it is gone: it is kept in memory until the next
+  /// [start].
+  Future<bool> retry(int session, List<String> languages);
+
   /// Throws the dictation away: the microphone goes off, nothing is sent
   /// and no event follows.
   Future<void> cancel(int session);
@@ -237,6 +243,19 @@ class NativeSpeechService implements SpeechService {
     try {
       await _channel.invokeMethod<void>('stop', {'session': session});
     } catch (_) {}
+  }
+
+  @override
+  Future<bool> retry(int session, List<String> languages) async {
+    try {
+      return await _channel.invokeMethod<bool>('retry', {
+            'session': session,
+            'languages': languages,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
   }
 
   @override

@@ -56,6 +56,16 @@ class FakeSpeechService implements SpeechService {
     return startResult;
   }
 
+  /// Whether the native side still has the last clip.
+  bool hasClip = true;
+
+  @override
+  Future<bool> retry(int session, List<String> languages) async {
+    calls.add('retry(${languages.join(',')})');
+    sessions.add(session);
+    return hasClip;
+  }
+
   @override
   Future<Map<String, String>> supportedLanguages() async => const {};
 
@@ -299,6 +309,101 @@ void main() {
       await dictate('two');
       await dictate('  ');
       expect(controller.recent.entries.map((e) => e.text), ['two', 'one']);
+    });
+
+    test('a dictation that did not get through can be sent again', () async {
+      await controller.start(
+        autoFocus: true,
+        autoSend: false,
+        languages: ['de-DE'],
+      );
+      service.emit(const SpeechEvent.partial('half of'));
+      await Future<void>.delayed(Duration.zero);
+      await controller.stop();
+      service.emit(const SpeechEvent.error('network'));
+      await Future<void>.delayed(Duration.zero);
+      final offer = offers.single;
+      expect(offer.text, 'half of', reason: 'the preview is better than none');
+      expect(offer.message, kUnsentMessage);
+      expect(controller.recent.entries.single.text, 'half of');
+
+      offer.onRetry!();
+      await Future<void>.delayed(Duration.zero);
+      expect(service.calls.last, 'retry(de-DE)');
+      expect(controller.state, VoiceInputState.processing);
+      service.emit(
+        SpeechEvent.result('half of the text', session: service.sessions.last),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(evaluatedScripts.single, contains('half of the text'));
+      expect(offers, hasLength(1));
+      expect(controller.state, VoiceInputState.idle);
+    });
+
+    test('sent again without success it is offered again; an interrupted one '
+        'is still only offered', () async {
+      await controller.start(autoFocus: true, autoSend: true);
+      await controller.interrupt();
+      service.emit(const SpeechEvent.error('timeout'));
+      await Future<void>.delayed(Duration.zero);
+      expect(offers.single.text, '');
+      offers.single.onRetry!();
+      await Future<void>.delayed(Duration.zero);
+      service.emit(const SpeechEvent.error('network'));
+      await Future<void>.delayed(Duration.zero);
+      expect(offers, hasLength(2));
+      offers.last.onRetry!();
+      await Future<void>.delayed(Duration.zero);
+      service.emit(const SpeechEvent.result('here it is'));
+      await Future<void>.delayed(Duration.zero);
+      expect(evaluatedScripts, isEmpty);
+      expect(offers.last.text, 'here it is');
+      expect(offers.last.message, kInterruptedMessage);
+    });
+
+    test('a clip that is gone says so, and the button is free', () async {
+      await controller.start(autoFocus: true, autoSend: false);
+      await controller.stop();
+      service.emit(const SpeechEvent.error('network'));
+      await Future<void>.delayed(Duration.zero);
+      service.hasClip = false;
+      offers.single.onRetry!();
+      await Future<void>.delayed(Duration.zero);
+      expect(errorMessages.last, kClipGoneMessage);
+      expect(controller.canStart, isTrue);
+
+      // Not while the next one is recorded.
+      await controller.start(autoFocus: true, autoSend: false);
+      final before = service.calls.length;
+      offers.single.onRetry!();
+      await Future<void>.delayed(Duration.zero);
+      expect(service.calls, hasLength(before));
+      expect(controller.state, VoiceInputState.listening);
+    });
+
+    test(
+      'nothing was recorded, or nothing understood: only the error',
+      () async {
+        await controller.start(autoFocus: true, autoSend: false);
+        service.emit(const SpeechEvent.error('network'));
+        await Future<void>.delayed(Duration.zero);
+        await controller.start(autoFocus: true, autoSend: false);
+        await controller.stop();
+        service.emit(const SpeechEvent.error('no-match'));
+        await Future<void>.delayed(Duration.zero);
+        expect(offers, isEmpty);
+        expect(errorMessages, hasLength(2));
+      },
+    );
+
+    test('the microphone breaks off while the button is held: what was said '
+        'is offered, not inserted under the finger', () async {
+      await controller.start(autoFocus: true, autoSend: true);
+      service.emit(const SpeechEvent.result('until here'));
+      await Future<void>.delayed(Duration.zero);
+      expect(evaluatedScripts, isEmpty);
+      expect(offers.single.text, 'until here');
+      expect(offers.single.message, kMicStoppedMessage);
     });
 
     test('an interrupted hold is recognized, then only offered', () async {

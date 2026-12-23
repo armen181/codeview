@@ -81,4 +81,39 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(offer.message), findsOneWidget);
   });
+
+  testWidgets('one that was not sent offers to try again; without a text '
+      'there is nothing to insert', (tester) async {
+    var retries = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDictationOffer(
+                context,
+                DictationOffer(
+                  text: '',
+                  message: 'Not sent.',
+                  onRetry: () => retries++,
+                ),
+                onInsert: (_) {},
+              ),
+              child: const Text('fail'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('fail'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('dictation-offer-insert')), findsNothing);
+    expect(find.byKey(const Key('dictation-offer-copy')), findsNothing);
+    // The only way to it: it stays longer than the others.
+    await tester.pump(const Duration(seconds: 30));
+    await tester.tap(find.byKey(const Key('dictation-offer-retry')));
+    await tester.pumpAndSettle();
+    expect(retries, 1);
+    expect(find.text('Not sent.'), findsNothing);
+  });
 }

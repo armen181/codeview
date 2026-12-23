@@ -9,6 +9,7 @@ import 'package:codeview/ai/llm_client.dart';
 import 'package:codeview/data/server_store.dart';
 import 'package:codeview/data/settings_store.dart';
 import 'package:codeview/models/server.dart';
+import 'package:codeview/platform/screen_awake.dart';
 import 'package:codeview/screens/home_screen.dart';
 import 'package:codeview/speech/speech_service.dart';
 
@@ -222,6 +223,34 @@ void main() {
     await finish(tester);
   });
 
+  testWidgets('the screen stays on while it records', (tester) async {
+    final awake = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      kScreenAwakeChannel,
+      (call) async => awake.add(call.arguments),
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        kScreenAwakeChannel,
+        null,
+      ),
+    );
+    await home(tester);
+    expect(awake, [false]);
+    final finger = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('voice-input-button'))),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    speech.emit(SpeechEvent.listening(session: speech.sessions.last));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(awake, [false, true]);
+    await finger.up();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(awake, [false, true, false]);
+    await recognized(tester, 'done');
+    await finish(tester);
+  });
+
   testWidgets('a press while the last text is awaited does not click', (
     tester,
   ) async {
@@ -295,6 +324,22 @@ void main() {
       expect(llm.requests.last, isNot(contains('no, also the first word')));
       llm.answer.complete(edit('lunch at noon'));
       await tester.pump(const Duration(seconds: 1));
+      await finish(tester);
+    });
+
+    testWidgets('an instruction that failed is not mixed into the next', (
+      tester,
+    ) async {
+      await home(tester, ai: true);
+      pages.boxes['a'] = 'send the report';
+      await say(tester, 'translate it', ai: true);
+      llm.answer.completeError(const LlmFailure('The AI did not answer.'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 13));
+      llm.answer = Completer();
+      await say(tester, 'make it polite', ai: true);
+      expect(llm.requests.last, contains('make it polite'));
+      expect(llm.requests.last, isNot(contains('translate it')));
       await finish(tester);
     });
 

@@ -384,6 +384,29 @@ void main() {
       expect(h.appliedEdits.single.previousText, typed);
     });
 
+    test('the message was sent meanwhile: nothing goes into the empty box, '
+        'and the AI is not asked again', () async {
+      final h = _Harness(mode: AiApplyMode.always)
+        ..reads.addAll([_existing, '  '])
+        ..outcomes.add(_attention);
+      expect(await h.flow.process('polish'), VoiceEditOutcome.notApplied);
+      expect(h.calls, hasLength(1));
+      expect(h.applied, isEmpty);
+      expect(h.errors.single, contains('sent'));
+      expect(h.lost, ['polish']);
+    });
+
+    test('a proposal changed by hand is given back, not thrown away', () async {
+      final h = _Harness(mode: AiApplyMode.ask)
+        ..reads.addAll([_existing, '$_existing and more'])
+        ..outcomes.add(_attention)
+        ..decisions.add(const AiEditApply('My own careful words'));
+      expect(await h.flow.process('polish'), VoiceEditOutcome.notApplied);
+      expect(h.calls, hasLength(1));
+      expect(h.applied, isEmpty);
+      expect(h.lost, ['My own careful words']);
+    });
+
     test('text that keeps changing drops the edit with a message', () async {
       final h = _Harness(mode: AiApplyMode.always)
         ..reads.addAll([_existing, '$_existing v2', '$_existing v3'])

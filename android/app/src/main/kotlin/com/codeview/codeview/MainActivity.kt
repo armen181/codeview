@@ -303,6 +303,20 @@ class MainActivity : FlutterActivity() {
                         speech.stop(call.argument<Int>("session"))
                         result.success(null)
                     }
+                    // The last dictation did not get through: its clip once more.
+                    "retry" -> {
+                        val language = speechLanguage(call.argument("languages"))
+                        result.success(
+                            speech.retry(call.argument<Int>("session") ?: 0) { clip, emit ->
+                                SpeechSession(
+                                    recorder = SavedClip(clip),
+                                    api = GoogleSpeechApi(language),
+                                    preview = false,
+                                    emit = emit,
+                                )
+                            },
+                        )
+                    }
                     // Nothing is sent and no event follows.
                     "cancel" -> {
                         speech.cancel(call.argument<Int>("session"))
@@ -428,7 +442,7 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.hide(WindowInsets.Type.ime())
         }
-        val language = languages.firstOrNull { it.isNotBlank() } ?: "en-US"
+        val language = speechLanguage(languages)
         speech.start(session) { emit, onHeartbeat ->
             SpeechSession(
                 recorder = FlacRecorder(),
@@ -443,6 +457,9 @@ class MainActivity : FlutterActivity() {
         }
         result.success(mapOf("ok" to true))
     }
+
+    private fun speechLanguage(languages: List<String>?) =
+        languages?.firstOrNull { it.isNotBlank() } ?: "en-US"
 
     private fun restoreSoftInputMode() {
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)

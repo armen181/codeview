@@ -160,4 +160,60 @@ class SpeechHostTest {
         assertEquals(1, one.recorder.aborts)
         assertTrue(sent.isEmpty())
     }
+
+    /** A session whose clip did not get through. */
+    private fun lost(id: Int, clip: ByteArray): (String, Any?) -> Unit {
+        lateinit var tell: (String, Any?) -> Unit
+        val done = java.util.concurrent.CountDownLatch(1)
+        host.start(id) { emit, _ ->
+            tell = emit
+            SpeechSession(
+                recorder = SavedClip(clip),
+                api = FakeApi({ throw SpeechHttpException(403) }),
+                preview = false,
+                emit = { method, _ -> if (method == "onError") done.countDown() },
+            )
+        }
+        host.stop(id)
+        assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        return tell
+    }
+
+    private fun retry(id: Int): ByteArray? {
+        var clip: ByteArray? = null
+        val started = host.retry(id) { kept, _ ->
+            clip = kept
+            SpeechSession(IdleRecorder(), FakeApi({ null }), preview = false, emit = { _, _ -> })
+        }
+        assertEquals(clip != null, started)
+        return clip
+    }
+
+    @Test
+    fun `what did not get through can be sent again, until it does`() {
+        assertEquals(null, retry(1))
+        lost(2, byteArrayOf(1, 2, 3))("onError", "network")
+        main.advance(0)
+        assertEquals(listOf<Byte>(1, 2, 3), retry(3)?.toList())
+        // Under way: it is not kept a second time.
+        assertEquals(null, retry(4))
+    }
+
+    @Test
+    fun `a new dictation, a cancel or the end of the page drops it`() {
+        lost(1, byteArrayOf(1))("onError", "network")
+        main.advance(0)
+        Started(2)
+        host.cancel(2)
+        assertEquals(null, retry(3))
+
+        lost(4, byteArrayOf(1))
+        host.cancel(4)
+        assertEquals(null, retry(5))
+
+        lost(6, byteArrayOf(1))("onError", "network")
+        main.advance(0)
+        host.dispose()
+        assertEquals(null, retry(7))
+    }
 }
