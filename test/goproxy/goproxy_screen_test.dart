@@ -355,6 +355,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('goproxy-now-cancel-r1')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('gp-confirm-ok')));
+    await tester.pumpAndSettle();
     expect(fake.calls, containsAllInOrder(['go on r1', 'cancel r1']));
     expect(find.textContaining('Now ·'), findsNothing);
   });

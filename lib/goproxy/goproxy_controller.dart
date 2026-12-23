@@ -296,19 +296,24 @@ class GoProxyController extends ChangeNotifier {
   }
 
   /// Revokes codeview's device token (best effort: an unreachable GoProxy
-  /// must not keep the phone connected) and forgets the connection.
-  Future<void> disconnect() async {
+  /// must not keep the phone connected) and forgets the connection. False =
+  /// GoProxy may still accept the token: the user has to revoke it there.
+  Future<bool> disconnect() async {
+    var revoked = false;
     if (_connection.deviceTokenId.isNotEmpty) {
       try {
         await api.revokeDeviceToken(_connection.deviceTokenId);
-      } on GoProxyException {
-        // Revoke it in GoProxy's web UI (Settings → API tokens) later.
+        revoked = true;
+      } on GoProxyException catch (e) {
+        // Refused or not there: it was revoked before.
+        revoked = e.isUnauthorized || e.status == 404;
       }
     }
     _webSession = null;
     _unfollow();
     await forgetPassword();
     await setConnection(const GoProxyConnection.none());
+    return revoked;
   }
 
   /// Runs [action] with a WEB session client — for everything a device

@@ -60,14 +60,37 @@ class _OverviewTabState extends State<OverviewTab> with GpWhileShown {
   }
 
   Future<void> _openAction(Future<void> Function() call) async {
-    await gpCall(context, call);
+    await gpCall(context, () async {
+      try {
+        await call();
+      } on GoProxyException catch (e) {
+        if (e.status != 404) rethrow;
+        // It ended by itself meanwhile.
+      }
+    });
     await _loadOpen();
+  }
+
+  Future<void> _stop(GpActive a) async {
+    if (!await gpConfirm(
+      context,
+      title: 'Stop this request?',
+      body:
+          '${a.model.split('/').last}: ${a.doing}. The program that sent it '
+          'gets an error.',
+      ok: 'Stop',
+      danger: true,
+    )) {
+      return;
+    }
+    await _openAction(() => _gp.api.cancelActive(a.id));
   }
 
   List<Widget> _nowList(BuildContext context, GpState state) => [
     if (_open.isNotEmpty) GpSection('Now · ${_open.length} open'),
     for (final a in _open)
       Card(
+        key: ValueKey('goproxy-now-${a.id}'),
         margin: const EdgeInsets.only(bottom: 8),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
@@ -104,10 +127,9 @@ class _OverviewTabState extends State<OverviewTab> with GpWhileShown {
               if (a.canCancel)
                 IconButton(
                   key: Key('goproxy-now-cancel-${a.id}'),
-                  tooltip: 'Cancel this request',
+                  tooltip: 'Stop this request',
                   icon: const Icon(Icons.close_rounded),
-                  onPressed: () =>
-                      _openAction(() => _gp.api.cancelActive(a.id)),
+                  onPressed: () => _stop(a),
                 ),
             ],
           ),
@@ -262,7 +284,15 @@ class _OverviewTabState extends State<OverviewTab> with GpWhileShown {
           ),
         ),
       ),
-      ..._nowList(context, state),
+      const SizedBox(height: 8),
+      _routingCard(context, state),
+      // Below the switches: these come and go all the time.
+      GpSmoothSize(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: _nowList(context, state),
+        ),
+      ),
       if (_today != null) ..._todayStrip(context, _today!),
       if (state.sessionsActive > 0 || state.peakActive)
         Padding(
@@ -281,8 +311,6 @@ class _OverviewTabState extends State<OverviewTab> with GpWhileShown {
             style: theme.textTheme.bodySmall,
           ),
         ),
-      const SizedBox(height: 8),
-      _routingCard(context, state),
       if (state.groups.isNotEmpty) ...[
         const GpSection('Provider groups'),
         for (final g in state.groups) _GroupCard(group: g, state: state),
@@ -385,28 +413,23 @@ class _OverviewTabState extends State<OverviewTab> with GpWhileShown {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: DropdownButtonFormField<String>(
+            child: GpChoice<String>(
               key: const Key('goproxy-preferred'),
-              initialValue: preferredValid ? state.preferred : '',
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Use first',
-                isDense: true,
-              ),
-              items: [
-                const DropdownMenuItem(value: '', child: Text('My order')),
+              label: 'Use first',
+              value: preferredValid ? state.preferred : '',
+              options: {
+                '': 'My order',
                 for (final a in state.accounts)
-                  DropdownMenuItem(
-                    value: a.id,
-                    child: Text('${a.name} [${a.providerLabel}]'),
-                  ),
-              ],
-              onChanged: (v) async {
+                  a.id: '${a.name} [${a.providerLabel}]',
+              },
+              onPicked: (v) async {
                 await gpCall(
                   context,
                   () => _gp.api.setRouting(
-                    rules: [for (final r in state.rules) r.toJson()],
-                    preferred: v ?? '',
+                    rules: [
+                      for (final r in (_gp.state ?? state).rules) r.toJson(),
+                    ],
+                    preferred: v,
                   ),
                 );
                 await _gp.refresh();
