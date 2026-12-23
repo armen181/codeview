@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Locale, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 
@@ -57,6 +58,16 @@ String voiceErrorMessage(String? code) {
   }
 }
 
+/// The language tag the speech service gets for [locale] ("uk-UA"). A
+/// script ("zh-Hans-CN") is left out: the service does not know it.
+String speechLanguageTag(Locale locale) {
+  if (locale.languageCode == 'und') return 'en-US';
+  final country = locale.countryCode ?? '';
+  return country.isEmpty
+      ? locale.languageCode
+      : '${locale.languageCode}-$country';
+}
+
 /// Shown when the button is pressed while the last dictation is still being
 /// recognized or inserted.
 const String kStillWorkingMessage = 'Still working on your last dictation.';
@@ -113,9 +124,13 @@ class SpeechController extends ChangeNotifier {
     this.insertTimeout = const Duration(seconds: 10),
     this.resultTimeout = const Duration(seconds: 75),
     RecentDictations? recent,
+    this.systemLocale,
   }) : recent = recent ?? RecentDictations() {
     _subscription = service.events.listen(_onEvent);
   }
+
+  /// The phone's language (tests); the real one when not given.
+  final Locale Function()? systemLocale;
 
   /// How long the live preview keeps the final text once a session has
   /// ended (inserted, cancelled or failed) before it clears and fades out.
@@ -162,12 +177,16 @@ class SpeechController extends ChangeNotifier {
   VoiceInputState _state = VoiceInputState.idle;
   String? _previewText;
   _Session? _session;
+  PttMode? _mode;
   int _lastSessionId = 0;
   bool _disposed = false;
   Timer? _errorResetTimer;
   Timer? _resultTimer;
 
   VoiceInputState get state => _state;
+
+  /// Which button [state] is about; null when idle.
+  PttMode? get activeMode => _state == VoiceInputState.idle ? null : _mode;
 
   /// Whether a press starts a dictation now (false while one is recorded,
   /// recognized or inserted).
@@ -193,6 +212,7 @@ class SpeechController extends ChangeNotifier {
 
   /// Press-and-hold start. Nothing happens while already listening; while
   /// the last dictation is still being worked on, [onError] says so.
+  /// [languages]: the first one counts; none = the phone's language.
   /// [preview]: show the text while listening (see [previewText]).
   Future<void> start({
     required bool autoFocus,
@@ -212,6 +232,7 @@ class SpeechController extends ChangeNotifier {
       autoFocus: autoFocus,
       autoSend: autoSend,
     );
+    _mode = mode;
     _errorResetTimer?.cancel();
     _previewText = null;
     _setState(VoiceInputState.idle);
@@ -229,7 +250,13 @@ class SpeechController extends ChangeNotifier {
     session.requested = true;
     final result = await service.start(
       session: session.id,
-      languages: languages,
+      languages: languages.isNotEmpty
+          ? languages
+          : [
+              speechLanguageTag(
+                systemLocale?.call() ?? PlatformDispatcher.instance.locale,
+              ),
+            ],
       preview: preview,
     );
     if (_session != session || session.released) return;

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show Locale;
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -87,6 +88,7 @@ void main() {
         return true;
       },
       onError: (message) => errorMessages.add(message),
+      systemLocale: () => const Locale('uk', 'UA'),
     );
   });
 
@@ -345,6 +347,46 @@ void main() {
     });
   });
 
+  test('the language tag of the phone', () {
+    String tag(String language, [String? country, String? script]) =>
+        speechLanguageTag(
+          Locale.fromSubtags(
+            languageCode: language,
+            countryCode: country,
+            scriptCode: script,
+          ),
+        );
+    expect(tag('de', 'DE'), 'de-DE');
+    expect(tag('zh', 'CN', 'Hans'), 'zh-CN');
+    expect(tag('uk'), 'uk');
+    expect(tag('und'), 'en-US');
+  });
+
+  test(
+    'the active mode follows the dictation, also through an error',
+    () async {
+      expect(controller.activeMode, isNull);
+      await controller.start(
+        autoFocus: true,
+        autoSend: false,
+        mode: PttMode.aiEdit,
+      );
+      expect(controller.activeMode, PttMode.aiEdit);
+      service.emit(const SpeechEvent.error('no-match'));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.state, VoiceInputState.error);
+      expect(controller.activeMode, PttMode.aiEdit);
+      await controller.start(
+        autoFocus: true,
+        autoSend: false,
+        mode: PttMode.dictate,
+      );
+      expect(controller.activeMode, PttMode.dictate);
+      await controller.cancel();
+      expect(controller.activeMode, isNull);
+    },
+  );
+
   test('the messages name only what exists', () {
     expect(voiceErrorMessage('network'), isNot(contains('Settings')));
     expect(voiceErrorMessage('network'), contains('internet'));
@@ -381,7 +423,8 @@ void main() {
     'offline and autoSend are passed through to script and native',
     () async {
       await controller.start(autoFocus: false, autoSend: true);
-      expect(service.calls, contains('start()'));
+      // No language chosen: the phone's, not English.
+      expect(service.calls, contains('start(uk-UA)'));
 
       await controller.stop();
       service.emit(const SpeechEvent.result('go'));
