@@ -600,9 +600,20 @@ class _PcPageState extends State<PcPage> {
 
   // Job being followed.
   String? _jobId;
+  String _jobAction = '';
   String _jobLabel = '';
   GpJob? _job;
   Timer? _jobTimer;
+
+  /// A read of the job is under way (one at a time).
+  bool _polling = false;
+
+  /// Reads of the job that failed one after another, and why the last one
+  /// did; after [_jobFailsMax] codeview stops and says so.
+  int _jobFails = 0;
+  String _jobProblem = '';
+  static const _jobFailsMax = 5;
+  bool get _jobLost => _jobFails >= _jobFailsMax;
 
   /// The running job changes where DSH's web UI is: re-import when it
   /// finishes well.
@@ -615,8 +626,9 @@ class _PcPageState extends State<PcPage> {
   bool _modelsDirty = false;
   String _modelFilter = '';
 
-  // Web UI section.
-  bool? _webLan;
+  // Web UI section: what the PC has, until the user changes it here.
+  bool? _webLanEdit;
+  bool _webPortEdited = false;
   final _webPort = TextEditingController();
   String? _shownPassword;
 
@@ -630,6 +642,10 @@ class _PcPageState extends State<PcPage> {
 
   final _scroll = ScrollController();
 
+  /// Sections the user opened or closed; the list drops the ones far off the
+  /// screen, and they come back as they were.
+  final Map<String, bool> _sections = {};
+
   /// The action's card is near the top; the button may be far below.
   void _showJobCard() {
     if (!_scroll.hasClients) return;
@@ -642,7 +658,7 @@ class _PcPageState extends State<PcPage> {
 
   GoProxyController get _gp => widget.controller;
   GpMachine? get _m => _detail?.machine;
-  bool get _busy => _jobId != null && !(_job?.done ?? false);
+  bool get _busy => _jobId != null && !_jobLost && !(_job?.done ?? false);
 
   @override
   void initState() {
@@ -665,23 +681,29 @@ class _PcPageState extends State<PcPage> {
       setState(() {
         _detail = detail;
         _error = null;
-        _webLan ??=
-            detail.machine.webUiHost == '0.0.0.0' || detail.machine.webUiLan;
-        if (_webPort.text.isEmpty) {
-          _webPort.text = '${detail.machine.webUiPort}';
-        }
+        // An edit the PC has by now (it was applied) is none any more.
+        if (_webLanEdit == _webLanOf(detail.machine)) _webLanEdit = null;
+        final port = '${detail.machine.webUiPort}';
+        if (_webPort.text.trim() == port) _webPortEdited = false;
+        if (!_webPortEdited && _webPort.text != port) _webPort.text = port;
       });
       // An action started somewhere else (or by its wait's end) is followed
       // too; only a web login may read it.
       final running = detail.machine.job;
       if (running != null && _jobId == null && _gp.hasWebSession) {
-        _follow(running.id, _jobs[running.action]?.$1 ?? running.action);
+        _follow(
+          running.id,
+          running.action,
+          _jobs[running.action]?.$1 ?? running.action,
+        );
       }
       _loadUsage(detail.machine);
     } on GoProxyException catch (e) {
       if (mounted) setState(() => _error = e.message);
     }
   }
+
+  static bool _webLanOf(GpMachine m) => m.webUiHost == '0.0.0.0' || m.webUiLan;
 
   Future<void> _loadUsage(GpMachine m) async {
     try {
@@ -767,23 +789,51 @@ class _PcPageState extends State<PcPage> {
       return;
     }
     _showJobCard();
-    await _follow(jobId, name, importAfter: importAfter);
+    await _follow(jobId, action, name, importAfter: importAfter);
   }
 
   Future<void> _follow(
     String jobId,
+    String action,
     String label, {
     bool importAfter = false,
   }) async {
     setState(() {
       _jobId = jobId;
+      _jobAction = action;
       _jobLabel = label;
       _job = null;
       _importAfterJob = importAfter;
     });
+    await _readJob();
+  }
+
+  /// Reads the job now and every few seconds until it is done.
+  Future<void> _readJob() async {
+    setState(() {
+      _jobFails = 0;
+      _jobProblem = '';
+    });
     _jobTimer?.cancel();
     _jobTimer = Timer.periodic(widget.jobPollEvery, (_) => _pollJob());
     await _pollJob();
+  }
+
+  /// "Try again" on a job codeview could not follow; the web login may be
+  /// over, so this may ask for the password.
+  Future<void> _followAgain() async {
+    if (!_gp.hasWebSession) {
+      final jobId = _jobId;
+      if (jobId == null) return;
+      final job = await gpWeb(
+        context,
+        _gp,
+        (web, _) => web.machineJob(widget.machineId, jobId),
+        verb: 'Continue',
+      );
+      if (job == null || !mounted) return;
+    }
+    await _readJob();
   }
 
   /// Reads what the PC does now and asks when [action] would stop it. Null
@@ -834,6 +884,7 @@ class _PcPageState extends State<PcPage> {
     if (now) {
       await _follow(
         job.id,
+        job.action,
         _jobs[job.action]?.$1 ?? job.action,
         importAfter: job.action.startsWith('dsh-'),
       );
@@ -894,39 +945,75 @@ class _PcPageState extends State<PcPage> {
 
   Future<void> _pollJob() async {
     final jobId = _jobId;
-    if (jobId == null) return;
+    if (jobId == null || _polling) return;
+    _polling = true;
+    GpJob? job;
+    var problem = '';
+    var gone = false;
+    var fails = 1;
     try {
-      final job = await _gp.withWeb(
+      job = await _gp.withWeb(
         () async => null,
         (web, _) => web.machineJob(widget.machineId, jobId),
       );
-      if (job == null || !mounted) return;
-      setState(() => _job = job);
-      if (job.done) {
-        _jobTimer?.cancel();
-        gpSnack(
-          context,
-          job.ok ? '$_jobLabel finished.' : '$_jobLabel failed: ${job.error}',
-        );
-        await _gp.withWeb(
-          () async => null,
-          (web, _) => web.checkMachine(widget.machineId),
-        );
-        await _load();
-        if (_models != null) await _loadModels();
-        _gp.refresh();
-        if (job.ok && _importAfterJob && widget.onImportPcs != null) {
-          _importAfterJob = false;
-          final summary = await widget.onImportPcs!();
-          if (summary != null && mounted) gpSnack(context, summary);
-        }
+      if (job == null) {
+        problem = 'The web login is over.';
+        fails = _jobFailsMax; // more reads do not bring it back
       }
     } on GoProxyException catch (e) {
-      if (mounted && e.status == 404) {
-        _jobTimer?.cancel();
-        setState(() => _jobId = null);
-      }
+      problem = e.message;
+      gone = e.status == 404;
+    } finally {
+      _polling = false;
     }
+    // Another job (or none) is followed by now.
+    if (!mounted || _jobId != jobId) return;
+    if (job == null) {
+      setState(() {
+        if (gone) {
+          _jobId = null;
+        } else {
+          _jobFails += fails;
+          _jobProblem = problem;
+        }
+      });
+      if (gone || _jobLost) _jobTimer?.cancel();
+      return;
+    }
+    final ended = job.done && !(_job?.done ?? false);
+    setState(() {
+      _job = job;
+      _jobFails = 0;
+    });
+    if (ended) await _jobEnded(job);
+  }
+
+  Future<void> _jobEnded(GpJob job) async {
+    _jobTimer?.cancel();
+    gpSnack(
+      context,
+      job.ok ? '$_jobLabel finished.' : '$_jobLabel failed: ${job.error}',
+    );
+    final savedModels = job.ok && _jobAction == 'models';
+    final import = job.ok && _importAfterJob;
+    _importAfterJob = false;
+    try {
+      await _gp.withWeb(
+        () async => null,
+        (web, _) => web.checkMachine(widget.machineId),
+      );
+    } on GoProxyException {
+      // The PC's status says so.
+    }
+    if (!mounted) return;
+    await _load();
+    if (!mounted) return;
+    // Ticks that are not saved yet stay.
+    if (_models != null && (savedModels || !_modelsDirty)) await _loadModels();
+    _gp.refresh();
+    if (!import || !mounted || widget.onImportPcs == null) return;
+    final summary = await widget.onImportPcs!();
+    if (summary != null && mounted) gpSnack(context, summary);
   }
 
   // ---- actions ----
@@ -1139,18 +1226,28 @@ class _PcPageState extends State<PcPage> {
     ),
   );
 
-  Future<void> _applyWebUi({String? password}) {
+  Future<void> _setWebUi({
+    required bool lan,
+    required int port,
+    String? password,
+  }) => _startJob(
+    'webui',
+    (web, _, idle) => web.setMachineWebUi(
+      widget.machineId,
+      lan: lan,
+      port: port,
+      password: password,
+      whenIdle: idle,
+    ),
+  );
+
+  Future<void> _applyWebUi(GpMachine m) async {
     final port = int.tryParse(_webPort.text.trim());
-    return _startJob(
-      'webui',
-      (web, _, idle) => web.setMachineWebUi(
-        widget.machineId,
-        lan: _webLan ?? false,
-        port: port,
-        password: password,
-        whenIdle: idle,
-      ),
-    );
+    if (port == null || port < 1 || port > 65535) {
+      gpSnack(context, 'Enter a valid port');
+      return;
+    }
+    await _setWebUi(lan: _webLanEdit ?? _webLanOf(m), port: port);
   }
 
   Future<void> _newWebPassword() async {
@@ -1167,18 +1264,26 @@ class _PcPageState extends State<PcPage> {
       }
       return;
     }
-    await _applyWebUi(password: password);
+    // Only the password changes: the rest stays as the PC has it.
+    final m = _m;
+    if (m == null) return;
+    await _setWebUi(lan: _webLanOf(m), port: m.webUiPort, password: password);
   }
 
   Future<void> _showWebPassword() async {
-    final password = await gpWeb(
+    final answer = await gpWeb(
       context,
       _gp,
-      (web, adminPassword) =>
-          web.webUiPassword(widget.machineId, adminPassword: adminPassword),
+      (web, adminPassword) async => (
+        password: await web.webUiPassword(
+          widget.machineId,
+          adminPassword: adminPassword,
+        ),
+      ),
       verb: 'Show',
     );
-    if (!mounted) return;
+    if (answer == null || !mounted) return; // cancelled or failed
+    final password = answer.password;
     if (password == null) {
       gpSnack(context, 'No web UI password is set on this PC');
       return;
@@ -1283,8 +1388,11 @@ class _PcPageState extends State<PcPage> {
     clipBehavior: Clip.antiAlias,
     child: ExpansionTile(
       key: key,
-      initiallyExpanded: open,
-      onExpansionChanged: onExpansionChanged,
+      initiallyExpanded: _sections[title] ?? open,
+      onExpansionChanged: (open) {
+        _sections[title] = open;
+        onExpansionChanged?.call(open);
+      },
       title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       expandedCrossAxisAlignment: CrossAxisAlignment.start,
@@ -1465,6 +1573,12 @@ class _PcPageState extends State<PcPage> {
     final scheme = Theme.of(context).colorScheme;
     final job = _job;
     final done = job?.done ?? false;
+    final lost = !done && _jobLost;
+    void close() {
+      _jobTimer?.cancel();
+      setState(() => _jobId = null);
+    }
+
     return Card(
       key: const Key('goproxy-job-panel'),
       margin: const EdgeInsets.only(bottom: 8),
@@ -1481,48 +1595,67 @@ class _PcPageState extends State<PcPage> {
                     style: const TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
-                if (!done)
+                if (done)
+                  _badge(
+                    job!.ok ? 'Done' : 'Failed',
+                    job.ok ? _okColor() : scheme.error,
+                  )
+                else if (!lost)
                   const SizedBox(
                     width: 16,
                     height: 16,
                     child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                else
-                  _badge(
-                    job!.ok ? 'Done' : 'Failed',
-                    job.ok ? _okColor() : scheme.error,
                   ),
-                if (done)
+                if (done || lost)
                   IconButton(
                     tooltip: 'Close',
                     icon: const Icon(Icons.close_rounded),
-                    onPressed: () => setState(() => _jobId = null),
+                    onPressed: close,
                   ),
               ],
             ),
             const SizedBox(height: 6),
-            Container(
-              width: double.infinity,
-              constraints: const BoxConstraints(maxHeight: 220),
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(8),
+            if (lost) ...[
+              Text(
+                'Cannot follow this job',
+                style: TextStyle(
+                  color: scheme.error,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              child: SingleChildScrollView(
-                reverse: true,
-                child: SelectableText(
-                  (job == null || job.lines.isEmpty)
-                      ? 'Waiting for output…'
-                      : job.lines.join('\n'),
-                  style: const TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 11.5,
-                    color: Color(0xFFE2E8F0),
+              Text('$_jobProblem\nIt may still run on the PC.'),
+              Align(
+                alignment: Alignment.centerRight,
+                child: OutlinedButton(
+                  key: const Key('goproxy-job-again'),
+                  onPressed: _followAgain,
+                  child: const Text('Try again'),
+                ),
+              ),
+            ],
+            if (!lost || (job != null && job.lines.isNotEmpty))
+              Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 220),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF0F172A),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: SingleChildScrollView(
+                  reverse: true,
+                  child: SelectableText(
+                    (job == null || job.lines.isEmpty)
+                        ? 'Waiting for output…'
+                        : job.lines.join('\n'),
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 11.5,
+                      color: Color(0xFFE2E8F0),
+                    ),
                   ),
                 ),
               ),
-            ),
             if (done && !job!.ok && job.error.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
@@ -1584,6 +1717,8 @@ class _PcPageState extends State<PcPage> {
         ),
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
+          initiallyExpanded: _sections['Single steps'] ?? false,
+          onExpansionChanged: (open) => _sections['Single steps'] = open,
           title: const Text('Single steps'),
           children: [
             Wrap(
@@ -1965,11 +2100,12 @@ class _PcPageState extends State<PcPage> {
           key: const Key('goproxy-pc-webui-lan'),
           contentPadding: EdgeInsets.zero,
           title: const Text('Reachable from the local network'),
-          value: _webLan ?? false,
-          onChanged: usable ? (v) => setState(() => _webLan = v) : null,
+          value: _webLanEdit ?? _webLanOf(m),
+          onChanged: usable ? (v) => setState(() => _webLanEdit = v) : null,
         ),
         TextField(
           controller: _webPort,
+          onChanged: (_) => _webPortEdited = true,
           keyboardType: TextInputType.number,
           decoration: const InputDecoration(
             labelText: 'Port',
@@ -1984,7 +2120,7 @@ class _PcPageState extends State<PcPage> {
           children: [
             FilledButton(
               key: const Key('goproxy-pc-webui-apply'),
-              onPressed: usable ? () => _applyWebUi() : null,
+              onPressed: usable ? () => _applyWebUi(m) : null,
               child: const Text('Apply'),
             ),
             OutlinedButton(
