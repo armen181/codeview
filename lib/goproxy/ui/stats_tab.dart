@@ -8,6 +8,7 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
+import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/stats_chart.dart';
 
 String _pct(double? v) => v == null ? '—' : '${v.round()}%';
@@ -774,7 +775,7 @@ class FailedPage extends StatefulWidget {
   State<FailedPage> createState() => _FailedPageState();
 }
 
-class _FailedPageState extends State<FailedPage> {
+class _FailedPageState extends State<FailedPage> with GpPageLoad<FailedPage> {
   GpFailed? _failed;
   bool _showCleared = false;
 
@@ -787,18 +788,16 @@ class _FailedPageState extends State<FailedPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    final failed = await gpCall(
-      context,
-      () => widget.api.failed(
-        hours: widget.hours,
-        userId: widget.userId,
-        model: widget.model,
-        cleared: _showCleared,
-      ),
-    );
-    if (failed != null && mounted) setState(() => _failed = failed);
-  }
+  Future<void> _load() => loadPage(
+    () => widget.api.failed(
+      hours: widget.hours,
+      userId: widget.userId,
+      model: widget.model,
+      cleared: _showCleared,
+    ),
+    (failed) => _failed = failed,
+    empty: _failed == null,
+  );
 
   Future<void> _clear() async {
     final mark = await gpCall(context, widget.api.clearErrors);
@@ -829,7 +828,7 @@ class _FailedPageState extends State<FailedPage> {
         ),
       ),
       body: f == null
-          ? const Center(child: CircularProgressIndicator())
+          ? GpWaiting(problem: loadProblem, onRetry: _load)
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
@@ -940,7 +939,8 @@ class WindowRequestsPage extends StatefulWidget {
   State<WindowRequestsPage> createState() => _WindowRequestsPageState();
 }
 
-class _WindowRequestsPageState extends State<WindowRequestsPage> {
+class _WindowRequestsPageState extends State<WindowRequestsPage>
+    with GpPageLoad<WindowRequestsPage> {
   List<GpWindowRequest>? _rows;
   late final DateTime _to = DateTime.now().toUtc();
 
@@ -950,17 +950,12 @@ class _WindowRequestsPageState extends State<WindowRequestsPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    final rows = await gpCall(
-      context,
-      () => widget.api.windowRequests(
-        widget.accountId,
-        from: widget.from,
-        to: _to,
-      ),
-    );
-    if (rows != null && mounted) setState(() => _rows = rows);
-  }
+  Future<void> _load() => loadPage(
+    () =>
+        widget.api.windowRequests(widget.accountId, from: widget.from, to: _to),
+    (rows) => _rows = rows,
+    empty: _rows == null,
+  );
 
   Future<void> _copyCsv() async {
     final csv = await gpCall(
@@ -996,7 +991,7 @@ class _WindowRequestsPageState extends State<WindowRequestsPage> {
         ],
       ),
       body: rows == null
-          ? const Center(child: CircularProgressIndicator())
+          ? GpWaiting(problem: loadProblem, onRetry: _load)
           : ListView(
               padding: const EdgeInsets.all(12),
               children: [
@@ -1064,7 +1059,8 @@ class SessionStatsPage extends StatefulWidget {
   State<SessionStatsPage> createState() => _SessionStatsPageState();
 }
 
-class _SessionStatsPageState extends State<SessionStatsPage> {
+class _SessionStatsPageState extends State<SessionStatsPage>
+    with GpPageLoad<SessionStatsPage> {
   GpSeries? _series;
 
   @override
@@ -1073,10 +1069,9 @@ class _SessionStatsPageState extends State<SessionStatsPage> {
     _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load() {
     final s = widget.session;
-    final series = await gpCall(
-      context,
+    return loadPage(
       () => widget.api.statsSeries(
         hours: widget.hours,
         userId: widget.userId,
@@ -1084,8 +1079,9 @@ class _SessionStatsPageState extends State<SessionStatsPage> {
         from: s.id.isEmpty ? null : s.firstSeen,
         to: s.id.isEmpty ? null : s.lastSeen?.add(const Duration(seconds: 60)),
       ),
+      (series) => _series = series,
+      empty: _series == null,
     );
-    if (series != null && mounted) setState(() => _series = series);
   }
 
   @override
@@ -1133,7 +1129,7 @@ class _SessionStatsPageState extends State<SessionStatsPage> {
           ),
           const SizedBox(height: 12),
           if (_series == null)
-            const Center(child: CircularProgressIndicator())
+            GpWaiting(problem: loadProblem, onRetry: _load)
           else
             ActivityChart(series: _series!),
         ],

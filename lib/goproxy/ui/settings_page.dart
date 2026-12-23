@@ -41,6 +41,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
   }
 
   Future<void> _load() async {
+    if (_raw == null && _error != null) setState(() => _error = null);
     try {
       final raw = await _api.settings();
       if (mounted) {
@@ -99,11 +100,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
         ],
       ),
       body: raw == null
-          ? Center(
-              child: _error == null
-                  ? const CircularProgressIndicator()
-                  : Text(_error!),
-            )
+          ? GpWaiting(problem: _error, onRetry: _load)
           : ListenableBuilder(
               listenable: _gp,
               builder: (context, _) => _body(context, raw, _gp.state),
@@ -167,13 +164,12 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     int current, {
     String label = 'Value',
   }) async {
-    final v = await gpPrompt(
+    final n = await gpPromptCount(
       context,
       title: title,
       label: label,
       initial: '$current',
     );
-    final n = int.tryParse(v?.trim() ?? '');
     if (n != null && n != current) await _save({key: n});
   }
 
@@ -241,8 +237,10 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
           ),
           TextButton.icon(
             onPressed: () async {
-              await gpCall(context, _api.recheckQuotas);
-              if (context.mounted) gpSnack(context, 'Quotas re-checked');
+              if (await gpCallDone(context, _api.recheckQuotas) &&
+                  context.mounted) {
+                gpSnack(context, 'Quotas re-checked');
+              }
             },
             icon: const Icon(Icons.sync_rounded),
             label: const Text('Re-check quotas'),
@@ -376,13 +374,12 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
               subtitle: Text('${aging[key] ?? fallback}'),
               trailing: const Icon(Icons.edit_outlined),
               onTap: () async {
-                final v = await gpPrompt(
+                final n = await gpPromptCount(
                   context,
                   title: label,
                   label: label,
                   initial: '${aging[key] ?? fallback}',
                 );
-                final n = int.tryParse(v?.trim() ?? '');
                 if (n != null) {
                   await _save({
                     'toolResultAging': {...aging, key: n},
@@ -409,8 +406,11 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
                 danger: true,
               )) {
                 if (!context.mounted) return;
-                await gpCall(context, () => _api.agingPurge(confirm: true));
-                if (context.mounted) gpSnack(context, 'Purged');
+                final done = await gpCallDone(
+                  context,
+                  () => _api.agingPurge(confirm: true),
+                );
+                if (done && context.mounted) gpSnack(context, 'Purged');
               }
             },
             child: const Text('Purge originals…'),
@@ -430,13 +430,12 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
             subtitle: Text('${lowWrite['memoryMB'] ?? 64}'),
             trailing: const Icon(Icons.edit_outlined),
             onTap: () async {
-              final v = await gpPrompt(
+              final n = await gpPromptCount(
                 context,
                 title: 'Memory',
                 label: 'MB',
                 initial: '${lowWrite['memoryMB'] ?? 64}',
               );
-              final n = int.tryParse(v?.trim() ?? '');
               if (n != null) {
                 await _save({
                   'lowWrite': {'memoryMB': n},
@@ -503,6 +502,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
                     title: 'Connect opencode by hand',
                     secret: c.command,
                     note: 'Run on the PC, then approve the sign-in here.',
+                    once: false,
                   );
                 },
                 child: const Text('Connect by hand'),

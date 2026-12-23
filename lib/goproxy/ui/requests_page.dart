@@ -18,7 +18,8 @@ class RequestLogPage extends StatefulWidget {
   State<RequestLogPage> createState() => _RequestLogPageState();
 }
 
-class _RequestLogPageState extends State<RequestLogPage> {
+class _RequestLogPageState extends State<RequestLogPage>
+    with GpPageLoad<RequestLogPage> {
   List<GpRequest>? _rows;
   String _filter = '';
 
@@ -30,10 +31,8 @@ class _RequestLogPageState extends State<RequestLogPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    final rows = await gpCall(context, () => _api.requests());
-    if (rows != null && mounted) setState(() => _rows = rows);
-  }
+  Future<void> _load() =>
+      loadPage(_api.requests, (rows) => _rows = rows, empty: _rows == null);
 
   Future<void> _inspect(GpRequest r) async {
     String body;
@@ -106,7 +105,7 @@ class _RequestLogPageState extends State<RequestLogPage> {
         ],
       ),
       body: _rows == null
-          ? const Center(child: CircularProgressIndicator())
+          ? GpWaiting(problem: loadProblem, onRetry: _load)
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(

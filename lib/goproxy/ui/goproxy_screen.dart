@@ -143,9 +143,11 @@ class _GoProxyScreenState extends State<GoProxyScreen> {
             tooltip: 'Re-check quotas',
             icon: const Icon(Icons.sync_rounded),
             onPressed: () async {
-              await gpCall(context, _gp.api.recheckQuotas);
+              final done = await gpCallDone(context, _gp.api.recheckQuotas);
               await _gp.refresh();
-              if (context.mounted) gpSnack(context, 'Quotas re-checked');
+              if (done && context.mounted) {
+                gpSnack(context, 'Quotas re-checked');
+              }
             },
           ),
           if (widget.onOpenWebUi != null)

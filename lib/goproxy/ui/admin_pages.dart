@@ -21,7 +21,8 @@ class SigninsPage extends StatefulWidget {
   State<SigninsPage> createState() => _SigninsPageState();
 }
 
-class _SigninsPageState extends State<SigninsPage> {
+class _SigninsPageState extends State<SigninsPage>
+    with GpPageLoad<SigninsPage> {
   GpSignins? _data;
 
   /// userCode → chosen user id ('' = a new user).
@@ -35,10 +36,11 @@ class _SigninsPageState extends State<SigninsPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  Future<void> _load() async {
-    final data = await gpWeb(context, _gp, (w, _) => w.signins(), verb: 'Show');
-    if (data != null && mounted) setState(() => _data = data);
-  }
+  Future<void> _load() => loadPage(
+    () => gpAskWeb(context, _gp, (w, _) => w.signins(), verb: 'Show'),
+    (data) => _data = data,
+    empty: _data == null,
+  );
 
   String _newName(GpPendingSignin p) => 'opencode on ${p.ip}';
 
@@ -49,14 +51,15 @@ class _SigninsPageState extends State<SigninsPage> {
         (data.users.any((u) => u.name == _newName(p))
             ? data.users.firstWhere((u) => u.name == _newName(p)).id
             : '');
-    await gpWeb(
+    final done = await gpWebDone(
       context,
       _gp,
       (w, _) => pick.isEmpty
           ? w.approveSignin(p.userCode, newUserName: _newName(p))
           : w.approveSignin(p.userCode, userId: pick),
     );
-    if (mounted) gpSnack(context, 'Approved ${p.userCode}');
+    if (!done || !mounted) return;
+    gpSnack(context, 'Approved ${p.userCode}');
     await _load();
   }
 
@@ -81,7 +84,7 @@ class _SigninsPageState extends State<SigninsPage> {
         ],
       ),
       body: data == null
-          ? const Center(child: CircularProgressIndicator())
+          ? GpWaiting(problem: loadProblem, onRetry: _load)
           : ListView(
               padding: const EdgeInsets.all(12),
               children: [
@@ -187,7 +190,7 @@ class McpPage extends StatefulWidget {
   State<McpPage> createState() => _McpPageState();
 }
 
-class _McpPageState extends State<McpPage> {
+class _McpPageState extends State<McpPage> with GpPageLoad<McpPage> {
   GpMcp? _mcp;
   List<GpMachine> _pcs = const [];
 
@@ -200,14 +203,14 @@ class _McpPageState extends State<McpPage> {
   }
 
   Future<void> _load() async {
-    final mcp = await gpWeb(context, _gp, (w, _) => w.mcp(), verb: 'Show');
-    if (!mounted) return;
+    await loadPage(
+      () => gpAskWeb(context, _gp, (w, _) => w.mcp(), verb: 'Show'),
+      (mcp) => _mcp = mcp,
+      empty: _mcp == null,
+    );
+    if (!mounted || _mcp == null) return;
     final pcs = await gpCall(context, _gp.api.machines);
-    if (!mounted) return;
-    setState(() {
-      _mcp = mcp ?? _mcp;
-      _pcs = pcs ?? _pcs;
-    });
+    if (pcs != null && mounted) setState(() => _pcs = pcs);
   }
 
   String _pcName(String id) =>
@@ -303,7 +306,7 @@ class _McpPageState extends State<McpPage> {
               label: const Text('New key'),
             ),
       body: mcp == null
-          ? const Center(child: CircularProgressIndicator())
+          ? GpWaiting(problem: loadProblem, onRetry: _load)
           : ListView(
               padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
               children: [
@@ -415,6 +418,7 @@ class _McpKeyDialogState extends State<_McpKeyDialog> {
           TextField(
             key: const Key('goproxy-mcp-key-name'),
             controller: _name,
+            onChanged: (_) => setState(() {}), // Save needs a name
             decoration: const InputDecoration(
               labelText: 'Name (the client, e.g. "laptop claude")',
             ),
@@ -465,7 +469,7 @@ class LogsPage extends StatefulWidget {
   State<LogsPage> createState() => _LogsPageState();
 }
 
-class _LogsPageState extends State<LogsPage> {
+class _LogsPageState extends State<LogsPage> with GpPageLoad<LogsPage> {
   List<String>? _lines;
   String _filter = '';
 
@@ -475,15 +479,16 @@ class _LogsPageState extends State<LogsPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
-  Future<void> _load() async {
-    final lines = await gpWeb(
+  Future<void> _load() => loadPage(
+    () => gpAskWeb(
       context,
       widget.controller,
       (w, _) => w.logs(),
       verb: 'Show log',
-    );
-    if (lines != null && mounted) setState(() => _lines = lines);
-  }
+    ),
+    (lines) => _lines = lines,
+    empty: _lines == null,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -514,7 +519,7 @@ class _LogsPageState extends State<LogsPage> {
         ],
       ),
       body: _lines == null
-          ? const Center(child: CircularProgressIndicator())
+          ? GpWaiting(problem: loadProblem, onRetry: _load)
           : Column(
               children: [
                 Padding(
@@ -567,7 +572,8 @@ class DeviceTokensSection extends StatefulWidget {
   State<DeviceTokensSection> createState() => _DeviceTokensSectionState();
 }
 
-class _DeviceTokensSectionState extends State<DeviceTokensSection> {
+class _DeviceTokensSectionState extends State<DeviceTokensSection>
+    with GpPageLoad<DeviceTokensSection> {
   List<GpDeviceTokenInfo>? _tokens;
 
   GoProxyClient get _api => widget.controller.api;
@@ -578,10 +584,11 @@ class _DeviceTokensSectionState extends State<DeviceTokensSection> {
     _load();
   }
 
-  Future<void> _load() async {
-    final tokens = await gpCall(context, _api.deviceTokens);
-    if (tokens != null && mounted) setState(() => _tokens = tokens);
-  }
+  Future<void> _load() => loadPage(
+    _api.deviceTokens,
+    (tokens) => _tokens = tokens,
+    empty: _tokens == null,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -590,7 +597,7 @@ class _DeviceTokensSectionState extends State<DeviceTokensSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (tokens == null) const LinearProgressIndicator(),
+        if (tokens == null) GpWaiting(problem: loadProblem, onRetry: _load),
         for (final t in tokens ?? const <GpDeviceTokenInfo>[])
           ListTile(
             dense: true,

@@ -44,6 +44,10 @@ class _RoutingPageState extends State<RoutingPage> {
   void initState() {
     super.initState();
     _load();
+    // After the first frame: refresh() notifies listeners right away.
+    if (_gp.state == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _gp.refresh());
+    }
     _gp.addListener(_live);
   }
 
@@ -180,7 +184,15 @@ class _RoutingPageState extends State<RoutingPage> {
       listenable: _gp,
       builder: (context, _) {
         final s = _gp.state;
-        if (s == null) return const Center(child: CircularProgressIndicator());
+        if (s == null) {
+          return GpWaiting(
+            problem: _gp.error,
+            onRetry: () async {
+              await _gp.refresh();
+              await _load();
+            },
+          );
+        }
         return RefreshIndicator(
           onRefresh: () async {
             await _gp.refresh();

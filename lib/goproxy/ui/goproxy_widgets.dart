@@ -51,6 +51,38 @@ class GpEmpty extends StatelessWidget {
   );
 }
 
+/// In place of a page or a section that has nothing to show yet: a spinner,
+/// or the [problem] and "Try again".
+class GpWaiting extends StatelessWidget {
+  const GpWaiting({super.key, required this.problem, required this.onRetry});
+
+  final String? problem;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    heightFactor: 1,
+    child: problem == null
+        ? const Padding(
+            padding: EdgeInsets.all(24),
+            child: CircularProgressIndicator(),
+          )
+        : GpEmpty(problem!, onRetry: onRetry),
+  );
+}
+
+/// What a button shows while its work runs.
+class GpBusy extends StatelessWidget {
+  const GpBusy({super.key});
+
+  @override
+  Widget build(BuildContext context) => const SizedBox(
+    width: 18,
+    height: 18,
+    child: CircularProgressIndicator(strokeWidth: 2),
+  );
+}
+
 /// A tinted notice (warnings, paused routing, all limited …).
 class GpBanner extends StatelessWidget {
   const GpBanner(

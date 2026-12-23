@@ -433,9 +433,11 @@ class _OverviewTabState extends State<OverviewTab> {
             leading: const Icon(Icons.sync_rounded),
             title: const Text('Re-check quotas now'),
             onTap: () async {
-              await gpCall(context, _gp.api.recheckQuotas);
+              final done = await gpCallDone(context, _gp.api.recheckQuotas);
               await _gp.refresh();
-              if (context.mounted) gpSnack(context, 'Quotas re-checked');
+              if (done && context.mounted) {
+                gpSnack(context, 'Quotas re-checked');
+              }
             },
           ),
         ],
