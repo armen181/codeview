@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -55,9 +57,14 @@ class _FakeGoProxy extends GoProxyClient {
     });
   }
 
+  /// The PC takes its time to say its password.
+  Completer<void>? slow;
+
   @override
-  Future<String?> webUiPassword(String id, {String? adminPassword}) async =>
-      'web-ui-pw';
+  Future<String?> webUiPassword(String id, {String? adminPassword}) async {
+    await slow?.future;
+    return 'web-ui-pw';
+  }
 
   @override
   Future<GpMachineDetail> machine(String id) async => GpMachineDetail(
@@ -414,6 +421,27 @@ void main() {
     expect(saved.map((s) => s.id), ['a', 'goproxy-terminal-m1']);
     expect(saved.last.url, 'http://gp:4881');
     expect(saved.last.type, ServerType.terminal);
+  });
+
+  testWidgets('cancelled while GoProxy is asked: nothing is imported', (
+    tester,
+  ) async {
+    const mine = Server(id: 'a', name: 'A', url: 'http://a:1');
+    await pumpHome(tester, servers: const [mine]);
+    await openPcs(tester);
+    await tester.tap(find.byKey(const Key('goproxy-import-all')));
+    await tester.pumpAndSettle();
+    fake.slow = Completer();
+    await tester.tap(find.byKey(const Key('pc-import-go')));
+    await tester.pumpAndSettle();
+    await password(tester);
+    expect(find.text('Importing…'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    // Also while the sheet still slides away.
+    await tester.pump(const Duration(milliseconds: 50));
+    fake.slow!.complete();
+    await tester.pumpAndSettle();
+    expect(await serverStore.load(), [mine]);
   });
 
   testWidgets('what is there and has no tick stays as it is', (tester) async {

@@ -56,7 +56,7 @@ class Server {
     id: json['id'] as String,
     name: json['name'] as String,
     url: json['url'] as String,
-    type: _typeOf(json['type']),
+    type: _typeOf(json['type'], json['id'] as String),
     password: json['password'] as String?,
     // Legacy single 'zoomPercent' applies to BOTH orientations until the
     // user changes one of them.
@@ -131,11 +131,18 @@ class Server {
     temporary: temporary,
   );
 
+  /// The ids of the terminals of GoProxy's PCs begin with it.
+  static const terminalIdPrefix = 'goproxy-terminal-';
+
   /// Old entries (pre-type) default to opencode; their 'password' maps
   /// straight across, 'username' is dropped (opencode's username is
   /// always 'opencode'). Kimi servers (removed) become plain pages so
   /// nothing the user saved vanishes; their token is dropped.
-  static ServerType _typeOf(Object? name) {
+  ///
+  /// A codeview without terminals saves one as an opencode: its [id] still
+  /// says what it is.
+  static ServerType _typeOf(Object? name, String id) {
+    if (id.startsWith(terminalIdPrefix)) return ServerType.terminal;
     if (name == 'kimi') return ServerType.web;
     return ServerType.values.asNameMap()[name] ?? ServerType.opencode;
   }

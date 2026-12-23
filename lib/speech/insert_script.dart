@@ -39,8 +39,13 @@ String _declareText(String text, {required bool replace}) {
 /// A page that hangs runs the script when it wakes up. By then codeview has
 /// given up (askPage: 5 s) and offered the text to the user, who may have
 /// inserted it already: it would be there twice.
+///
+/// The time (as the page's `Date.now()`) after which a text sent [now] must
+/// not be inserted any more.
+int insertDeadline(DateTime now) => now.millisecondsSinceEpoch + 4000;
+
 String _tooLate(DateTime now) =>
-    'if (Date.now() > ${now.millisecondsSinceEpoch + 4000}) '
+    'if (Date.now() > ${insertDeadline(now)}) '
     "return JSON.stringify({ok: false, reason: 'too-late'});";
 
 /// Builds the JavaScript that inserts [text] into the chat composer

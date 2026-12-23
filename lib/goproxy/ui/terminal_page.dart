@@ -11,6 +11,7 @@ import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/platform/keep_alive.dart';
 import 'package:codeview/platform/notification_permission.dart';
+import 'package:codeview/speech/insert_script.dart' show insertDeadline;
 import 'package:codeview/widgets/webview_controls.dart';
 
 /// `ws(s)://<admin host>/api/machines/<id>/terminal?ticket=…` — the ticket
@@ -91,12 +92,16 @@ class TerminalLink {
       return nextTry();
     }
     // Idle, or opened somewhere else: the shell still runs.
-    if (code != 4001 && code != 4005) {
-      id = '';
-      typed = false;
-    }
+    if (code != 4001 && code != 4005) ended();
     lost = false;
     return null;
+  }
+
+  /// The shell is gone.
+  void ended() {
+    id = '';
+    typed = false;
+    lost = false;
   }
 }
 
@@ -252,13 +257,21 @@ const _terminalHtml = r'''
   };
   window.cvSetCtrl = (on) => { ctrl = !!on; xt.focus(); };
   window.cvPaste = (text) => { xt.paste(text); xt.focus(); };
+  // A word ends right before the cursor.
+  const behindWord = () => {
+    const b = xt.buffer.active;
+    let y = b.baseY + b.cursorY, x = b.cursorX, line = b.getLine(y);
+    if (!x && line && line.isWrapped) { line = b.getLine(y - 1); x = xt.cols; }
+    return !!x && !!line && /\S/.test(line.translateToString(false, x - 1, x));
+  };
   // A dictation: no focus, that would bring up the keyboard; and a lit Ctrl
-  // key waits for a typed letter. Says whether the shell got it.
-  window.cvInsert = (text) => {
-    if (!open() || mute) return false;
+  // key waits for a typed letter. Not after `until`: see insertDeadline. Says
+  // whether the shell got it.
+  window.cvInsert = (text, until) => {
+    if (!open() || mute || Date.now() > until) return false;
     const held = ctrl;
     ctrl = false;
-    xt.paste(text);
+    xt.paste((behindWord() ? ' ' : '') + text);
     ctrl = held;
     return true;
   };
@@ -316,8 +329,8 @@ class TerminalPage extends StatefulWidget {
   /// "user@host", or the server's name.
   final String label;
 
-  /// A kept terminal to go back to ('' = a new one; [inList]: the one the PC
-  /// has, else a new one).
+  /// A kept terminal to go back to ('' = a new one; [inList]: the one it had,
+  /// see [TerminalPageState._shellToOpen]).
   final String terminal;
 
   /// It is a server of the list: connects when it is shown, and closing it
@@ -334,7 +347,7 @@ class TerminalPage extends StatefulWidget {
   final WebViewControls? controls;
 
   /// Makes this PC's terminal a server of the list and shows it there, with
-  /// the shell given ('' = none yet). Null: it cannot (or is one already).
+  /// the shell given. Null: it cannot (or is one already).
   final void Function(String terminal)? onShowAsServer;
 
   /// Defaults to [BackgroundKeepAlive.instance].
@@ -373,10 +386,29 @@ class TerminalPageState extends State<TerminalPage>
   VoidCallback? _releaseKeepAlive;
   int _reloadTick = 0;
 
+  /// xterm.js did not load: nothing comes any more.
+  bool _failed = false;
+
+  /// [_shellToOpen] was asked. Afterwards the page knows its shell itself,
+  /// and after that one a new one starts.
+  bool _shellChosen = false;
+
+  /// The page of the list this is on, and whether nothing lies on top of it.
+  ModalRoute<Object?>? _route;
+  bool _wasOnTop = true;
+
+  /// It stopped, or needed the password, while the user did not see it.
+  bool _missed = false;
+
+  /// The user looks at it. (`shown` alone also says yes when GoProxy's pages
+  /// or the settings lie on top of the list.)
+  bool get _seen =>
+      widget.shown && (!widget.inList || (_route?.isCurrent ?? true));
+
   int get _font => (_fontSize * widget.zoom / 100).round();
 
   /// It waits for the first answer of GoProxy (see lib/vpn/stuck_pages.dart).
-  bool get waitingForServer => !_ready;
+  bool get waitingForServer => !_ready && !_failed;
 
   @override
   void initState() {
@@ -400,6 +432,17 @@ class TerminalPageState extends State<TerminalPage>
       _web?.evaluateJavascript(source: 'cvFont($_font)');
     }
     if (widget.shown && !oldWidget.shown) _comeBack();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!widget.inList) return;
+    _route = ModalRoute.of(context);
+    final onTop = _route?.isCurrent ?? true;
+    final back = onTop && !_wasOnTop;
+    _wasOnTop = onTop;
+    if (back && widget.shown && _missed) _comeBack();
   }
 
   void _watch(WebViewControls? controls) {
@@ -430,6 +473,7 @@ class TerminalPageState extends State<TerminalPage>
 
   /// A server of the list is opened again: connects what is not connected.
   void _comeBack() {
+    _missed = false;
     if (!widget.inList || _connected || _fetching || _opening) return;
     if (!_ready && _startTimer?.isActive == true) return; // it still starts
     _link.tryAgain();
@@ -452,9 +496,24 @@ class TerminalPageState extends State<TerminalPage>
   /// Types a dictated [text]; whether the shell got it.
   Future<bool> insertText(String text) async =>
       await _web?.evaluateJavascript(
-        source: 'cvInsert(${jsonEncode(terminalText(text))})',
+        source:
+            'cvInsert(${jsonEncode(terminalText(text))}, '
+            '${insertDeadline(DateTime.now())})',
       ) ==
       true;
+
+  /// It is deleted from the list: a shell nobody used would only take one of
+  /// GoProxy's few.
+  void endUnused() {
+    final id = _link.id;
+    if (id.isEmpty || _link.typed) return;
+    widget.controller
+        .withWeb(
+          () async => null,
+          (web, _) => web.endTerminal(widget.machineId, id),
+        )
+        .ignore(); // else it ends in 24 hours
+  }
 
   /// Its picture for the switch between servers.
   Future<Uint8List?> capture() async {
@@ -474,10 +533,12 @@ class TerminalPageState extends State<TerminalPage>
   /// The page has [_startLimit] to load xterm.js from GoProxy.
   void _starting() {
     _ready = false;
+    _failed = false;
     _startTimer?.cancel();
     _startTimer = Timer(_startLimit, () {
       if (mounted && !_ready) {
         _unreached = true;
+        if (widget.inList) _keepRunning(false);
         setState(() => _status = 'The terminal did not start. Tap Reconnect');
       }
     });
@@ -529,6 +590,7 @@ class TerminalPageState extends State<TerminalPage>
 
   void _closed(String text) {
     if (widget.inList) _keepRunning(false);
+    if (!_seen && _link.id.isNotEmpty) _missed = true;
     setState(() => _status = 'Closed: $text');
     final next = _link.id.isEmpty ? 'for a new terminal' : 'to go on';
     _web?.evaluateJavascript(
@@ -540,6 +602,7 @@ class TerminalPageState extends State<TerminalPage>
     _connected = false;
     _opening = false;
     final wait = _link.closed(code);
+    _rememberShell();
     if (_link.lost) {
       _retry(wait);
     } else {
@@ -556,9 +619,16 @@ class TerminalPageState extends State<TerminalPage>
       terminal: _link.id,
     );
     if (!ended || !mounted) return;
-    _link.id = '';
+    _retryTimer?.cancel();
+    final told = _link.id.isEmpty; // GoProxy closed the connection already
+    _link.ended();
+    _rememberShell();
     if (widget.inList) {
-      setState(() {}); // GoProxy closes the connection
+      if (_connected || _opening || told) {
+        setState(() {});
+      } else {
+        _closed(terminalCloseText(4006));
+      }
     } else {
       Navigator.of(context).pop();
     }
@@ -596,15 +666,28 @@ class TerminalPageState extends State<TerminalPage>
     _newPage('Android stopped the terminal — connecting again…');
   }
 
-  /// The kept shell of the PC used last ('' = none, or GoProxy does not know
-  /// the PC: the ticket then says so).
-  Future<String> _lastOfPc() async {
+  /// The shell a terminal of the list goes on with: the one it had, else one
+  /// of the PC that nobody looks at. '' = a new one, also when GoProxy does not
+  /// know the PC: the ticket then says so.
+  Future<String> _shellToOpen() async {
+    // Handed over a moment ago ("Show as server").
+    if (widget.terminal.isNotEmpty) return widget.terminal;
+    final had = await widget.controller.store.loadTerminalShell(
+      widget.machineId,
+    );
     final machines = await widget.controller.api.machines();
-    return machines
-            .where((m) => m.id == widget.machineId)
-            .firstOrNull
-            ?.lastTerminal ??
-        '';
+    final pc = machines.where((m) => m.id == widget.machineId).firstOrNull;
+    if (pc == null) return '';
+    // GoProxy may still take it for open: it does not notice at once that a
+    // phone has another network.
+    if (pc.terminals.any((t) => t.id == had)) return had;
+    return pc.lastLeftTerminal;
+  }
+
+  /// codeview may be stopped at any time: the list then finds its shell again.
+  void _rememberShell() {
+    if (!widget.inList) return;
+    widget.controller.store.setTerminalShell(widget.machineId, _link.id);
   }
 
   Future<void> _connect(int cols, int rows) async {
@@ -614,18 +697,26 @@ class TerminalPageState extends State<TerminalPage>
     _unreached = false;
     setState(() => _status = 'Connecting to ${widget.label}…');
     try {
-      if (widget.inList && _link.id.isEmpty) {
-        _link.id = await _lastOfPc();
+      if (widget.inList && !_shellChosen) {
+        final shell = await _shellToOpen();
         if (!mounted) return;
+        _link.id = shell;
+        _shellChosen = true;
       }
+      var unseen = false;
       final ticket = await widget.controller.withWeb(
-        () async => !mounted || !widget.shown
-            ? null
-            : askGoProxyAdminPassword(
-                context,
-                username: widget.controller.connection.username,
-                action: 'Open terminal',
-              ),
+        () async {
+          if (!mounted) return null;
+          if (!_seen) {
+            unseen = true;
+            return null;
+          }
+          return askGoProxyAdminPassword(
+            context,
+            username: widget.controller.connection.username,
+            action: 'Open terminal',
+          );
+        },
         (web, password) => web.terminalTicket(
           widget.machineId,
           cols: cols.clamp(20, 500),
@@ -636,6 +727,8 @@ class TerminalPageState extends State<TerminalPage>
       );
       if (!mounted) return;
       if (ticket == null) {
+        if (unseen) _missed = true;
+        if (widget.inList) _keepRunning(false);
         setState(() => _status = 'Cancelled — tap Reconnect');
         return;
       }
@@ -717,7 +810,8 @@ class TerminalPageState extends State<TerminalPage>
                 key: const Key('terminal-as-server'),
                 tooltip: 'Show as server',
                 icon: const Icon(Icons.playlist_add_rounded),
-                onPressed: _showAsServer,
+                // Without a kept shell it would end what runs here.
+                onPressed: _link.id.isEmpty ? null : _showAsServer,
               ),
             IconButton(
               key: const Key('terminal-reconnect'),
@@ -767,7 +861,11 @@ class TerminalPageState extends State<TerminalPage>
                         if (!mounted) return null;
                         _startTimer?.cancel(); // it says itself what is wrong
                         final state = args.isNotEmpty ? '${args[0]}' : '';
-                        if (state == 'failed') _unreached = true;
+                        if (state == 'failed') {
+                          _unreached = true;
+                          _failed = true;
+                          if (widget.inList) _keepRunning(false);
+                        }
                         setState(() {
                           _connected = state == 'open';
                           _opening = state == 'connecting';
@@ -790,6 +888,7 @@ class TerminalPageState extends State<TerminalPage>
                             replay: args[1] == true,
                           ),
                         );
+                        _rememberShell();
                         return null;
                       },
                     );

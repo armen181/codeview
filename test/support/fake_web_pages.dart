@@ -128,6 +128,12 @@ class FakeWebPage extends PlatformInAppWebViewController {
     _view.params.onLoadStop?.call(controller, at);
   }
 
+  /// Android stopped its renderer.
+  void rendererGone() => _view.params.onRenderProcessGone?.call(
+    controller,
+    RenderProcessGoneDetail(didCrash: false),
+  );
+
   /// The page (or something in it, from [host]) asks for a login.
   Future<HttpAuthResponse?> asksForLogin({required String host}) =>
       _view.params.onReceivedHttpAuthRequest!(

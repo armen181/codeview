@@ -379,5 +379,244 @@ void main() {
       await pumpFrames(tester, 1);
       expect(web.pages.last.connects, hasLength(2));
     });
+
+    testWidgets('it goes back to its own shell, not to the newest', (
+      tester,
+    ) async {
+      await signedIn();
+      await show(tester);
+      web.pages.single.ready();
+      await pumpFrames(tester);
+      web.pages.single.opens(id: 'mine');
+      await tester.pumpWidget(const SizedBox());
+      // GoProxy has not noticed yet that the phone is gone, and another
+      // shell is open on the desktop.
+      kept([
+        {'id': 'mine', 'open': true, 'started': '2026-12-24T09:00:00Z'},
+        {'id': 'desktop', 'open': true, 'started': '2026-12-24T10:00:00Z'},
+        {'id': 'left', 'left': '2026-12-24T10:00:00Z'},
+      ]);
+      await show(tester);
+      web.pages.last.ready();
+      await pumpFrames(tester);
+      expect(tickets(), [null, 'mine']);
+
+      // A day later it has ended.
+      await tester.pumpWidget(const SizedBox());
+      kept(const []);
+      await show(tester);
+      web.pages.last.ready();
+      await pumpFrames(tester);
+      expect(tickets().last, isNull);
+    });
+
+    testWidgets('a shell somebody looks at is not taken from them', (
+      tester,
+    ) async {
+      await signedIn();
+      kept([
+        {'id': 'desktop', 'open': true, 'started': '2026-12-24T10:00:00Z'},
+      ]);
+      await show(tester);
+      web.pages.single.ready();
+      await pumpFrames(tester);
+      expect(tickets(), [null]);
+    });
+
+    testWidgets('its shell exited: the next one is new, as it says', (
+      tester,
+    ) async {
+      await signedIn();
+      await show(tester);
+      web.pages.single.ready();
+      await pumpFrames(tester);
+      kept([
+        {'id': 'another', 'left': '2026-12-24T10:00:00Z'},
+      ]);
+      web.pages.single
+        ..opens()
+        ..closes(1000)
+        ..say('cvReconnect');
+      await pumpFrames(tester);
+      expect(tickets(), [null, null]);
+    });
+
+    group('with another page on top', () {
+      Future<NavigatorState> cover(WidgetTester tester) async {
+        final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+        navigator.push(
+          MaterialPageRoute<void>(builder: (_) => const Text('Settings')),
+        );
+        await pumpFrames(tester);
+        return navigator;
+      }
+
+      testWidgets('its shell was opened there: it takes it back after it', (
+        tester,
+      ) async {
+        await signedIn();
+        await show(tester);
+        web.pages.single.ready();
+        await pumpFrames(tester);
+        web.pages.single.opens();
+        final navigator = await cover(tester);
+        web.pages.single.closes(4005);
+        await pumpFrames(tester);
+        expect(web.pages.single.connects, hasLength(1));
+        navigator.pop();
+        await pumpFrames(tester);
+        expect(web.pages.single.connects, hasLength(2));
+        expect(tickets().last, 'sh1');
+      });
+
+      testWidgets('its shell ended there: no new one by itself', (
+        tester,
+      ) async {
+        await signedIn();
+        await show(tester);
+        web.pages.single.ready();
+        await pumpFrames(tester);
+        web.pages.single.opens();
+        final navigator = await cover(tester);
+        web.pages.single.closes(4006);
+        navigator.pop();
+        await pumpFrames(tester);
+        expect(web.pages.single.connects, hasLength(1));
+      });
+
+      testWidgets('it asks for the password only when it is seen, and once', (
+        tester,
+      ) async {
+        await show(tester);
+        final navigator = await cover(tester);
+        web.pages.single.ready();
+        await pumpFrames(tester);
+        final password = find.byKey(const Key('goproxy-admin-password'));
+        expect(password, findsNothing);
+        navigator.pop();
+        await pumpFrames(tester);
+        expect(password, findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await pumpFrames(tester);
+        expect(password, findsNothing);
+        expect(find.textContaining('Cancelled'), findsOneWidget);
+      });
+    });
+
+    testWidgets('taken over in sight, it is not taken back', (tester) async {
+      await signedIn();
+      await show(tester);
+      web.pages.single.ready();
+      await pumpFrames(tester);
+      web.pages.single
+        ..opens()
+        ..closes(4005);
+      await pumpFrames(tester);
+      expect(web.pages.single.connects, hasLength(1));
+    });
+
+    testWidgets('a password nobody gave ends its notification', (tester) async {
+      await signedIn();
+      await show(tester);
+      web.pages.single.ready();
+      await pumpFrames(tester);
+      web.pages.single.opens();
+      await show(tester, shown: false);
+      fake.answers['POST /api/machines/m1/terminal-ticket'] = (_) =>
+          throw const GoProxyException(401, 'password required');
+      expect(notes, ['start']);
+      web.pages.single.closes(1006);
+      await tester.pump(const Duration(seconds: 1));
+      await pumpFrames(tester);
+      expect(find.byKey(const Key('goproxy-admin-password')), findsNothing);
+      expect(notes, ['start', 'stop']);
+    });
+
+    testWidgets('a page that does not start again ends it, too', (
+      tester,
+    ) async {
+      await signedIn();
+      await show(tester);
+      web.pages.single.ready();
+      await pumpFrames(tester);
+      web.pages.single.opens();
+      web.pages.single.rendererGone();
+      await tester.pump();
+      expect(notes, ['start']);
+      await tester.pump(const Duration(seconds: 21));
+      expect(notes, ['start', 'stop']);
+    });
+
+    testWidgets('ended while it was not connected: no new shell by itself', (
+      tester,
+    ) async {
+      await signedIn();
+      fake.answers['DELETE /api/machines/m1/terminals/sh1'] = (_) => null;
+      await show(tester);
+      web.pages.single.ready();
+      await pumpFrames(tester);
+      web.pages.single.opens();
+      fake.answers['POST /api/machines/m1/terminal-ticket'] = (_) =>
+          throw const GoProxyException(0, 'GoProxy does not answer');
+      web.pages.single.closes(1006);
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.tap(find.byKey(const Key('terminal-end')));
+      await pumpFrames(tester, 1);
+      await tester.tap(find.widgetWithText(FilledButton, 'End terminal'));
+      await pumpFrames(tester, 1);
+      final tried = tickets().length;
+      tester.binding
+        ..handleAppLifecycleStateChanged(AppLifecycleState.inactive)
+        ..handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump(const Duration(seconds: 40));
+      await pumpFrames(tester);
+      expect(tickets(), hasLength(tried));
+      expect(find.text('Closed: This terminal has ended'), findsOneWidget);
+    });
+
+    testWidgets('xterm.js did not load: that is no page that waits', (
+      tester,
+    ) async {
+      await show(tester);
+      final page = tester.state<TerminalPageState>(find.byType(TerminalPage));
+      expect(page.waitingForServer, isTrue);
+      web.pages.single.say('cvStatus', ['failed', 0, 'xterm.js did not load']);
+      expect(page.waitingForServer, isFalse);
+      // A new page waits again.
+      page.vpnMended();
+      await tester.pump();
+      expect(page.waitingForServer, isTrue);
+    });
+  });
+
+  testWidgets('"Show as server" waits for a shell GoProxy keeps', (
+    tester,
+  ) async {
+    await gp.withWeb(
+      () async => const GoProxyPassword('adminpw'),
+      (web, _) async => true,
+    );
+    final handed = <String>[];
+    await pumpOnPhone(
+      tester,
+      TerminalPage(
+        controller: gp,
+        machineId: 'm1',
+        label: 'Office',
+        onShowAsServer: handed.add,
+      ),
+    );
+    final button = find.byKey(const Key('terminal-as-server'));
+    web.pages.single.ready();
+    await pumpFrames(tester);
+    // Also with an older GoProxy, which never says one.
+    web.pages.single.opens(id: '');
+    await tester.pump();
+    await tester.tap(button);
+    expect(handed, isEmpty);
+    web.pages.single.opens(id: 'x');
+    await tester.pump();
+    await tester.tap(button);
+    expect(handed, ['x']);
   });
 }

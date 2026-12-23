@@ -267,6 +267,33 @@ void main() {
     expect(find.byType(GoProxySettingsTab), findsOneWidget);
   });
 
+  Future<void> delete(WidgetTester tester) async {
+    await openMenu(tester);
+    await tester.tap(find.byKey(Key('server-menu-${shell.id}')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('server-delete')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('deleting it ends a shell nobody used', (tester) async {
+    fake.answers['DELETE /api/machines/m1/terminals/sh1'] = (_) => null;
+    await home(tester, [a, shell]);
+    await goTo(tester, shell.id);
+    await connect(tester);
+    await delete(tester);
+    expect(fake.writes.last, 'DELETE /api/machines/m1/terminals/sh1');
+  });
+
+  testWidgets('deleting it leaves one that was used', (tester) async {
+    await home(tester, [a, shell]);
+    await goTo(tester, shell.id);
+    (await connect(tester)).say('cvTyped');
+    await delete(tester);
+    expect(fake.writes.where((w) => w.startsWith('DELETE')), isEmpty);
+  });
+
   testWidgets('GoProxy has another address: a new page there', (tester) async {
     await home(tester, [a, shell]);
     await goTo(tester, shell.id);
@@ -425,8 +452,16 @@ void main() {
 
     testWidgets('is typed, but never sent: Enter would run it', (tester) async {
       final page = await dictating(tester);
+      final before = DateTime.now().millisecondsSinceEpoch;
       await say(tester, 'git status\nrm all');
-      expect(typed(page), ['cvInsert("git status rm all")']);
+      final call = RegExp(
+        r'^cvInsert\("git status rm all", (\d+)\)$',
+      ).firstMatch(typed(page).single)!;
+      // A page that hangs must not type it after it was offered.
+      expect(
+        int.parse(call.group(1)!),
+        inInclusiveRange(before + 3000, before + 5000),
+      );
       await finish(tester);
     });
 
@@ -449,7 +484,7 @@ void main() {
       final page = await dictating(tester, ai: true);
       expect(find.byKey(const Key('ai-voice-input-button')), findsNothing);
       await say(tester, 'make it polite');
-      expect(typed(page), ['cvInsert("make it polite")']);
+      expect(typed(page), [startsWith('cvInsert("make it polite", ')]);
       await goTo(tester, 'a');
       expect(find.byKey(const Key('ai-voice-input-button')), findsOneWidget);
       await finish(tester);
@@ -477,7 +512,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Inserted on Office · Terminal.'), findsOneWidget);
-      expect(typed(page), ['cvInsert("ls")']);
+      expect(typed(page), [startsWith('cvInsert("ls", ')]);
       await finish(tester);
     });
 

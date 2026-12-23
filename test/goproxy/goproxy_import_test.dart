@@ -288,6 +288,51 @@ void main() {
     });
   });
 
+  group('two PCs swapped their addresses', () {
+    // PC a has now the address codeview knows as b's.
+    final a = _pc(
+      'a',
+      'A',
+      '192.0.2.5',
+      dsh: '0.3',
+      dshListen: '192.0.2.5:3080',
+      dshWebOn: true,
+    );
+    const servers = [
+      Server(
+        id: 'goproxy-b',
+        name: 'B',
+        url: 'http://192.0.2.5:49374/',
+        password: 'of b',
+      ),
+      Server(
+        id: 'goproxy-dsh-b',
+        name: 'B · DSH',
+        url: 'http://192.0.2.5:3080/',
+        type: ServerType.dsh,
+      ),
+    ];
+
+    test('what is there of the other PC is not taken for it', () {
+      expect(pcImportItems([a], servers).map((i) => i.present), [
+        false,
+        false,
+        false,
+      ]);
+    });
+
+    test('and is not changed', () {
+      final plan = planPcImport(
+        existing: servers,
+        chosen: _webUis([a]),
+        adminUrl: 'http://gp:4881',
+        passwords: const {'a': 'of a'},
+      );
+      expect(plan.servers.take(2), servers);
+      expect(plan.added, ['A', 'A · DSH']);
+    });
+  });
+
   group('terminals', () {
     List<PcImportItem> terminals(List<String> ids) => [
       for (final id in ids)

@@ -92,6 +92,20 @@ String pcImportProblem(GpMachine m) {
   return m.online ? '' : 'offline';
 }
 
+/// Whether [s] is what [fresh] would become, although it has another id: it
+/// was added by hand at that address. One of another PC is not: the two may
+/// have swapped their addresses. Neither is any terminal: all of them have
+/// GoProxy's address.
+bool _addedByHand(Server s, ServerType type, String url) =>
+    type != ServerType.terminal &&
+    s.type == type &&
+    !isImportedServer(s) &&
+    _norm(s.url) == _norm(url);
+
+/// Whether [s] belongs to one of GoProxy's PCs ([importedServerId] and its
+/// like).
+bool isImportedServer(Server s) => s.id.startsWith('goproxy-');
+
 /// What [machines] offer, in their order; nothing for a PC with a
 /// [pcImportProblem]. [existing] says what codeview has.
 List<PcImportItem> pcImportItems(
@@ -99,9 +113,7 @@ List<PcImportItem> pcImportItems(
   List<Server> existing,
 ) {
   bool present(String id, [ServerType? type, String url = '']) => existing.any(
-    (s) =>
-        s.id == id ||
-        type != null && s.type == type && _norm(s.url) == _norm(url),
+    (s) => s.id == id || type != null && _addedByHand(s, type, url),
   );
   return [
     for (final m in machines)
@@ -150,8 +162,8 @@ List<PcImportItem> pcImportItems(
 ///   itself. [dshProblems] says why GoProxy could not open one;
 /// - a terminal becomes one server per PC, at GoProxy's address [adminUrl].
 ///
-/// A server is matched by its import id first, then by type and address; a
-/// match keeps its name, zoom and other settings — only the address (and
+/// A server is matched by its import id first, then ([_addedByHand]) by type
+/// and address; a match keeps its name, zoom and other settings — only the address (and
 /// the opencode password) are refreshed. Servers not chosen stay as they are.
 PcImportPlan planPcImport({
   required List<Server> existing,
@@ -168,11 +180,8 @@ PcImportPlan planPcImport({
   /// Adds [fresh], or refreshes the match's address/password.
   void merge(Server fresh) {
     var index = servers.indexWhere((s) => s.id == fresh.id);
-    // All terminals have GoProxy's address: only the id tells them apart.
-    if (index < 0 && fresh.type != ServerType.terminal) {
-      index = servers.indexWhere(
-        (s) => s.type == fresh.type && _norm(s.url) == _norm(fresh.url),
-      );
+    if (index < 0) {
+      index = servers.indexWhere((s) => _addedByHand(s, fresh.type, fresh.url));
     }
     if (index < 0) {
       servers.add(fresh);

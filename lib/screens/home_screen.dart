@@ -2264,22 +2264,28 @@ class _HomeScreenState extends State<HomeScreen>
     context,
     machines: () => (session ?? _goProxy.api).machines(),
     existing: () => _servers,
-    import: (context, chosen) => _importFromGoProxy(
-      context,
-      chosen,
-      session: session,
-      password: password,
-    ),
+    import: (context, chosen) {
+      final sheet = ModalRoute.of(context);
+      return _importFromGoProxy(
+        context,
+        chosen,
+        session: session,
+        password: password,
+        wanted: () => sheet?.isActive ?? true,
+      );
+    },
   );
 
   /// Makes [chosen] servers, or updates them, and saves the list. Asks the
   /// admin password only when GoProxy's web login is needed for them and
-  /// there is none (never stored here). Null: cancelled there.
+  /// there is none (never stored here). Null: cancelled there, or not
+  /// [wanted] any more when GoProxy has answered.
   Future<PcImportPlan?> _importFromGoProxy(
     BuildContext context,
     List<PcImportItem> chosen, {
     GoProxyClient? session,
     String? password,
+    bool Function()? wanted,
   }) async {
     Future<PcImportPlan> run(GoProxyClient client, String? password) =>
         importFromGoProxy(
@@ -2300,7 +2306,7 @@ class _HomeScreenState extends State<HomeScreen>
             ),
             run,
           );
-    if (plan == null || !mounted) return plan;
+    if (plan == null || !mounted || wanted?.call() == false) return null;
     _listChanged(plan.servers);
     await _persist();
     return plan;
@@ -2356,7 +2362,7 @@ class _HomeScreenState extends State<HomeScreen>
   ) {
     final id = terminalServerId(machine.id);
     final server = _serverById(id);
-    if (shell.isNotEmpty) _startShells[id] = shell;
+    _startShells[id] = shell;
     if (server == null) {
       _listChanged([
         ..._servers,
@@ -2367,7 +2373,7 @@ class _HomeScreenState extends State<HomeScreen>
         ),
       ]);
       _persist();
-    } else if (shell.isNotEmpty && _terminalOf(server) != null) {
+    } else if (_terminalOf(server) != null) {
       // It has another shell open, or had this one until it was opened there.
       setState(() => _newPages([server]));
     }
@@ -2384,6 +2390,7 @@ class _HomeScreenState extends State<HomeScreen>
     return _servers.indexWhere((s) {
       final u = Uri.tryParse(s.url);
       return s.type == ServerType.opencode &&
+          !isImportedServer(s) &&
           u != null &&
           url != null &&
           u.host == url.host &&
@@ -2400,6 +2407,7 @@ class _HomeScreenState extends State<HomeScreen>
     return _servers.indexWhere((s) {
       final u = Uri.tryParse(s.url);
       return s.type == ServerType.dsh &&
+          !isImportedServer(s) &&
           u != null &&
           url != null &&
           u.host == url.host &&
@@ -2540,6 +2548,7 @@ class _HomeScreenState extends State<HomeScreen>
     );
     if (confirmed != true) return;
     if (!mounted) return;
+    _terminalOf(server)?.endUnused();
     _setServers([
       for (final s in _servers)
         if (s.id != server.id) s,

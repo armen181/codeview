@@ -418,6 +418,16 @@ class SettingsStore {
     await _saveString(_goProxyUsernameKey, connection.username);
   }
 
+  static String _terminalShellKey(String pc) => 'goproxyTerminalShell.$pc';
+
+  /// The shell the terminal of GoProxy's PC [pc] in the server list had last
+  /// ('' = none).
+  Future<String> loadTerminalShell(String pc) =>
+      _loadString(_terminalShellKey(pc), '');
+
+  Future<void> setTerminalShell(String pc, String shell) =>
+      _saveString(_terminalShellKey(pc), shell);
+
   static const String _goProxyStatsOpenKey = 'goproxyStatsOpen';
 
   /// The Statistics sections the user opened.

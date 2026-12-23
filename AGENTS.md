@@ -283,13 +283,15 @@ flutter build apk --debug
   (`goproxy_import.dart`): the user chooses first
   (`ui/pc_import_sheet.dart`; `pcImportItems` = what a PC has, why not, and
   what codeview has already; a new terminal starts without a tick), and an
-  item without a tick is left alone, never deleted. "Open" and "Open DSH"
+  item without a tick is left alone, never deleted. By its address only a
+  server added by hand is matched (`_addedByHand`), never one of another PC:
+  PCs swap addresses. "Open" and "Open DSH"
   import only that one; the admin password is asked after the choice, and
   only when an item `needsWeb`. PCs whose opencode web UI is openable
   (confirmed, checked, online, `webUIHost` 0.0.0.0, `webUIOn`) become
   OpenCode servers `http://host:<webUIPort|49374>` with the web UI
   password (Basic auth user `opencode`); stable id `goproxy-<pcId>`, an
-  existing server at that address is updated, never duplicated; a PC
+  server added by hand at that address is updated, never duplicated; a PC
   whose DSH web UI runs also becomes a DSH server (see DSH servers), and
   its terminal one of type `terminal` (see Terminal servers). An
   action that restarts opencode or DSH on a PC goes through `_startJob`,
@@ -407,17 +409,25 @@ flutter build apk --debug
   and `_urlOf` gives the address GoProxy has now. Their page is
   `TerminalPage(inList: true)`, the same as GoProxy > PCs > Terminal:
   - made when it is first shown, never ahead of time (GoProxy allows eight
-    shells); a page that is not shown never asks for the password;
-  - it stays connected while another server is shown, and goes on in the
-    PC's last kept shell (`_lastOfPc`) after codeview was closed;
+    shells); a page nobody sees (`_seen`: another server is shown, or
+    GoProxy's pages or the settings lie on top) never asks for the password,
+    and catches up when it is seen again (`_missed`);
+  - it stays connected while another server is shown, and goes back to ITS
+    shell after codeview was closed or the VPN dropped (`_shellToOpen`, kept
+    in `SettingsStore.setTerminalShell`). Without one it takes a kept shell
+    nobody has open, never one somebody is looking at;
   - no dot, no address, no PC mode, no bookmark: GoProxy answering says
     nothing about the PC;
   - the zone of the swipe to another server begins above its keys;
   - dictation is typed WITHOUT Enter, also with "send by itself" on, and line
     breaks become spaces (`terminalText`, `cvInsert`): never let a dictated
-    command run by itself. No AI editing.
+    command run by itself. Like an insert script it is good for 4 s, and a
+    space goes in front when a word ends at the cursor. No AI editing.
   "Show as server" (`terminal-as-server`) hands the shell over
   (`_handedOver`, `_startShells`): leaving that page must not end it.
+  Deleting the entry ends only a shell nobody typed in (`endUnused`). An
+  older codeview saves the type as opencode; `Server.fromJson` knows it by
+  its id.
 
 ## Releases (GitHub)
 

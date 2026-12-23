@@ -1621,7 +1621,12 @@ class GpMachine {
   final List<GpTerminal> terminals;
 
   /// The kept terminal used last ('' = none).
-  String get lastTerminal {
+  String get lastTerminal => _last(terminals);
+
+  /// The same without those somebody has open.
+  String get lastLeftTerminal => _last(terminals.where((t) => !t.open));
+
+  static String _last(Iterable<GpTerminal> terminals) {
     GpTerminal? last;
     DateTime at(GpTerminal t) =>
         t.open ? DateTime(9999) : (t.left ?? t.started ?? DateTime(0));

@@ -212,4 +212,15 @@ void main() {
     expect(Server.fromJson(s.toJson()), s);
     expect(Server.fromJson(s.toJson()).type, ServerType.terminal);
   });
+
+  test('a terminal an older codeview saved as opencode is one again', () {
+    final read = Server.fromJson(const {
+      'id': 'goproxy-terminal-m1',
+      'name': 'Mine',
+      'url': 'http://gp:4881',
+      'type': 'opencode',
+    });
+    expect(read.type, ServerType.terminal);
+    expect(read.name, 'Mine');
+  });
 }

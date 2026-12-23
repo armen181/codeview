@@ -1,7 +1,6 @@
 import 'package:codeview/models/server.dart';
 
-/// Prefix of the ids of the terminals in codeview's server list.
-const String _prefix = 'goproxy-terminal-';
+const _prefix = Server.terminalIdPrefix;
 
 /// Stable codeview id of the terminal of GoProxy PC [machineId]: one each.
 String terminalServerId(String machineId) => '$_prefix$machineId';
