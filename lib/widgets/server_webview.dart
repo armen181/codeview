@@ -115,6 +115,20 @@ ServerTrustAuthResponse serverTrustResponse({
   );
 }
 
+/// Asks the page something. Null when it fails or does not answer in time:
+/// a page that hangs (or is being replaced) never answers, and dictation
+/// would wait for it with the mic blocked.
+Future<Object?> askPage(
+  Future<Object?> Function() ask, {
+  Duration limit = const Duration(seconds: 5),
+}) async {
+  try {
+    return await ask().timeout(limit);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// What a page may do with a link.
 enum LinkAction {
   /// The page opens it itself.
@@ -411,12 +425,9 @@ class ServerWebViewState extends State<ServerWebView> {
   Future<bool> evaluate(String source) async {
     final controller = _controller;
     if (controller == null || _loadFailed) return false;
-    try {
-      final raw = await controller.evaluateJavascript(source: source);
-      return parseInsertResult(raw).ok;
-    } catch (_) {
-      return false;
-    }
+    return parseInsertResult(
+      await askPage(() => controller.evaluateJavascript(source: source)),
+    ).ok;
   }
 
   /// Runs a read-only script that returns text (e.g. the composer's
@@ -425,12 +436,9 @@ class ServerWebViewState extends State<ServerWebView> {
   Future<String?> evaluateText(String source) async {
     final controller = _controller;
     if (controller == null || _loadFailed) return null;
-    try {
-      final raw = await controller.evaluateJavascript(source: source);
-      return parseReadResult(raw).text;
-    } catch (_) {
-      return null;
-    }
+    return parseReadResult(
+      await askPage(() => controller.evaluateJavascript(source: source)),
+    ).text;
   }
 
   /// Whether the page has history to go back to (false when the webview

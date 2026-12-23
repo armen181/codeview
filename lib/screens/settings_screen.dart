@@ -244,10 +244,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   String get _voiceLanguagesSummary {
-    if (_voiceLanguages.isEmpty) return 'System default';
-    return _voiceLanguages
-        .map((code) => _languageNames[code] ?? code)
-        .join(', ');
+    if (_voiceLanguages.isEmpty) return 'Phone language';
+    final code = _voiceLanguages.first;
+    return _languageNames[code] ?? code;
   }
 
   Future<void> _pickVoiceLanguages() async {
@@ -258,14 +257,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // curated list — recognition still works, unsupported codes are
     // silently ignored by the service.
     final available = queried.isEmpty ? kFallbackRecognitionLanguages : queried;
-    final picked = await showDialog<List<String>>(
+    final code = await showDialog<String>(
       context: context,
       builder: (context) => _LanguagePickerDialog(
         available: available,
-        selected: _voiceLanguages,
+        selected: _voiceLanguages.firstOrNull ?? '',
       ),
     );
-    if (picked == null || !mounted) return;
+    if (code == null || !mounted) return;
+    final picked = [if (code.isNotEmpty) code];
     setState(() {
       _voiceLanguages = picked;
       _languageNames = available;
@@ -339,7 +339,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               ListTile(
                 key: const Key('voice-languages-tile'),
-                title: const Text('Recognition languages'),
+                title: const Text('Recognition language'),
                 subtitle: Text(_voiceLanguagesSummary),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _pickVoiceLanguages,
@@ -777,6 +777,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               Slider(
                 key: const Key('ai-temperature-slider'),
+                semanticFormatterCallback: (v) =>
+                    'Temperature ${v.toStringAsFixed(2)}',
                 value: _aiTemperature,
                 min: 0,
                 max: 1,
@@ -939,99 +941,90 @@ class _PercentSliderTile extends StatelessWidget {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(child: Text(title, style: theme.textTheme.bodyMedium)),
-              Text(
-                '$value $suffix',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.primary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+      // One thing for a screen reader: the slider, named by its title.
+      child: MergeSemantics(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(child: Text(title, style: theme.textTheme.bodyMedium)),
+                ExcludeSemantics(
+                  child: Text(
+                    '$value$suffix',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          ),
-          Slider(
-            value: value.toDouble(),
-            min: min.toDouble(),
-            max: max.toDouble(),
-            divisions: max - min,
-            label: '$value%',
-            onChanged: (v) => onChanged(v.round()),
-          ),
-        ],
+              ],
+            ),
+            Slider(
+              value: value.toDouble(),
+              min: min.toDouble(),
+              max: max.toDouble(),
+              divisions: max - min,
+              label: '$value%',
+              semanticFormatterCallback: (v) => '${v.round()}$suffix',
+              onChanged: (v) => onChanged(v.round()),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-/// Multi-select dialog for the push-to-talk recognition languages.
-///
-/// "System default" (empty selection) is the first row; checking any
-/// language turns it off. Languages are sorted by display name.
-class _LanguagePickerDialog extends StatefulWidget {
+/// Chooses the push-to-talk recognition language; a tap is enough. One, not
+/// several: the speech service hears one language per dictation. Pops with
+/// its code, '' for the phone's language.
+class _LanguagePickerDialog extends StatelessWidget {
   const _LanguagePickerDialog({
     required this.available,
     required this.selected,
   });
 
   final Map<String, String> available;
-  final List<String> selected;
-
-  @override
-  State<_LanguagePickerDialog> createState() => _LanguagePickerDialogState();
-}
-
-class _LanguagePickerDialogState extends State<_LanguagePickerDialog> {
-  late final Set<String> _selected = widget.selected.toSet();
+  final String selected;
 
   @override
   Widget build(BuildContext context) {
-    final entries = widget.available.entries.toList()
+    final entries = available.entries.toList()
       ..sort((a, b) => a.value.compareTo(b.value));
     return AlertDialog(
-      title: const Text('Recognition languages'),
+      title: const Text('Recognition language'),
+      contentPadding: const EdgeInsets.symmetric(vertical: 16),
       content: SizedBox(
         width: double.maxFinite,
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            CheckboxListTile(
-              key: const Key('lang-system-default'),
-              title: const Text('System default'),
-              subtitle: const Text('Let the device pick the language'),
-              value: _selected.isEmpty,
-              onChanged: (_) => setState(_selected.clear),
-            ),
-            const Divider(height: 1),
-            for (final entry in entries)
-              CheckboxListTile(
-                key: Key('lang-${entry.key}'),
-                title: Text(entry.value),
-                value: _selected.contains(entry.key),
-                onChanged: (checked) => setState(() {
-                  if (checked == true) {
-                    _selected.add(entry.key);
-                  } else {
-                    _selected.remove(entry.key);
-                  }
-                }),
+        child: RadioGroup<String>(
+          groupValue: selected,
+          onChanged: (code) => Navigator.of(context).pop(code),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const RadioListTile<String>(
+                key: Key('lang-system-default'),
+                title: Text('Phone language'),
+                value: '',
+                toggleable: false,
               ),
-          ],
+              const Divider(height: 1),
+              for (final entry in entries)
+                RadioListTile<String>(
+                  key: Key('lang-${entry.key}'),
+                  title: Text(entry.value),
+                  value: entry.key,
+                ),
+            ],
+          ),
         ),
       ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(_selected.toList()),
-          child: const Text('Save'),
         ),
       ],
     );

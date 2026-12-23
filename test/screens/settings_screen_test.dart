@@ -134,7 +134,7 @@ void main() {
     expect(await store.loadSwitchSwipe(), lessThan(30));
   });
 
-  testWidgets('recognition languages: pick two from the dialog, persisted', (
+  testWidgets('recognition language: one tap chooses it, persisted', (
     tester,
   ) async {
     const channel = MethodChannel('codeview/speech');
@@ -161,8 +161,8 @@ void main() {
     await tester.pumpAndSettle();
 
     // Default: system default.
-    expect(find.text('Recognition languages'), findsOneWidget);
-    expect(find.text('System default'), findsOneWidget);
+    expect(find.text('Recognition language'), findsOneWidget);
+    expect(find.text('Phone language'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('voice-languages-tile')));
     await tester.pumpAndSettle();
@@ -170,15 +170,12 @@ void main() {
     expect(find.text('Russian'), findsOneWidget);
     expect(find.text('Armenian'), findsOneWidget);
 
-    await tester.tap(find.byKey(const Key('lang-en-US')));
-    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('lang-hy-AM')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('lang-en-US')), findsNothing); // closed
 
-    expect(await store.loadVoiceLanguages(), ['en-US', 'hy-AM']);
-    expect(find.text('English (United States), Armenian'), findsOneWidget);
+    expect(await store.loadVoiceLanguages(), ['hy-AM']);
+    expect(find.text('Armenian'), findsOneWidget);
   });
 
   testWidgets('recognition languages: system default clears the selection', (
@@ -199,7 +196,8 @@ void main() {
 
     SharedPreferences.setMockInitialValues({});
     final store = SettingsStore();
-    await store.setVoiceLanguages(const ['en-US']);
+    // An older codeview let several be ticked, but only used the first.
+    await store.setVoiceLanguages(const ['en-US', 'ru-RU']);
     _useTallViewport(tester);
     await tester.pumpWidget(MaterialApp(home: SettingsScreen(store: store)));
     await tester.pumpAndSettle();
@@ -209,11 +207,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('lang-system-default')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
 
     expect(await store.loadVoiceLanguages(), isEmpty);
-    expect(find.text('System default'), findsOneWidget);
+    expect(find.text('Phone language'), findsOneWidget);
   });
 
   testWidgets('recognition languages: curated fallback when the device '
@@ -244,9 +240,27 @@ void main() {
 
     await tester.tap(find.byKey(const Key('lang-ru-RU')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
     expect(await store.loadVoiceLanguages(), ['ru-RU']);
+  });
+
+  testWidgets('sliders say what they set and with which unit', (tester) async {
+    final handle = tester.ensureSemantics();
+    SharedPreferences.setMockInitialValues({});
+    _useTallViewport(tester);
+    await tester.pumpWidget(
+      MaterialApp(home: SettingsScreen(store: SettingsStore())),
+    );
+    await tester.pumpAndSettle();
+    await _openTab(tester, 'Gestures');
+    expect(
+      find.semantics.byPredicate(
+        (n) =>
+            n.getSemanticsData().label.contains('position from top') &&
+            n.getSemanticsData().value == '0% of screen height',
+      ),
+      findsOne,
+    );
+    handle.dispose();
   });
 
   testWidgets('vpn tab shows status and controls with a controller', (

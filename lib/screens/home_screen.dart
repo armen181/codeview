@@ -2342,21 +2342,34 @@ class _WebControlsBar extends StatelessWidget {
             icon: const Icon(Icons.refresh),
             visualDensity: VisualDensity.compact,
           ),
-          // PC-mode toggle: icon + switch only (no label).
-          Icon(
-            Icons.desktop_windows_outlined,
-            size: 20,
-            color: enabled
-                ? scheme.onSurfaceVariant
-                : scheme.onSurfaceVariant.withValues(alpha: 0.4),
-          ),
-          Transform.scale(
-            scale: 0.85,
-            child: Switch(
-              key: const Key('pc-mode-switch'),
-              value: pcMode,
-              onChanged: enabled ? onPcModeChanged : null,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          // PC-mode toggle: icon + switch only (its name is the tooltip).
+          Tooltip(
+            message: 'PC mode: the desktop layout',
+            excludeFromSemantics: true,
+            child: MergeSemantics(
+              child: Semantics(
+                label: 'PC mode',
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.desktop_windows_outlined,
+                      size: 20,
+                      color: enabled
+                          ? scheme.onSurfaceVariant
+                          : scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                    ),
+                    Transform.scale(
+                      scale: 0.85,
+                      child: Switch(
+                        key: const Key('pc-mode-switch'),
+                        value: pcMode,
+                        onChanged: enabled ? onPcModeChanged : null,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
           Container(

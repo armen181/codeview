@@ -227,4 +227,26 @@ void main() {
     // the row.
     expect(address.right, greaterThanOrEqualTo(menu.left - 24));
   });
+
+  testWidgets('a screen reader hears what the two switches are for', (
+    tester,
+  ) async {
+    final handle = tester.ensureSemantics();
+    _coverScreen(tester);
+    await withVpnProfile();
+    await pump(tester, _servers(1));
+    await _openDrawer(tester);
+    for (final label in ['PC mode', 'VPN, off']) {
+      expect(
+        find.semantics.byPredicate(
+          (n) =>
+              n.label.contains(label) &&
+              n.flagsCollection.isToggled != Tristate.none,
+        ),
+        findsOne,
+        reason: label,
+      );
+    }
+    handle.dispose();
+  });
 }
