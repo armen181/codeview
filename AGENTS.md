@@ -161,16 +161,32 @@ flutter build apk --debug
   machines (read), routing pause, clear errors, session pause/resume, API
   users. Web login ONLY (403 "web login required" for a device token):
   Remote-PC writes, `webui/password`, MCP, opencode sign-ins, the
-  terminal (plus GoProxy's 10-minute password re-check) — codeview uses
-  the remembered admin password, else asks. Import
+  terminal, raw provider keys (`/api/state?showKeys=1`) and the config with
+  keys (plus GoProxy's 10-minute password re-check; for the last two the
+  client sends `POST /api/auth/verify-password` first) — codeview uses
+  the remembered admin password, else asks.
+  GoProxy decides, codeview shows: the next account and why (`routing.next`,
+  `/api/routing/preview`), models joined over the providers
+  (`/api/models`, `goproxy_catalog.dart`), usage windows
+  (`accounts[].windows`), a request's speed (`speedTps`; missing = not
+  measured, never computed here), open requests (`/api/requests/active`).
+  Do not rebuild these rules in Dart: they differed before. GoProxy 1.0.0
+  has none of them: `gpOlder` turns its 404 into "Update GoProxy", and
+  `GpAccount`/`activeAccount` fall back to `quota` and the last used
+  account. A routing exception is saved under the bare model name and
+  always with `useOthers`; the rule `*` goes last. Import
   (`goproxy_import.dart`): PCs whose opencode web UI is openable
   (confirmed, checked, online, `webUIHost` 0.0.0.0, `webUIOn`) become
   OpenCode servers `http://host:<webUIPort|49374>` with the web UI
   password (Basic auth user `opencode`); stable id `goproxy-<pcId>`, an
   existing server at that address is updated, never duplicated; a PC
-  whose DSH web UI answers on the LAN also becomes a DSH server
-  `http://<dshListen>/` (see DSH servers). The PC page's DSH section runs
-  GoProxy's `dsh-setup|dsh-update|dsh-restart|dsh-disconnect` jobs; Set up
+  whose DSH web UI runs also becomes a DSH server (see DSH servers). An
+  action that restarts opencode or DSH on a PC goes through `_startJob`,
+  which reads the PC's `work` first and asks: do it now, or `whenIdle` (the
+  setups and `dsh-disconnect` cannot wait). `waitingJob` has its own card.
+  The PC page's DSH section runs GoProxy's
+  `dsh-setup|dsh-update|dsh-restart|dsh-rollback|dsh-linger|dsh-disconnect`
+  jobs; Set up
   DSH (and Setup OpenCode) give AI access to Remote PCs — "All PCs, also
   ones added later" (`mcpAllMachines`, detected from
   `/api/openapi.json`; an older GoProxy gets every current PC id) —
@@ -252,8 +268,14 @@ flutter build apk --debug
   restarts). Import gives a hand-added DSH server at the PC's address the
   import id, so it signs in through GoProxy too. The link is NEVER stored or
   logged; a rebuilt view never reloads it. Imported DSH servers have the
-  id `goproxy-dsh-<pcId>` and the name `<PC> · DSH`; DSH bound to the PC
-  only (`dshLocalOnly`, 127.0.0.1) is not openable.
+  id `goproxy-dsh-<pcId>` and the name `<PC> · DSH`. Address: the PC's own
+  `http://<dshListen>/` when GoProxy reaches it there (`dshOpenable`), else
+  through GoProxy (`dshThroughGoProxy`: DSH answers only on the PC itself,
+  the default for a PC added now): `http://<GoProxy>:<port>/pc/<id>/dsh/`,
+  one port per PC. There the link comes from `…/dsh/open` (`gp_ticket`, good
+  once, 60 s) and the cookie ends with codeview's web login, so a new one is
+  asked for by itself. `fetchDshLink` picks the way; "Open DSH" re-imports
+  when the PC changed from one to the other.
 
 ## Releases (GitHub)
 

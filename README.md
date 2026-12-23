@@ -89,19 +89,28 @@ password. codeview keeps its own device token; the admin password is kept
 only when you tick "Remember on this phone", encrypted with a key in the
 phone's keystore. Then:
 
-- the left menu shows GoProxy's health and the active account's 5-hour and
-  7-day usage;
+- the left menu shows GoProxy's health and the 5-hour and 7-day usage of the
+  account that answers next;
 - your Remote PCs whose opencode web UI is on the network are added as
   servers, with their password filled in, and each PC's DeepSeek Harness
-  (DSH) web UI next to it; DSH signs in by itself through GoProxy;
+  (DSH) web UI next to it. DSH signs in by itself, and opens through GoProxy
+  when it answers only on the PC itself;
 - a PC's page sets up, updates, restarts or disconnects DSH, and gives DSH
   and opencode on the PC AI access to all your Remote PCs (MCP), PCs added
-  later included;
+  later included. When the PC is working, codeview asks first: do it now, or
+  when the PC is idle. *Update everything* does all PCs at once;
+- **Models** shows every model once, the most used first, with each
+  provider's price and the account that answers next;
+- **Routing** says who answers a request and why, and holds the order, the
+  exceptions for single models and what happens when quota runs low;
 - AI editing can go through GoProxy with its own API user;
 - the GoProxy screen has everything of GoProxy's web UI: overview,
   statistics, sessions, Remote PCs (setup, models, web UI, a terminal),
   accounts, users, routing, models, settings, request log, sign-ins, MCP
   keys and the daemon log.
+
+Models, Routing, the list of open requests and opening DSH through GoProxy
+need a GoProxy newer than 1.0.0; with an older one codeview says so.
 
 ### Settings
 

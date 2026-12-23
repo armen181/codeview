@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/dsh/dsh_page_sign_in.dart';
 import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/models/server.dart';
@@ -549,7 +550,7 @@ class ServerWebViewState extends State<ServerWebView> {
   /// address instead (its cookie is already set).
   Uri? _withoutDshToken(Uri? url) {
     if (widget.server.type != ServerType.dsh || url == null) return url;
-    if (!url.queryParameters.containsKey('token')) return url;
+    if (parseDshLoginLink('$url') == null) return url;
     return Uri.tryParse(widget.server.url);
   }
 

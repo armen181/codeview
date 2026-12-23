@@ -1,3 +1,4 @@
+import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
@@ -41,6 +42,8 @@ String importedServerId(String machineId) => 'goproxy-$machineId';
 String _norm(String url) {
   final uri = Uri.tryParse(url.trim());
   if (uri == null || uri.host.isEmpty) return url.trim().toLowerCase();
+  // Through GoProxy, PCs can share an address: the path tells them apart.
+  if (isDshThroughGoProxy(url)) return dshServerBase(uri);
   return '${uri.scheme}://${uri.host.toLowerCase()}:${uri.port}';
 }
 
@@ -56,8 +59,10 @@ String _whySkipped(GpMachine m) {
 /// Merges [machines] into [existing]. Per PC, independently:
 /// - its opencode web UI, when it can be opened, becomes (or updates) an
 ///   OpenCode server with its web UI [passwords] (machine id → password);
-/// - its DSH web UI, when it answers on the LAN, becomes (or updates) a DSH
-///   server `<PC name> · DSH` (DSH signs in by itself, nothing stored).
+/// - its DSH web UI becomes (or updates) a DSH server `<PC name> · DSH`
+///   (DSH signs in by itself, nothing stored): at the PC's address, or at
+///   its address through GoProxy ([dshUrls]) when it answers only on the PC
+///   itself. [dshProblems] says why GoProxy could not open one.
 /// A server is matched by its import id first, then by type and address; a
 /// match keeps its name, zoom and other settings — only the address (and
 /// the opencode password) are refreshed.
@@ -65,6 +70,8 @@ PcImportPlan planPcImport({
   required List<Server> existing,
   required List<GpMachine> machines,
   required Map<String, String> passwords,
+  Map<String, String> dshUrls = const {},
+  Map<String, String> dshProblems = const {},
 }) {
   final servers = [...existing];
   final added = <String>[], updated = <String>[], unchanged = <String>[];
@@ -126,17 +133,18 @@ PcImportPlan planPcImport({
     }
     // DSH
     if (!m.dshInstalled) continue;
-    if (m.dshOpenable) {
+    final dshUrl = m.dshOpenable ? m.dshUrl : dshUrls[m.id];
+    if (dshUrl != null) {
       merge(
         Server(
           id: importedDshServerId(m.id),
           name: '${m.name} · DSH',
-          url: m.dshUrl,
+          url: dshUrl,
           type: ServerType.dsh,
         ),
       );
     } else if (m.confirmed && m.online && m.checked != null) {
-      skipped['${m.name} DSH'] = _whyDshSkipped(m);
+      skipped['${m.name} DSH'] = dshProblems[m.id] ?? 'DSH web UI not running';
     }
   }
   return PcImportPlan(
@@ -160,14 +168,6 @@ Server _withId(Server s, String id) => Server(
   temporary: s.temporary,
 );
 
-String _whyDshSkipped(GpMachine m) {
-  final host = Uri.tryParse('http://${m.dshListen}')?.host ?? '';
-  final loopback =
-      host == 'localhost' || host.startsWith('127.') || host == '::1';
-  if (m.dshLocalOnly || loopback) return 'DSH only on the PC itself';
-  return 'DSH web UI not running';
-}
-
 /// Fetches the Remote PCs and the web UI password of every openable one
 /// (needs a WEB session: [session] from the connect login, or a fresh
 /// login), then plans the merge into [existing].
@@ -185,9 +185,23 @@ Future<PcImportPlan> importGoProxyPcs({
     );
     if (password != null) passwords[m.id] = password;
   }
+  final dshUrls = <String, String>{}, dshProblems = <String, String>{};
+  for (final m in machines.where((m) => m.dshThroughGoProxy)) {
+    try {
+      final link = await session.dshOpen(m.id, password: adminPassword);
+      dshUrls[m.id] = dshServerBase(Uri.parse(link));
+    } on GoProxyException catch (e) {
+      if (e.status == 401) rethrow; // the caller asks for the password
+      dshProblems[m.id] = e.status == 404
+          ? 'DSH only on the PC itself; update GoProxy to open it here'
+          : e.message;
+    }
+  }
   return planPcImport(
     existing: existing,
     machines: machines,
     passwords: passwords,
+    dshUrls: dshUrls,
+    dshProblems: dshProblems,
   );
 }

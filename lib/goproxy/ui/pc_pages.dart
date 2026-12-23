@@ -56,6 +56,104 @@ String webUiBlocker(GpMachine m) {
   return '';
 }
 
+const _programs = {'opencode': 'opencode', 'dsh': 'DSH'};
+
+/// The actions of a PC: their names, and which programs each one restarts.
+const _jobs = <String, (String, Set<String>)>{
+  'install': ('Install opencode', {}),
+  'update': ('Update opencode', {'opencode'}),
+  'connect': ('Connect to GoProxy', {}),
+  'disconnect': ('Disconnect from GoProxy', {'opencode'}),
+  'webui': ('Web UI', {'opencode'}),
+  'setup': ('Setup OpenCode', {'opencode'}),
+  'models': ('Save models', {'opencode'}),
+  'headertimeout': ('Save wait for the first answer', {'opencode'}),
+  'dsh-setup': ('Set up DSH', {'dsh'}),
+  'dsh-update': ('Update DSH', {'dsh'}),
+  'dsh-restart': ('Restart web UI', {'dsh'}),
+  'dsh-rollback': ('Change the DSH version', {'dsh'}),
+  'dsh-disconnect': ('Disconnect DSH', {'dsh'}),
+  'dsh-linger': ('Keep DSH running after a logout', {}),
+  'dsh-refresh': ('Bring DSH up to date with GoProxy', {}),
+  'update-all': ('Update everything', {'opencode', 'dsh'}),
+};
+
+String _workText(GpWork w) => w.open == 0
+    ? 'last request ${w.ended == null ? 'just now' : fmtAgo(w.ended!)}'
+    : '${w.open} open request${w.open == 1 ? '' : 's'}'
+          '${w.since == null ? '' : ', the oldest started ${fmtAgo(w.since!)}'}';
+
+enum _Busy { now, whenIdle }
+
+/// Asks before an action stops a running answer. Null = cancelled.
+Future<_Busy?> _askBusy(
+  BuildContext context, {
+  required String title,
+  required List<Widget> body,
+  required bool canWait,
+}) => showDialog<_Busy>(
+  context: context,
+  builder: (context) => AlertDialog(
+    title: Text(title),
+    content: SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ...body,
+          const SizedBox(height: 12),
+          Text(
+            'A running answer stops.'
+            '${canWait ? ' "When idle" starts it by itself after 5 minutes '
+                      'without a request.' : ''}',
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        key: const Key('goproxy-busy-cancel'),
+        onPressed: () => Navigator.of(context).pop(),
+        child: const Text('Cancel'),
+      ),
+      TextButton(
+        key: const Key('goproxy-busy-now'),
+        onPressed: () => Navigator.of(context).pop(_Busy.now),
+        child: const Text('Do it now'),
+      ),
+      if (canWait)
+        FilledButton(
+          key: const Key('goproxy-busy-idle'),
+          onPressed: () => Navigator.of(context).pop(_Busy.whenIdle),
+          child: const Text('When idle'),
+        ),
+    ],
+  ),
+);
+
+/// What "Update everything" does on [m].
+({List<String> lines, bool news}) _updatePlan(GpMachine m) {
+  if (!m.online) return (lines: ['Offline: left out'], news: false);
+  final lines = <String>[];
+  var news = false;
+  for (final (name, has, next) in [
+    ('opencode', m.opencodeVersion, m.opencodeUpdate),
+    ('DSH', m.dshVersion, m.dshUpdate),
+  ]) {
+    if (has.isEmpty) continue;
+    if (name == 'DSH' && next.isNotEmpty && next == m.dshSkipVersion) {
+      lines.add('DSH stays at $has: you went back from $next');
+    } else if (next.isEmpty) {
+      lines.add('$name $has: nothing newer known');
+    } else {
+      lines.add('$name $has → $next');
+      news = true;
+    }
+  }
+  if (lines.isEmpty) lines.add('Neither opencode nor DSH is installed');
+  return (lines: lines, news: news);
+}
+
 void openTerminal(BuildContext context, GoProxyController gp, GpMachine m) {
   Navigator.of(context).push(
     MaterialPageRoute<void>(
@@ -166,6 +264,93 @@ class _PcListTabState extends State<PcListTab> {
     await _load();
   }
 
+  /// Shows what changes on each PC, then updates opencode and DSH on all.
+  Future<void> _updateAll() async {
+    await _load();
+    final pcs = [
+      for (final m in _machines ?? const <GpMachine>[])
+        if (m.confirmed) m,
+    ];
+    if (!mounted) return;
+    final plans = [for (final m in pcs) _updatePlan(m)];
+    final busy = pcs.any((m) => m.online && m.work.isNotEmpty);
+    final any = plans.any((p) => p.news);
+    final rows = [
+      for (final (i, m) in pcs.indexed) ...[
+        const SizedBox(height: 8),
+        Text(m.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+        for (final line in plans[i].lines) Text(line),
+        if (m.online && m.work.isNotEmpty)
+          Text(
+            'Working now: ${[for (final e in m.work.entries) '${_programs[e.key] ?? e.key}, ${_workText(e.value)}'].join(' · ')}',
+          ),
+      ],
+    ];
+    _Busy? how;
+    if (any && busy) {
+      how = await _askBusy(
+        context,
+        title: 'Update everything',
+        body: rows,
+        canWait: true,
+      );
+    } else {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Update everything'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: rows,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(),
+              child: Text(any ? 'Cancel' : 'Close'),
+            ),
+            if (any)
+              FilledButton(
+                key: const Key('goproxy-update-all-ok'),
+                onPressed: () => Navigator.of(context).pop(true),
+                child: const Text('Update'),
+              ),
+          ],
+        ),
+      );
+      if (ok == true) how = _Busy.now;
+    }
+    if (how == null || !mounted) return;
+    final rowsDone = await gpWeb(
+      context,
+      _gp,
+      (web, _) => web.updateAllMachines(whenIdle: how == _Busy.whenIdle),
+      verb: 'Update',
+    );
+    if (rowsDone == null || !mounted) return;
+    final started = [
+      for (final r in rowsDone)
+        if (r.skipped.isEmpty) r.name,
+    ];
+    final left = [
+      for (final r in rowsDone)
+        if (r.skipped.isNotEmpty) '${r.name} (${r.skipped})',
+    ];
+    gpSnack(
+      context,
+      [
+        if (started.isEmpty)
+          'Nothing was started.'
+        else
+          'Started on ${started.join(', ')}.',
+        if (left.isNotEmpty) 'Left out: ${left.join(', ')}.',
+      ].join(' '),
+    );
+    await _load();
+  }
+
   Future<void> _addPc() async {
     final added = await Navigator.of(context).push<GpMachine>(
       MaterialPageRoute(builder: (_) => AddPcPage(controller: _gp)),
@@ -210,6 +395,16 @@ class _PcListTabState extends State<PcListTab> {
                   },
                   icon: const Icon(Icons.download_rounded),
                   label: const Text('Add / update all in codeview'),
+                ),
+              ),
+            if (machines != null && machines.any((m) => m.confirmed))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: OutlinedButton.icon(
+                  key: const Key('goproxy-update-all'),
+                  onPressed: _updateAll,
+                  icon: const Icon(Icons.system_update_alt_rounded),
+                  label: const Text('Update everything'),
                 ),
               ),
             if (machines == null && _error == null)
@@ -326,7 +521,7 @@ class _PcListTabState extends State<PcListTab> {
                                 onPressed: () => widget.onOpenPc(m),
                                 child: const Text('Open'),
                               ),
-                            if (m.dshOpenable && widget.onOpenDsh != null)
+                            if (m.dshRunning && widget.onOpenDsh != null)
                               FilledButton.tonal(
                                 key: Key('goproxy-open-dsh-${m.id}'),
                                 onPressed: () => widget.onOpenDsh!(m),
@@ -412,6 +607,18 @@ class _PcPageState extends State<PcPage> {
   // Remove section.
   bool _removeKey = true;
 
+  final _scroll = ScrollController();
+
+  /// The action's card is near the top; the button may be far below.
+  void _showJobCard() {
+    if (!_scroll.hasClients) return;
+    _scroll.animateTo(
+      0,
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+    );
+  }
+
   GoProxyController get _gp => widget.controller;
   GpMachine? get _m => _detail?.machine;
   bool get _busy => _jobId != null && !(_job?.done ?? false);
@@ -426,6 +633,7 @@ class _PcPageState extends State<PcPage> {
   void dispose() {
     _jobTimer?.cancel();
     _webPort.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -442,6 +650,12 @@ class _PcPageState extends State<PcPage> {
           _webPort.text = '${detail.machine.webUiPort}';
         }
       });
+      // An action started somewhere else (or by its wait's end) is followed
+      // too; only a web login may read it.
+      final running = detail.machine.job;
+      if (running != null && _jobId == null && _gp.hasWebSession) {
+        _follow(running.id, _jobs[running.action]?.$1 ?? running.action);
+      }
       _loadUsage(detail.machine);
     } on GoProxyException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -499,17 +713,47 @@ class _PcPageState extends State<PcPage> {
 
   // ---- jobs ----
 
+  /// Starts [action] ([start] sends it; its `idle` = wait until the PC is
+  /// idle) and follows its job. Asks first when it would stop a running
+  /// answer; [canWait] false = GoProxy runs it only at once.
   Future<void> _startJob(
-    String label,
-    Future<String> Function(GoProxyClient web, String? password) start, {
+    String action,
+    Future<String> Function(GoProxyClient web, String? password, bool idle)
+    start, {
+    String? label,
     bool importAfter = false,
+    bool canWait = true,
   }) async {
     if (_busy) {
       gpSnack(context, 'Another action is running on this PC');
       return;
     }
-    final jobId = await gpWeb(context, _gp, start, verb: label);
+    final name = label ?? _jobs[action]!.$1;
+    final how = await _mayInterrupt(action, name, canWait: canWait);
+    if (how == null || !mounted) return;
+    final idle = how == _Busy.whenIdle;
+    final jobId = await gpWeb(
+      context,
+      _gp,
+      (web, password) => start(web, password, idle),
+      verb: name,
+    );
     if (jobId == null || !mounted) return;
+    if (idle) {
+      gpSnack(context, '$name starts when the PC is idle.');
+      _showJobCard();
+      await _load();
+      return;
+    }
+    _showJobCard();
+    await _follow(jobId, name, importAfter: importAfter);
+  }
+
+  Future<void> _follow(
+    String jobId,
+    String label, {
+    bool importAfter = false,
+  }) async {
     setState(() {
       _jobId = jobId;
       _jobLabel = label;
@@ -519,6 +763,112 @@ class _PcPageState extends State<PcPage> {
     _jobTimer?.cancel();
     _jobTimer = Timer.periodic(widget.jobPollEvery, (_) => _pollJob());
     await _pollJob();
+  }
+
+  /// Reads what the PC does now and asks when [action] would stop it. Null
+  /// = cancelled. A PC that cannot be read is not asked about: the action
+  /// itself then says why.
+  Future<_Busy?> _mayInterrupt(
+    String action,
+    String label, {
+    required bool canWait,
+  }) async {
+    final stops = _jobs[action]?.$2 ?? const <String>{};
+    if (stops.isEmpty) return _Busy.now;
+    final GpMachine m;
+    try {
+      m = (await _gp.api.machine(widget.machineId)).machine;
+    } on GoProxyException {
+      return _Busy.now;
+    }
+    final busy = [
+      for (final e in m.work.entries)
+        if (stops.contains(e.key)) e,
+    ];
+    if (busy.isEmpty) return _Busy.now;
+    if (!mounted) return null;
+    return _askBusy(
+      context,
+      title: label,
+      canWait: canWait,
+      body: [
+        for (final e in busy)
+          Text(
+            '${_programs[e.key]} on ${m.name} is working '
+            '(${_workText(e.value)}). This action restarts it.',
+          ),
+      ],
+    );
+  }
+
+  Future<void> _endWait(
+    ({String id, String action}) job, {
+    required bool now,
+  }) async {
+    final done = await gpWeb(context, _gp, (web, _) async {
+      await web.endJobWait(widget.machineId, job.id, now: now);
+      return true;
+    }, verb: now ? 'Do it now' : 'Cancel');
+    if (done != true || !mounted) return;
+    if (now) {
+      await _follow(
+        job.id,
+        _jobs[job.action]?.$1 ?? job.action,
+        importAfter: job.action.startsWith('dsh-'),
+      );
+    }
+    await _load();
+  }
+
+  Widget _waitingPanel(({String id, String action}) job) {
+    final (name, stops) = _jobs[job.action] ?? (job.action, const <String>{});
+    return Card(
+      key: const Key('goproxy-waiting-panel'),
+      margin: const EdgeInsets.only(bottom: 8),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    name,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                _badge('Waits for an idle PC', Colors.amber.shade700),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Starts after 5 minutes without a request from '
+              '${[for (final s in stops) _programs[s]!].join(' and ')} on this '
+              'PC, within 24 hours. If GoProxy restarts before that, start it '
+              'again.',
+              style: Theme.of(context).textTheme.labelSmall,
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              children: [
+                OutlinedButton(
+                  key: const Key('goproxy-wait-now'),
+                  onPressed: () => _endWait(job, now: true),
+                  child: const Text('Do it now'),
+                ),
+                OutlinedButton(
+                  key: const Key('goproxy-wait-cancel'),
+                  onPressed: () => _endWait(job, now: false),
+                  child: const Text('Cancel'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _pollJob() async {
@@ -636,7 +986,7 @@ class _PcPageState extends State<PcPage> {
       allPcIds: [for (final x in pcs) x.id],
     );
     final gives = mcp.isNotEmpty && (result.mcp?.gives ?? false);
-    await _startJob('Setup OpenCode', (web, adminPassword) async {
+    await _startJob('setup', canWait: false, (web, adminPassword, _) async {
       if (gives) await _ensureMcpOn(web, adminPassword);
       return web.startMachineAction(
         widget.machineId,
@@ -698,10 +1048,12 @@ class _PcPageState extends State<PcPage> {
     );
     final gives = mcp.isNotEmpty && (result.mcp?.gives ?? false);
     await _startJob(
-      m.dshInstalled && !m.dshConnected
+      'dsh-setup',
+      label: m.dshInstalled && !m.dshConnected
           ? 'Connect DSH to GoProxy'
-          : 'Set up DSH',
-      (web, adminPassword) async {
+          : null,
+      canWait: false,
+      (web, adminPassword, _) async {
         if (gives) await _ensureMcpOn(web, adminPassword);
         return web.startMachineAction(
           widget.machineId,
@@ -738,35 +1090,44 @@ class _PcPageState extends State<PcPage> {
     }
     if (!mounted) return;
     await _startJob(
-      label,
-      (web, _) => web.startMachineAction(widget.machineId, action),
+      action,
+      label: label,
+      canWait: action != 'dsh-disconnect',
+      (web, _, idle) => web.startMachineAction(
+        widget.machineId,
+        action,
+        body: {if (idle) 'whenIdle': true},
+      ),
       importAfter: importAfter,
     );
   }
 
   Future<void> _setHeaderTimeout(int seconds) => _startJob(
-    'Save wait for the first answer',
-    (web, _) => web.setMachineHeaderTimeout(widget.machineId, seconds),
+    'headertimeout',
+    (web, _, idle) =>
+        web.setMachineHeaderTimeout(widget.machineId, seconds, whenIdle: idle),
   );
 
   Future<void> _saveModels() => _startJob(
-    'Save models',
-    (web, _) => web.setMachineModels(
+    'models',
+    (web, _, idle) => web.setMachineModels(
       widget.machineId,
       _modelsOn.toList(),
       defaultModel: _defaultModel,
+      whenIdle: idle,
     ),
   );
 
   Future<void> _applyWebUi({String? password}) {
     final port = int.tryParse(_webPort.text.trim());
     return _startJob(
-      'Web UI',
-      (web, _) => web.setMachineWebUi(
+      'webui',
+      (web, _, idle) => web.setMachineWebUi(
         widget.machineId,
         lan: _webLan ?? false,
         port: port,
         password: password,
+        whenIdle: idle,
       ),
     );
   }
@@ -869,10 +1230,12 @@ class _PcPageState extends State<PcPage> {
               onRefresh: _load,
               child: ListView(
                 key: const Key('goproxy-pc-list'),
+                controller: _scroll,
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 32),
                 children: [
                   ..._keyAlert(m),
                   _overview(m),
+                  if (m.waitingJob != null) _waitingPanel(m.waitingJob!),
                   if (_jobId != null) _jobPanel(),
                   _opencodeSection(m),
                   _dshSection(m),
@@ -1136,7 +1499,11 @@ class _PcPageState extends State<PcPage> {
       'opencode',
       open: true,
       children: [
-        Text(state),
+        Text(
+          m.opencodeUpdate.isEmpty
+              ? state
+              : '$state · ${m.opencodeUpdate} available',
+        ),
         const SizedBox(height: 8),
         FilledButton.icon(
           key: const Key('goproxy-pc-setup'),
@@ -1260,10 +1627,17 @@ class _PcPageState extends State<PcPage> {
         ? null
         : m.dshOpenable
         ? 'Web UI on ${m.dshListen}'
-        : m.dshLocalOnly || _loopbackListen(m.dshListen)
-        ? 'Web UI only on the PC itself'
+        : m.dshThroughGoProxy
+        ? 'Web UI on the PC itself, opened through GoProxy'
         : 'Web UI not running';
-    final open = installed && m.dshConnected && m.dshOpenable;
+    final open = installed && m.dshConnected && m.dshRunning;
+    final back = m.dshPrevious;
+    final wentBack = back.isNotEmpty && back == m.dshSkipVersion;
+    final newer = m.dshUpdate.isEmpty
+        ? ''
+        : m.dshUpdate == m.dshSkipVersion
+        ? ' · ${m.dshUpdate} available, you went back from it'
+        : ' · ${m.dshUpdate} available';
     final setupLabel = installed && !m.dshConnected
         ? 'Connect to GoProxy'
         : open
@@ -1286,8 +1660,19 @@ class _PcPageState extends State<PcPage> {
       'DeepSeek Harness (DSH)',
       open: true,
       children: [
-        Text(status),
+        Text('$status$newer'),
         if (web != null) Text(web),
+        if (m.dshStopsAtLogout) ...[
+          const SizedBox(height: 8),
+          Text('Its web UI stops when ${m.user} logs out of this PC.'),
+          OutlinedButton(
+            key: const Key('goproxy-pc-dsh-linger'),
+            onPressed: usable
+                ? () => _single('dsh-linger', 'Keep DSH running')
+                : null,
+            child: const Text('Keep it running'),
+          ),
+        ],
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
@@ -1326,6 +1711,25 @@ class _PcPageState extends State<PcPage> {
                     : null,
                 child: const Text('Update DSH'),
               ),
+              if (back.isNotEmpty)
+                OutlinedButton(
+                  key: const Key('goproxy-pc-dsh-rollback'),
+                  onPressed: usable
+                      ? () => _single(
+                          'dsh-rollback',
+                          'Change to DSH $back',
+                          importAfter: true,
+                          confirm:
+                              'DSH changes from ${m.dshVersion} to $back and '
+                              'its web UI restarts. '
+                              '${wentBack ? '' : 'Update everything then leaves ${m.dshVersion} out. '}'
+                              'Sessions and settings stay.',
+                        )
+                      : null,
+                  child: Text(
+                    wentBack ? 'Use $back again' : 'Go back to $back',
+                  ),
+                ),
               OutlinedButton(
                 key: const Key('goproxy-pc-dsh-restart'),
                 onPressed: usable
@@ -1688,11 +2092,6 @@ class _PcPageState extends State<PcPage> {
 }
 
 // ---- Setup OpenCode dialog -------------------------------------------------------
-
-bool _loopbackListen(String listen) {
-  final host = Uri.tryParse('http://$listen')?.host ?? '';
-  return host == 'localhost' || host.startsWith('127.') || host == '::1';
-}
 
 /// AI access to Remote PCs (MCP) chosen in a setup dialog: all PCs (PCs
 /// added later included), or the ticked ones (none = no access).
@@ -2085,11 +2484,13 @@ class _DshSetupDialogState extends State<_DshSetupDialog> {
               value: _lan,
               title: const Text('Reachable from the local network'),
               subtitle: _lan
-                  ? null
-                  : Text(
-                      "codeview can't open DSH then.",
+                  ? Text(
+                      'Not recommended: plain HTTP. Anyone on your network who '
+                      'has the login link can run commands on '
+                      '${widget.machine.name}.',
                       style: TextStyle(color: theme.colorScheme.error),
-                    ),
+                    )
+                  : const Text('codeview opens DSH through GoProxy.'),
               onChanged: (v) => setState(() => _lan = v),
             ),
             if (widget.pcs.isNotEmpty) ...[

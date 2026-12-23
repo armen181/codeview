@@ -13,6 +13,7 @@ import 'package:codeview/ai/voice_edit_flow.dart';
 import 'package:codeview/data/bookmarks_store.dart';
 import 'package:codeview/data/server_store.dart';
 import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
@@ -179,13 +180,14 @@ class _HomeScreenState extends State<HomeScreen>
   /// remembered admin password, else a prompt), or a notice.
   late final DshSignIn _dshSignIn = DshSignIn(
     goProxyReady: () => _goProxy.isConfigured,
-    fetchLink: (machineId) => _goProxy.withWeb(
+    fetchLink: (server, machineId) => _goProxy.withWeb(
       () => askGoProxyAdminPassword(
         context,
         username: _goProxy.connection.username,
         action: 'Sign in',
       ),
-      (web, password) => web.dshLogin(machineId, password: password),
+      (web, password) =>
+          fetchDshLink(web, server, machineId, password: password),
     ),
   );
 
@@ -1809,10 +1811,13 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   /// "Open DSH" on a Remote PC: switch to its DSH server (importing the
-  /// PCs first when it is not in codeview yet).
+  /// PCs first when it is not in codeview yet, or when DSH now answers only
+  /// on the PC itself and its server still has the PC's address).
   Future<void> _openGoProxyDsh(BuildContext context, GpMachine machine) async {
+    bool usable(int i) =>
+        i >= 0 && (machine.dshOpenable || isDshThroughGoProxy(_servers[i].url));
     var index = _serverIndexForDsh(machine);
-    if (index < 0) {
+    if (!usable(index)) {
       final summary = await _importGoProxyPcsInteractive(context);
       if (summary != null && context.mounted) {
         ScaffoldMessenger.of(
@@ -1820,7 +1825,7 @@ class _HomeScreenState extends State<HomeScreen>
         ).showSnackBar(SnackBar(content: Text(summary)));
       }
       index = _serverIndexForDsh(machine);
-      if (index < 0) return;
+      if (!usable(index)) return;
     }
     if (!context.mounted) return;
     Navigator.of(context).popUntil((r) => r.isFirst);

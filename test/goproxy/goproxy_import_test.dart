@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_import.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/models/server.dart';
@@ -50,10 +51,31 @@ GpMachine _dshPc(
   openable: false,
   opencode: opencode,
   dsh: '0.3.0-rc.4',
-  dshListen: listen.isEmpty ? '$host:3080' : listen,
+  // ':' = the web UI does not run.
+  dshListen: listen.isEmpty
+      ? '$host:3080'
+      : listen.replaceAll(RegExp(r'^:$'), ''),
   dshWebOn: webOn,
   dshLocalOnly: localOnly,
 );
+
+class _DshGoProxy extends GoProxyClient {
+  _DshGoProxy(this.pcs) : super(adminUrl: 'http://gp');
+
+  final List<GpMachine> pcs;
+  final opened = <String>[];
+  GoProxyException? error;
+
+  @override
+  Future<List<GpMachine>> machines() async => pcs;
+
+  @override
+  Future<String> dshOpen(String id, {String? password}) async {
+    if (error != null) throw error!;
+    opened.add('$id $password');
+    return 'http://gp:4883/pc/$id/dsh/?gp_ticket=t';
+  }
+}
 
 void main() {
   test('openable PCs become OpenCode servers with their password', () {
@@ -254,22 +276,66 @@ void main() {
       expect(plan.updated, ['Mine']);
     });
 
-    test('a DSH that is not openable is skipped with a reason', () {
-      final plan = planPcImport(
-        existing: const [],
-        machines: [
-          _dshPc('a', 'Local', '192.0.2.5', localOnly: true),
-          _dshPc('b', 'Loop', '192.0.2.6', listen: '127.0.0.1:3080'),
-          _dshPc('c', 'Stopped', '192.0.2.7', webOn: false),
+    test('a DSH only on the PC itself is opened through GoProxy', () async {
+      final gp = _DshGoProxy([
+        _dshPc('lan', 'Lan', '192.0.2.4'),
+        _dshPc('a', 'Local', '192.0.2.5', localOnly: true),
+        _dshPc('b', 'Loop', '192.0.2.6', listen: '127.0.0.1:3080'),
+        _dshPc('c', 'Firewall', '192.0.2.7', webOn: false),
+      ]);
+      final plan = await importGoProxyPcs(
+        session: gp,
+        existing: const [
+          Server(
+            id: 'goproxy-dsh-a',
+            name: 'Mine',
+            url: 'http://192.0.2.5:3080/',
+            type: ServerType.dsh,
+          ),
         ],
-        passwords: const {},
+        adminPassword: 'pw',
       );
-      expect(plan.servers, isEmpty);
-      expect(plan.skipped, {
-        'Local DSH': 'DSH only on the PC itself',
-        'Loop DSH': 'DSH only on the PC itself',
+      expect(gp.opened, ['a pw', 'b pw', 'c pw']);
+      expect(
+        {for (final s in plan.servers) s.name: s.url},
+        {
+          'Mine': 'http://gp:4883/pc/a/dsh/',
+          'Lan · DSH': 'http://192.0.2.4:3080/',
+          'Loop · DSH': 'http://gp:4883/pc/b/dsh/',
+          'Firewall · DSH': 'http://gp:4883/pc/c/dsh/',
+        },
+      );
+      expect(plan.updated, ['Mine']);
+      expect(plan.skipped, isEmpty);
+    });
+
+    test('a DSH that cannot be opened is skipped with a reason', () async {
+      final gp = _DshGoProxy([
+        _dshPc('a', 'Local', '192.0.2.5', listen: '127.0.0.1:3080'),
+        _dshPc('b', 'Stopped', '192.0.2.6', listen: ':'),
+      ]);
+      Future<Map<String, String>> skipped(GoProxyException e) async {
+        gp.error = e;
+        return (await importGoProxyPcs(
+          session: gp,
+          existing: const [],
+        )).skipped;
+      }
+
+      expect(await skipped(const GoProxyException(404, 'not found')), {
+        'Local DSH':
+            'DSH only on the PC itself; update GoProxy to open it here',
         'Stopped DSH': 'DSH web UI not running',
       });
+      expect(
+        (await skipped(const GoProxyException(503, 'no gateway')))['Local DSH'],
+        'no gateway',
+      );
+      // The password question belongs to the caller, not to one PC.
+      expect(
+        () => skipped(const GoProxyException(401, 'password required')),
+        throwsA(isA<GoProxyException>()),
+      );
     });
 
     test('PC without DSH adds nothing for DSH', () {

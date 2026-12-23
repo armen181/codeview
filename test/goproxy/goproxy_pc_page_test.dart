@@ -130,7 +130,10 @@ class _Fake extends GoProxyClient {
     String action, {
     Map<String, Object?> body = const {},
   }) async {
-    calls.add('action $action ${body['password']} ${body['defaultModel']}');
+    calls.add(
+      'action $action ${body['password']} ${body['defaultModel']}'
+      '${body['whenIdle'] == true ? ' when idle' : ''}',
+    );
     if (body.containsKey('mcpAllMachines')) {
       calls.add(
         'mcp-all ${body['mcpAllMachines']} '
@@ -147,6 +150,21 @@ class _Fake extends GoProxyClient {
       }
     }
     return 'j1';
+  }
+
+  @override
+  Future<void> endJobWait(String id, String jobId, {required bool now}) async {
+    calls.add('wait $jobId ${now ? 'now' : 'cancel'}');
+    _dshTop = const {};
+  }
+
+  @override
+  Future<List<GpUpdateStart>> updateAllMachines({bool whenIdle = false}) async {
+    calls.add('update all${whenIdle ? ' when idle' : ''}');
+    return const [
+      GpUpdateStart(name: 'Office', jobId: 'j1'),
+      GpUpdateStart(name: 'Laptop', skipped: 'offline'),
+    ];
   }
 
   @override
@@ -466,6 +484,33 @@ void main() {
     expect(result?.id, 'm1');
   });
 
+  testWidgets('Update everything: what changes, then every PC', (tester) async {
+    _dshTop = {
+      'opencodeUpdate': '2.6.7',
+      'work': {
+        'opencode': {'open': 1, 'since': '2026-12-18T11:00:00Z'},
+      },
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PcListTab(controller: gp, onOpenPc: (_) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-update-all')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('opencode 2.5.3 → 2.6.7'), findsNWidgets(2));
+    expect(find.textContaining('Working now'), findsNWidgets(2));
+    await tester.tap(find.byKey(const Key('goproxy-busy-idle')));
+    await tester.pumpAndSettle();
+    await enterAdminPassword(tester, 'adminpw');
+    expect(fake.calls, contains('update all when idle'));
+    expect(
+      find.text('Started on Office. Left out: Laptop (offline).'),
+      findsOneWidget,
+    );
+  });
+
   group('DeepSeek Harness (DSH)', () {
     Future<void> tapKey(WidgetTester tester, String key) async {
       final f = find.byKey(Key(key));
@@ -587,7 +632,9 @@ void main() {
       await tapKey(tester, 'goproxy-pc-dsh-setup');
       await tester.tap(find.byKey(const Key('goproxy-dsh-mcp-all')));
       await tester.pump();
-      await tester.tap(find.byKey(const Key('goproxy-dsh-mcp-m2')));
+      final m2 = find.byKey(const Key('goproxy-dsh-mcp-m2'));
+      await tester.ensureVisible(m2);
+      await tester.tap(m2);
       await tester.pump();
       await startDialog(tester);
       await enterAdminPassword(tester, 'adminpw');
@@ -621,6 +668,133 @@ void main() {
       await tester.pumpAndSettle();
       await enterAdminPassword(tester, 'adminpw');
       expect(fake.calls, contains('action dsh-disconnect null null'));
+    });
+
+    testWidgets('a web UI only on the PC itself opens through GoProxy', (
+      tester,
+    ) async {
+      _dshStatus = {
+        ..._dshInstalled,
+        'dshConnected': true,
+        'dshListen': '127.0.0.1:3080',
+        'dshWebOn': false,
+      };
+      final opened = <String>[];
+      await pumpPage(tester, onOpenDsh: (m) async => opened.add(m.id));
+      expect(
+        find.text('Web UI on the PC itself, opened through GoProxy'),
+        findsOneWidget,
+      );
+      await tapKey(tester, 'goproxy-pc-dsh-open');
+      expect(opened, ['m1']);
+    });
+
+    testWidgets('a PC at work: the restart waits when the user says so', (
+      tester,
+    ) async {
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      _dshTop = {
+        'work': {
+          'dsh': {'open': 2, 'since': '2026-12-18T11:00:00Z'},
+        },
+      };
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-restart');
+      expect(find.textContaining('DSH on Office is working'), findsOneWidget);
+      expect(find.textContaining('2 open requests'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('goproxy-busy-cancel')));
+      await tester.pumpAndSettle();
+      expect(fake.calls, isEmpty);
+
+      await tapKey(tester, 'goproxy-pc-dsh-restart');
+      await tester.tap(find.byKey(const Key('goproxy-busy-idle')));
+      await tester.pumpAndSettle();
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, ['action dsh-restart null null when idle']);
+      expect(find.byKey(const Key('goproxy-job-panel')), findsNothing);
+      expect(
+        find.text('Restart web UI starts when the PC is idle.'),
+        findsOneWidget,
+      );
+
+      await tapKey(tester, 'goproxy-pc-dsh-restart');
+      await tester.tap(find.byKey(const Key('goproxy-busy-now')));
+      await tester.pumpAndSettle();
+      expect(fake.calls, contains('action dsh-restart null null'));
+      expect(find.byKey(const Key('goproxy-job-panel')), findsOneWidget);
+    });
+
+    testWidgets('only the program that restarts matters', (tester) async {
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      _dshTop = {
+        'work': {
+          'opencode': {'open': 1, 'since': '2026-12-18T11:00:00Z'},
+        },
+      };
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-restart');
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action dsh-restart null null'));
+    });
+
+    testWidgets('an action that waits: do it now, or cancel', (tester) async {
+      const waiting = {
+        'waitingJob': {'id': 'w1', 'action': 'dsh-update'},
+      };
+      _dshTop = waiting;
+      await pumpPage(tester);
+      expect(find.text('Update DSH'), findsOneWidget);
+      expect(find.text('Waits for an idle PC'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('goproxy-wait-cancel')));
+      await tester.pumpAndSettle();
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('wait w1 cancel'));
+      expect(find.text('Waits for an idle PC'), findsNothing);
+      expect(find.byKey(const Key('goproxy-job-panel')), findsNothing);
+
+      _dshTop = waiting;
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('goproxy-wait-now')));
+      await tester.pumpAndSettle();
+      expect(fake.calls, contains('wait w1 now'));
+      expect(find.byKey(const Key('goproxy-job-panel')), findsOneWidget);
+    });
+
+    testWidgets('go back to the version before, keep running after a logout', (
+      tester,
+    ) async {
+      _dshStatus = {
+        ..._dshInstalled,
+        'dshConnected': true,
+        'dshPrevious': '0.2.0',
+        'dshStopsAtLogout': true,
+      };
+      await pumpPage(tester);
+      await tapKey(tester, 'goproxy-pc-dsh-linger');
+      await enterAdminPassword(tester, 'adminpw');
+      expect(fake.calls, contains('action dsh-linger null null'));
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pumpAndSettle();
+
+      final back = find.byKey(const Key('goproxy-pc-dsh-rollback'));
+      await scrollTo(tester, back);
+      expect(
+        find.descendant(of: back, matching: find.text('Go back to 0.2.0')),
+        findsOneWidget,
+      );
+      await tapKey(tester, 'goproxy-pc-dsh-rollback');
+      await tester.tap(find.byKey(const Key('gp-confirm-ok')));
+      await tester.pumpAndSettle();
+      expect(fake.calls, contains('action dsh-rollback null null'));
+    });
+
+    testWidgets('a newer version is named', (tester) async {
+      _dshStatus = {..._dshInstalled, 'dshConnected': true};
+      _dshTop = {'dshUpdate': '0.4.0', 'opencodeUpdate': '2.6.7'};
+      await pumpPage(tester);
+      expect(find.textContaining('0.4.0 available'), findsOneWidget);
+      expect(find.textContaining('2.6.7 available'), findsOneWidget);
     });
 
     testWidgets('Restart web UI and Update DSH run as jobs', (tester) async {

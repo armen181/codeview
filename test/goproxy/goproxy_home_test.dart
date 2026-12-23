@@ -24,6 +24,13 @@ class _FakeGoProxy extends GoProxyClient {
   /// The PC also runs DSH with its web UI on the LAN.
   bool dsh = false;
 
+  /// Its web UI answers only on the PC itself.
+  bool dshLocal = false;
+
+  @override
+  Future<String> dshOpen(String id, {String? password}) async =>
+      'http://gp:4883/pc/$id/dsh/?gp_ticket=t';
+
   @override
   Future<GpState> state() async {
     stateCalls++;
@@ -67,8 +74,8 @@ class _FakeGoProxy extends GoProxyClient {
           'webUIOn': true,
           if (dsh) ...{
             'dshVersion': '0.3.0-rc.4',
-            'dshListen': '192.168.1.30:3080',
-            'dshWebOn': true,
+            'dshListen': dshLocal ? '127.0.0.1:3080' : '192.168.1.30:3080',
+            'dshWebOn': !dshLocal,
             'dshConnected': true,
           },
         },
@@ -224,6 +231,45 @@ void main() {
     expect(dsh.type, ServerType.dsh);
     expect(dsh.url, 'http://192.168.1.30:3080/');
     // The DSH server is the visible one.
+    final stack = tester.widget<IndexedStack>(find.byType(IndexedStack).first);
+    expect(saved[stack.index!].id, 'goproxy-dsh-m1');
+  });
+
+  testWidgets('Open DSH on a PC that now answers only there: its server moves '
+      'to GoProxy', (tester) async {
+    fake
+      ..dsh = true
+      ..dshLocal = true;
+    await pumpHome(
+      tester,
+      servers: const [
+        Server(id: 'a', name: 'A', url: 'http://a:1'),
+        Server(
+          id: 'goproxy-dsh-m1',
+          name: 'My DSH',
+          url: 'http://192.168.1.30:3080/',
+          type: ServerType.dsh,
+        ),
+      ],
+    );
+    await _openDrawer(tester);
+    await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PCs').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-open-dsh-m1')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('goproxy-admin-password')),
+      'adminpw',
+    );
+    await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
+    await tester.pumpAndSettle();
+
+    final saved = await serverStore.load();
+    final dsh = saved.singleWhere((s) => s.id == 'goproxy-dsh-m1');
+    expect(dsh.url, 'http://gp:4883/pc/m1/dsh/');
+    expect(dsh.name, 'My DSH');
     final stack = tester.widget<IndexedStack>(find.byType(IndexedStack).first);
     expect(saved[stack.index!].id, 'goproxy-dsh-m1');
   });

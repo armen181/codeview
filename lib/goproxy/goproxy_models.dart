@@ -1306,6 +1306,30 @@ const int kOpencodeWebUiPort = 49374;
 /// GoProxy's default port for a PC's DSH web UI.
 const int kDshWebUiPort = 3080;
 
+/// Whether [host] is the machine itself.
+bool isLoopbackHost(String host) =>
+    host == 'localhost' ||
+    (InternetAddress.tryParse(
+          host.replaceAll(RegExp(r'[\[\]]'), ''),
+        )?.isLoopback ??
+        false);
+
+/// What opencode or DSH on a PC does with GoProxy now.
+class GpWork {
+  const GpWork({required this.open, this.since, this.ended});
+
+  factory GpWork.fromJson(Map<String, Object?> m) => GpWork(
+    open: _int(m['open']),
+    since: _time(m['since']),
+    ended: _time(m['ended']),
+  );
+
+  /// Open requests; the oldest started at [since], the last one [ended].
+  final int open;
+  final DateTime? since;
+  final DateTime? ended;
+}
+
 class GpMachine {
   const GpMachine({
     required this.id,
@@ -1349,6 +1373,14 @@ class GpMachine {
     this.dshLocalOnly = false,
     this.dshMcpMachines = const [],
     this.dshMcpAllMachines = false,
+    this.dshPrevious = '',
+    this.dshSkipVersion = '',
+    this.dshStopsAtLogout = false,
+    this.opencodeUpdate = '',
+    this.dshUpdate = '',
+    this.work = const {},
+    this.job,
+    this.waitingJob,
   });
 
   factory GpMachine.fromJson(Object? json) {
@@ -1407,7 +1439,24 @@ class GpMachine {
           if (x is String) x,
       ],
       dshMcpAllMachines: _bool(m['dshMCPAllMachines']),
+      dshPrevious: _str(s['dshPrevious']),
+      dshSkipVersion: _str(m['dshSkipVersion']),
+      dshStopsAtLogout: _bool(s['dshStopsAtLogout']),
+      opencodeUpdate: _str(m['opencodeUpdate']),
+      dshUpdate: _str(m['dshUpdate']),
+      work: {
+        for (final e in _map(m['work']).entries)
+          if (e.value is Map) e.key: GpWork.fromJson(_map(e.value)),
+      },
+      job: _jobRef(m['job']),
+      waitingJob: _jobRef(m['waitingJob']),
     );
+  }
+
+  static ({String id, String action})? _jobRef(Object? json) {
+    final m = _map(json);
+    final id = _str(m['id']);
+    return id.isEmpty ? null : (id: id, action: _str(m['action']));
   }
 
   static List<GpMachine> listFromJson(Object? json) => [
@@ -1499,6 +1548,25 @@ class GpMachine {
   final List<String> dshMcpMachines;
   final bool dshMcpAllMachines;
 
+  /// The other DSH version kept on the PC, and the one it went back from.
+  final String dshPrevious;
+  final String dshSkipVersion;
+
+  /// DSH's web UI ends when the PC's user logs out.
+  final bool dshStopsAtLogout;
+
+  /// Newer versions than the PC has ('' = none known).
+  final String opencodeUpdate;
+  final String dshUpdate;
+
+  /// `opencode` / `dsh` → what a restart would interrupt now.
+  final Map<String, GpWork> work;
+
+  /// The action that runs on the PC, and the one that waits for it to be
+  /// idle.
+  final ({String id, String action})? job;
+  final ({String id, String action})? waitingJob;
+
   /// DSH's web UI port, GoProxy's default when none was set.
   int get dshPortOrDefault => dshPort > 0 ? dshPort : kDshWebUiPort;
 
@@ -1508,10 +1576,16 @@ class GpMachine {
   bool get dshOpenable {
     if (!dshWebOn || dshLocalOnly || dshListen.isEmpty) return false;
     final host = Uri.tryParse('http://$dshListen')?.host ?? '';
-    if (host.isEmpty) return false;
-    final ip = InternetAddress.tryParse(host);
-    return ip == null || !ip.isLoopback;
+    return host.isNotEmpty && !isLoopbackHost(host);
   }
+
+  /// DSH's web UI runs, but only GoProxy reaches it (over SSH): it answers
+  /// on the PC itself, or a firewall is in the way.
+  bool get dshThroughGoProxy =>
+      confirmed && online && dshListen.isNotEmpty && !dshOpenable;
+
+  /// codeview can open DSH, one way or the other.
+  bool get dshRunning => dshOpenable || dshThroughGoProxy;
 
   /// `http://<listen>/` of DSH's web UI.
   String get dshUrl => 'http://$dshListen/';
@@ -1599,6 +1673,7 @@ class GpJob {
     required this.ok,
     required this.lines,
     this.error = '',
+    this.waiting = false,
   });
 
   factory GpJob.fromJson(Object? json) {
@@ -1609,6 +1684,7 @@ class GpJob {
       done: _bool(j['done']),
       ok: _bool(j['ok']),
       error: _str(j['error']),
+      waiting: _bool(j['waiting']),
       lines: [
         for (final l in _list(j['lines']))
           if (l is String) l,
@@ -1624,6 +1700,20 @@ class GpJob {
 
   /// The last 100 output lines (secret-looking lines removed by GoProxy).
   final List<String> lines;
+
+  /// It starts when the PC is idle.
+  final bool waiting;
+}
+
+/// One PC's answer to "Update everything".
+class GpUpdateStart {
+  const GpUpdateStart({required this.name, this.jobId = '', this.skipped = ''});
+
+  final String name;
+  final String jobId;
+
+  /// Why it was left out ('' = started).
+  final String skipped;
 }
 
 class GpPcModel {

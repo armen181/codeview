@@ -481,6 +481,30 @@ class GoProxyClient {
     await getJson('${_pc(id)}/jobs/${Uri.encodeComponent(jobId)}'),
   );
 
+  /// Ends the wait of a job that waits for an idle PC: [now] runs it at
+  /// once, else it is cancelled.
+  Future<void> endJobWait(String id, String jobId, {required bool now}) =>
+      sendJson('POST', '${_pc(id)}/jobs/${Uri.encodeComponent(jobId)}', {
+        'do': now ? 'now' : 'cancel',
+      });
+
+  /// Updates opencode and DSH on every PC that is online.
+  Future<List<GpUpdateStart>> updateAllMachines({bool whenIdle = false}) async {
+    final json = await sendJson('POST', '/api/machines/update-all', {
+      if (whenIdle) 'whenIdle': true,
+    });
+    final rows = json is Map ? json['machines'] : null;
+    return [
+      for (final r in rows is List ? rows : const [])
+        if (r is Map)
+          GpUpdateStart(
+            name: '${r['name'] ?? ''}',
+            jobId: '${r['jobId'] ?? ''}',
+            skipped: '${r['skipped'] ?? ''}',
+          ),
+    ];
+  }
+
   /// Turns the PC's opencode web UI on the LAN on/off (job id).
   Future<String> setMachineWebUi(
     String id, {
@@ -488,12 +512,14 @@ class GoProxyClient {
     int? port,
     bool rotatePassword = false,
     String? password,
+    bool whenIdle = false,
   }) async => _jobId(
     await sendJson('POST', '${_pc(id)}/webui', {
       'lan': lan,
       'port': ?port,
       'rotatePassword': rotatePassword,
       'password': ?password,
+      if (whenIdle) 'whenIdle': true,
     }),
   );
 
@@ -504,20 +530,26 @@ class GoProxyClient {
     String id,
     List<String> models, {
     required String defaultModel,
+    bool whenIdle = false,
   }) async => _jobId(
     await sendJson('PUT', '${_pc(id)}/models', {
       'models': models,
       'default': defaultModel,
+      if (whenIdle) 'whenIdle': true,
     }),
   );
 
   /// 0 = the general value, else 60..3600 s (job id).
-  Future<String> setMachineHeaderTimeout(String id, int seconds) async =>
-      _jobId(
-        await sendJson('PUT', '${_pc(id)}/header-timeout', {
-          'headerTimeoutSec': seconds,
-        }),
-      );
+  Future<String> setMachineHeaderTimeout(
+    String id,
+    int seconds, {
+    bool whenIdle = false,
+  }) async => _jobId(
+    await sendJson('PUT', '${_pc(id)}/header-timeout', {
+      'headerTimeoutSec': seconds,
+      if (whenIdle) 'whenIdle': true,
+    }),
+  );
 
   // ---- accounts --------------------------------------------------------------
 
