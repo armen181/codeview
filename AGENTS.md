@@ -123,6 +123,20 @@ flutter build apk --debug
   `libovpnexec.so` from disk, and Flutter's default extractNativeLibs=false
   leaves it compressed in the APK (connect fails instantly with ENOENT).
   `abiFilters` = arm64-v8a + armeabi-v7a.
+- VPN sessions (`lib/vpn/vpn_controller.dart`): the engine reports the END
+  of a session late, after the next one was asked for, and with no name on
+  it. So: (1) after `connect`, "disconnected"/"noprocess" is the previous
+  session's until the new one showed a stage of its own — taken for a drop
+  it made the app dial again and cut the running attempt; (2) a connect over
+  a live session stops it first and waits `redialGap` (the old thread, when
+  it ends, stops whatever session the engine has by then); (3) the plugin
+  has no stage for a refused login (`auth_failed`) and says nothing about a
+  refused VPN permission (MainActivity reports it): both are `VpnFailure`s,
+  never dialed again by themselves. Other failures are retried for ever
+  (1, 2, 5, 15, 30, then every 60 s) and at once when the app comes back.
+  A tunnel that is up when the app opens is kept. Every connect/disconnect
+  in the UI goes through home_screen `_onVpnEnabledChanged` (the drawer
+  switch, Settings > VPN, the notification).
 - Pages and the tunnel (home_screen `_vpnPauseServerLoading`,
   `_directOnly`; `lib/vpn/stuck_pages.dart`): a page live WITHOUT the
   tunnel sends its requests over the phone's other network, where a PC

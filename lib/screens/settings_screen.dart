@@ -7,6 +7,7 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/ui/goproxy_settings_tab.dart';
 import 'package:codeview/data/settings_store.dart';
 import 'package:codeview/speech/speech_service.dart';
+import 'package:codeview/screens/vpn_settings_section.dart';
 import 'package:codeview/vpn/vpn_controller.dart';
 
 /// Fallback recognition languages when the device's recognizer doesn't
@@ -32,7 +33,7 @@ class SettingsScreen extends StatefulWidget {
     super.key,
     required this.store,
     this.vpnController,
-    this.onVpnConnect,
+    this.onVpnSwitch,
     this.aiConnectionCheck = checkAiConnection,
     this.goProxy,
     this.onGoProxyImport,
@@ -64,10 +65,9 @@ class SettingsScreen extends StatefulWidget {
   /// VPN status/controls row is hidden and only the reload setting shows.
   final VpnController? vpnController;
 
-  /// The home screen's unified connect path (reads profile + credentials
-  /// from the store, with the connect timeout and retry bookkeeping).
-  /// Every connect action in the VPN tab must go through this.
-  final Future<void> Function()? onVpnConnect;
+  /// The home screen's VPN switch, the same as in the drawer. Every connect
+  /// and disconnect in the VPN tab goes through it.
+  final ValueChanged<bool>? onVpnSwitch;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -463,10 +463,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ]),
             _sectionList(<Widget>[
               if (widget.vpnController != null)
-                _VpnSettingsRow(
+                VpnSettingsSection(
                   vpn: widget.vpnController!,
                   store: widget.store,
-                  onConnect: widget.onVpnConnect,
+                  onSwitch: widget.onVpnSwitch,
                 ),
               _PercentSliderTile(
                 key: const Key('vpn-reload-delay-slider'),
@@ -995,253 +995,6 @@ class _LanguagePickerDialogState extends State<_LanguagePickerDialog> {
           child: const Text('Save'),
         ),
       ],
-    );
-  }
-}
-
-/// VPN controls inside the Settings VPN tab: status, import, connect/
-/// disconnect, credentials and profile removal. The flow lives here — the
-/// home screen only shares the controller (for the top indicator), the
-/// unified connect path, and the auto-connect.
-class _VpnSettingsRow extends StatefulWidget {
-  const _VpnSettingsRow({
-    required this.vpn,
-    required this.store,
-    this.onConnect,
-  });
-
-  final VpnController vpn;
-  final SettingsStore store;
-
-  /// The home screen's unified connect path; falls back to a direct
-  /// credential-less connect when absent (never the case in the app).
-  final Future<void> Function()? onConnect;
-
-  @override
-  State<_VpnSettingsRow> createState() => _VpnSettingsRowState();
-}
-
-class _VpnSettingsRowState extends State<_VpnSettingsRow> {
-  final _username = TextEditingController();
-  final _password = TextEditingController();
-  bool _passwordVisible = false;
-  bool _loaded = false;
-  String _profileName = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _username.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  /// The profile's display name — also the title of the VPN's own
-  /// notification (passed to the engine on connect).
-  final TextEditingController _name = TextEditingController();
-
-  Future<void> _load() async {
-    _username.text = await widget.store.loadVpnUsername();
-    _password.text = await widget.store.loadVpnPassword();
-    _profileName = await widget.store.loadVpnName();
-    _name.text = _profileName;
-    if (mounted) setState(() => _loaded = true);
-  }
-
-  Future<void> _connect() async {
-    final config = await widget.store.loadVpnConfig();
-    if (!mounted) return;
-    if (config.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Import an .ovpn profile first')),
-      );
-      return;
-    }
-    if (widget.onConnect != null) {
-      await widget.onConnect!();
-      return;
-    }
-    widget.vpn.connect(
-      config,
-      await widget.store.loadVpnName(),
-      username: _username.text.isEmpty ? null : _username.text,
-      password: _password.text.isEmpty ? null : _password.text,
-    );
-  }
-
-  Future<void> _import() async {
-    final pick = await pickVpnProfile();
-    if (!mounted || !pick.ok || pick.config.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Profile import cancelled')),
-        );
-      }
-      return;
-    }
-    await widget.store.setVpnConfig(pick.config);
-    await widget.store.setVpnName(pick.name);
-    if (!mounted) return;
-    _name.text = pick.name;
-    setState(() => _profileName = pick.name);
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('Profile ${pick.name} imported')));
-    await _connect();
-  }
-
-  Future<void> _removeProfile() async {
-    await widget.store.setVpnConfig('');
-    await widget.store.setVpnName('');
-    await widget.store.setVpnUsername('');
-    await widget.store.setVpnPassword('');
-    widget.vpn.disconnect();
-    if (!mounted) return;
-    _name.clear();
-    _username.clear();
-    _password.clear();
-    setState(() => _profileName = '');
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('VPN profile removed')));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ListenableBuilder(
-      listenable: widget.vpn,
-      builder: (context, _) {
-        final connected = widget.vpn.state == VpnConnectionState.connected;
-        final busy =
-            widget.vpn.state == VpnConnectionState.connecting ||
-            widget.vpn.state == VpnConnectionState.disconnecting;
-        final (label, color) = switch (widget.vpn.state) {
-          VpnConnectionState.connected => ('Connected', Colors.green),
-          VpnConnectionState.connecting ||
-          VpnConnectionState.disconnecting => ('Connecting…', Colors.amber),
-          VpnConnectionState.error => ('Error', scheme.error),
-          VpnConnectionState.disconnected => ('Disconnected', scheme.outline),
-        };
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ListTile(
-              key: const Key('vpn-settings-row'),
-              leading: Icon(Icons.vpn_lock, color: color),
-              title: Text(_profileName.isEmpty ? 'VPN' : 'VPN — $_profileName'),
-              subtitle: Text(
-                widget.vpn.state == VpnConnectionState.error &&
-                        widget.vpn.error != null
-                    ? 'Error — ${widget.vpn.error}'
-                    : label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    key: const Key('vpn-import'),
-                    tooltip: 'Import .ovpn',
-                    onPressed: _import,
-                    icon: const Icon(Icons.file_open_outlined),
-                  ),
-                  IconButton(
-                    key: const Key('vpn-toggle'),
-                    tooltip: connected ? 'Disconnect' : 'Connect',
-                    onPressed: busy
-                        ? null
-                        : (connected ? widget.vpn.disconnect : _connect),
-                    icon: Icon(
-                      connected ? Icons.power_settings_new : Icons.power,
-                      color: connected ? Colors.green : null,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // Credentials for profiles with an `auth-user-pass`:
-            // sent through the unified connect path with the profile.
-            if (_loaded) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: TextField(
-                  key: const Key('vpn-name-field'),
-                  controller: _name,
-                  decoration: const InputDecoration(
-                    labelText: 'Name',
-                    helperText:
-                        'Shown in the VPN notification (from the next connect)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (v) {
-                    setState(() => _profileName = v.trim());
-                    widget.store.setVpnName(v.trim());
-                  },
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: TextField(
-                  key: const Key('vpn-username-field'),
-                  controller: _username,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: const InputDecoration(
-                    labelText: 'VPN username',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (v) => widget.store.setVpnUsername(v),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-                child: TextField(
-                  key: const Key('vpn-password-field'),
-                  controller: _password,
-                  obscureText: !_passwordVisible,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: 'VPN password',
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        _passwordVisible
-                            ? Icons.visibility_off
-                            : Icons.visibility,
-                      ),
-                      tooltip: _passwordVisible ? 'Hide' : 'Show',
-                      onPressed: () =>
-                          setState(() => _passwordVisible = !_passwordVisible),
-                    ),
-                  ),
-                  onChanged: (v) => widget.store.setVpnPassword(v),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: TextButton.icon(
-                  key: const Key('vpn-remove-profile'),
-                  onPressed: _removeProfile,
-                  icon: const Icon(Icons.delete_outline),
-                  label: const Text('Remove profile'),
-                ),
-              ),
-            ],
-          ],
-        );
-      },
     );
   }
 }

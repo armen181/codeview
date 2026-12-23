@@ -254,7 +254,10 @@ class _HomeScreenState extends State<HomeScreen>
   void initState() {
     super.initState();
     _goProxy.load();
-    _vpnNotification.onDisconnectRequested(_onVpnNotificationDisconnect);
+    _vpnNotification.listen(
+      onDisconnect: _onVpnNotificationDisconnect,
+      onPermissionDenied: () => _vpn.permissionDenied(),
+    );
     WidgetsBinding.instance.addObserver(this);
     _switchController = AnimationController(
       vsync: this,
@@ -318,10 +321,12 @@ class _HomeScreenState extends State<HomeScreen>
   /// value into the webview's textZoom live (no reload).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _stuckRestartPending) {
+    if (state != AppLifecycleState.resumed) return;
+    if (_stuckRestartPending) {
       _stuckRestartPending = false;
       _checkStuckPages();
     }
+    _redialAfterResume();
   }
 
   @override
@@ -1059,6 +1064,9 @@ class _HomeScreenState extends State<HomeScreen>
     // Auto-connect on launch only when the VPN is enabled; the server
     // pages then wait (see _vpnPauseServerLoading) until the tunnel is up.
     if (!await widget.settingsStore.loadVpnEnabled()) return;
+    // Up already: the VPN's service goes on when codeview's screen is
+    // closed. Dialing again would only cut it.
+    if (!mounted || _vpn.isConnected) return;
     _connectConfiguredVpn();
   }
 
@@ -1073,6 +1081,11 @@ class _HomeScreenState extends State<HomeScreen>
     final username = await store.loadVpnUsername();
     final password = await store.loadVpnPassword();
     if (!mounted) return;
+    // A profile imported in Settings: from here on the pages wait for its
+    // tunnel (they must not run without it, see lib/vpn/stuck_pages.dart).
+    if (config != _vpnConfig) setState(() => _vpnConfig = config);
+    _vpnReconnectTimer?.cancel();
+    _vpnReconnectTimer = null;
     _vpnConnectTimer?.cancel();
     _vpnConnectTimer = Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
     _vpn.connect(
@@ -1146,8 +1159,10 @@ class _HomeScreenState extends State<HomeScreen>
   static const Duration _vpnConnectTimeout = Duration(seconds: 45);
   Timer? _vpnConnectTimer;
 
-  /// Backoff for auto-reconnect (seconds), one entry per attempt.
-  static const List<int> _vpnRetryDelaysSeconds = [1, 2, 5, 15, 30];
+  /// Backoff for auto-reconnect (seconds), one entry per attempt; the last
+  /// one repeats. It never gives up: a PC or router that was off for an
+  /// hour must not need the user to switch the VPN off and on.
+  static const List<int> _vpnRetryDelaysSeconds = [1, 2, 5, 15, 30, 60];
 
   /// True while a reconnect is scheduled — shown as 'Reconnecting…'.
   bool get _vpnReconnecting => _vpnReconnectTimer != null;
@@ -1170,6 +1185,15 @@ class _HomeScreenState extends State<HomeScreen>
     }
     final connected = _vpn.state == VpnConnectionState.connected;
     if (_vpn.state == VpnConnectionState.error) _vpnConnectFailed = true;
+    if (_vpn.state == VpnConnectionState.connecting) {
+      // An attempt runs: a planned one would cut it.
+      _vpnReconnectTimer?.cancel();
+      _vpnReconnectTimer = null;
+    } else {
+      // The attempt is over: its timeout must not replace the reason.
+      _vpnConnectTimer?.cancel();
+      _vpnConnectTimer = null;
+    }
     if (!connected) _stuckCheckTimer?.cancel();
     if (connected && !_lastVpnConnected) {
       _vpnConnectFailed = false;
@@ -1338,19 +1362,23 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// Schedules a backoff re-dial after an engine/network-caused drop.
   /// No-ops for deliberate user disconnects, when the VPN is disabled,
-  /// without a profile, or once the retry budget is spent.
+  /// without a profile, or when only the user can help (a refused password
+  /// or permission: dialing on would lock the login or ask again).
   void _scheduleVpnReconnect() {
     if (!_vpnEnabled || !_vpnProfileConfigured) return;
-    if (_vpn.userDisconnected) return;
+    if (_vpn.userDisconnected || _vpn.failure != null) return;
     // An attempt is already running (or tearing down) — the state change
     // when it lands will re-trigger scheduling if needed.
     if (_vpn.state == VpnConnectionState.connecting ||
         _vpn.state == VpnConnectionState.disconnecting) {
       return;
     }
-    if (_vpnReconnectAttempts >= _vpnRetryDelaysSeconds.length) return;
     _vpnReconnectTimer?.cancel();
-    final delay = _vpnRetryDelaysSeconds[_vpnReconnectAttempts];
+    final delay =
+        _vpnRetryDelaysSeconds[math.min(
+          _vpnReconnectAttempts,
+          _vpnRetryDelaysSeconds.length - 1,
+        )];
     _vpnReconnectTimer = Timer(Duration(seconds: delay), () {
       if (!mounted) return;
       _vpnReconnectTimer = null;
@@ -1360,10 +1388,30 @@ class _HomeScreenState extends State<HomeScreen>
     if (mounted) setState(() {});
   }
 
+  /// Back in codeview: a VPN that dropped meanwhile is dialed now, not when
+  /// its next try is due (Android often refuses to start a VPN from the
+  /// background, so the tries made there may all have failed).
+  void _redialAfterResume() {
+    if (!_vpnEnabled || !_vpnProfileConfigured) return;
+    if (_vpn.userDisconnected || _vpn.failure != null) return;
+    if (_vpn.state != VpnConnectionState.disconnected &&
+        _vpn.state != VpnConnectionState.error) {
+      return;
+    }
+    _vpnReconnectAttempts = 0;
+    _connectConfiguredVpn();
+  }
+
   void _onVpnConnectTimeout() {
     if (!mounted) return;
     _vpnConnectTimer = null;
-    if (_vpn.state == VpnConnectionState.connected) return;
+    if (_vpn.state != VpnConnectionState.connecting) return;
+    // Android's "allow this VPN?" question is open: the user decides how
+    // long that takes.
+    if (_vpn.waitingForPermission) {
+      _vpnConnectTimer = Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
+      return;
+    }
     // Sets the error state; _onVpnChanged then starts the retry cycle.
     _vpn.abortConnect(reason: 'Connection timed out.');
   }
@@ -1857,7 +1905,7 @@ class _HomeScreenState extends State<HomeScreen>
         builder: (_) => SettingsScreen(
           store: widget.settingsStore,
           vpnController: _vpn,
-          onVpnConnect: _connectConfiguredVpn,
+          onVpnSwitch: _onVpnEnabledChanged,
           goProxy: _goProxy,
           onGoProxyImport: _applyGoProxyImport,
           onOpenGoProxyWebUi: (url) {
@@ -1874,26 +1922,12 @@ class _HomeScreenState extends State<HomeScreen>
     _reconcileVpnAfterSettings();
   }
 
-  /// Aligns the running VPN state with the (possibly changed) settings
-  /// after returning from the settings screen.
-  Future<void> _reconcileVpnAfterSettings() async {
+  /// After the settings screen: a VPN that is on and has a profile must be
+  /// up, on its way, or waiting for its next try.
+  void _reconcileVpnAfterSettings() {
     if (!mounted) return;
-    final enabled = await widget.settingsStore.loadVpnEnabled();
-    final hasConfig = (await widget.settingsStore.loadVpnConfig()).isNotEmpty;
-    if (!mounted) return;
-    if (enabled != _vpnEnabled) {
-      _onVpnEnabledChanged(enabled);
-      return;
-    }
-    if (!enabled || !hasConfig) return;
-    // Enabled with a profile: make sure a connect attempt is in flight or
-    // scheduled (covers a fresh import while disabled, and re-dials after
-    // a removed-then-reimported profile).
-    if (_vpn.state == VpnConnectionState.disconnected &&
-        !_vpnReconnecting &&
-        !_vpn.userDisconnected) {
-      _connectConfiguredVpn();
-    }
+    _syncDirectProbing();
+    if (!_vpnReconnecting) _redialAfterResume();
   }
 
   Future<void> _persist() async {

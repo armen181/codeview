@@ -254,6 +254,7 @@ void main() {
   ) async {
     SharedPreferences.setMockInitialValues({});
     final store = SettingsStore();
+    await store.setVpnConfig('client\nremote 192.0.2.1');
     _useTallViewport(tester);
     await tester.pumpWidget(
       MaterialApp(
