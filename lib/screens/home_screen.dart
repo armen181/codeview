@@ -1849,9 +1849,8 @@ class _HomeScreenState extends State<HomeScreen>
                   if (pages.isNotEmpty) ...[
                     _drawerTitle(context, 'Browser pages'),
                     ConstrainedBox(
-                      // The servers keep the larger part.
                       constraints: BoxConstraints(
-                        maxHeight: room.maxHeight * 0.35,
+                        maxHeight: _pagesHeight(room.maxHeight, servers.length),
                       ),
                       child: ListView(
                         shrinkWrap: true,
@@ -1929,6 +1928,16 @@ class _HomeScreenState extends State<HomeScreen>
         ],
       ),
     );
+  }
+
+  /// What the browser pages may take of the menu's [room]: what [servers]
+  /// rows leave, one page at least and about a third at most.
+  static double _pagesHeight(double room, int servers) {
+    const titles = 2 * 48.0;
+    const serverRow = 76.0;
+    const pageRow = 56.0;
+    final left = room - titles - servers * serverRow - 12;
+    return math.min(math.max(left, pageRow), room * 0.35);
   }
 
   Widget _drawerTitle(BuildContext context, String title, {Widget? action}) =>
@@ -2873,9 +2882,9 @@ class _ServerRowState extends State<_ServerRow> {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: ListTile(
-        // A two-line tile is as high as its text and this; minTileHeight
-        // does nothing for it.
-        minVerticalPadding: 12,
+        // Two lines need both: the higher one of them counts.
+        minTileHeight: s.temporary ? 52 : 72,
+        minVerticalPadding: s.temporary ? 4 : 12,
         contentPadding: const EdgeInsets.only(left: 12, right: 4),
         horizontalTitleGap: 12,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -2970,7 +2979,7 @@ class _ServerIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final icon = ServerIcon(server: server);
+    final icon = ServerIcon(server: server, size: server.temporary ? 32 : 40);
     final answers = this.answers;
     if (answers == null) return icon;
     return Tooltip(

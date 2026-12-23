@@ -104,7 +104,7 @@ flutter build apk --debug
   Taking pages away (VPN) resets this, so they come back the same way.
 - The left menu (`_buildDrawer`): servers at the bottom, near the thumb, the
   first one lowest (`reverse: true`), rows of 72 dp or more; browser pages
-  (temporary tabs) apart at the top, with at most 35 % of the room.
+  (temporary tabs) apart at the top, in what the servers leave free.
   `_moveServer` counts the servers only: browser pages keep their places.
 - A server is shown by the logo of its web UI (`ServerIcon`): the makers' own
   favicons, drawn as paths in their own colors. Use it, not a Material icon,

@@ -248,6 +248,37 @@ void main() {
     expect(row(tester, 's0').height, greaterThanOrEqualTo(72));
   });
 
+  testWidgets('browser pages never push a server out of sight that has room', (
+    tester,
+  ) async {
+    await withVpnProfile();
+    _coverScreen(tester);
+    await pump(tester, [
+      ..._servers(4),
+      for (final n in [1, 2])
+        Server(
+          id: 't$n',
+          name: 'Page $n',
+          url: 'http://example.test/$n',
+          type: ServerType.web,
+          temporary: true,
+        ),
+    ]);
+    await _openDrawer(tester);
+    final title = tester.getRect(find.text('Servers'));
+    for (var i = 0; i < 4; i++) {
+      expect(row(tester, 's$i').top, greaterThanOrEqualTo(title.bottom));
+    }
+    expect(row(tester, 't1').height, lessThanOrEqualTo(56));
+    expect(find.text('Page 1').hitTestable(), findsOneWidget);
+    // The top of the next one says that the list goes on.
+    final divider = title.top - 14;
+    expect(row(tester, 't2').top, lessThan(divider - 16));
+    await tester.drag(find.text('Page 1'), const Offset(0, -200));
+    await tester.pumpAndSettle();
+    expect(find.text('Page 2').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('many browser pages leave room for the servers; the keyboard '
       'does not break the menu', (tester) async {
     _coverScreen(tester);
