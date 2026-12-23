@@ -10,6 +10,9 @@ import 'package:codeview/widgets/motion.dart';
 /// cancelled silently instead of ending (no "No speech detected").
 const Duration kPttQuickTapGuard = Duration(milliseconds: 300);
 
+/// Sliding this far up while holding keeps the dictation going hands-free.
+const double kPttLockDistance = 72;
+
 /// One finger at a time across the whole PTT dock: the first segment
 /// touched owns the gesture, and touches on OTHER segments are ignored
 /// until it is released (a second finger must never cancel, end or toggle
@@ -39,6 +42,10 @@ class PttPointerLock {
 /// kept, not thrown away. The hold is tracked by pointer id — finger
 /// drift or a slow slide never aborts it (a tap recognizer would cancel
 /// once the pointer moves past touch slop).
+///
+/// Hands-free: sliding straight up by [kPttLockDistance] while holding locks
+/// the dictation (the glyph turns into a padlock on the way, then into a
+/// stop sign); the finger may go, and the next touch ends it.
 ///
 /// Drawn as a dock segment (no circle): transparent at rest so the dock's
 /// panel shows through; while listening a rounded pad fills with the
@@ -113,6 +120,13 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
   /// that is a mis-tap and cancels instead of ending.
   Timer? _guard;
   bool _pastGuard = false;
+  Offset _downAt = Offset.zero;
+
+  /// The finger is on its way up to the hands-free lock.
+  bool _locking = false;
+
+  /// This touch ended a hands-free dictation; its release means nothing.
+  bool _finishing = false;
 
   @override
   void didUpdateWidget(covariant VoiceInputButton oldWidget) {
@@ -165,17 +179,40 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     if (_pointer != null) return; // ignore extra fingers
     if (!(widget.pointerLock?.claim(event.pointer) ?? true)) return;
     _pointer = event.pointer;
+    _finishing = widget.controller.handsFree;
+    if (_finishing) {
+      widget.onPressEnd();
+      return;
+    }
+    _downAt = event.position;
     _pastGuard = false;
     _guard?.cancel();
     _guard = Timer(kPttQuickTapGuard, () => _pastGuard = true);
     widget.onPressStart();
   }
 
-  void _onPointerUp(PointerUpEvent event) {
-    if (event.pointer != _pointer) return;
+  void _onPointerMove(PointerMoveEvent event) {
+    if (event.pointer != _pointer || _finishing) return;
+    if (!_pastGuard || widget.controller.handsFree) return;
+    final moved = event.position - _downAt;
+    final up = moved.dx.abs() < -moved.dy ? -moved.dy : 0.0;
+    if (up >= kPttLockDistance) widget.controller.lockHandsFree();
+    final locking = up >= kPttLockDistance / 3;
+    if (locking != _locking) setState(() => _locking = locking);
+  }
+
+  /// The finger is gone; true when the dictation goes on without it, or
+  /// had ended with the touch.
+  bool _letGo(int pointer) {
     _pointer = null;
-    widget.pointerLock?.release(event.pointer);
+    widget.pointerLock?.release(pointer);
     _guard?.cancel();
+    if (_locking) setState(() => _locking = false);
+    return _finishing || widget.controller.handsFree;
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    if (event.pointer != _pointer || _letGo(event.pointer)) return;
     if (_pastGuard) {
       widget.onPressEnd();
     } else {
@@ -184,10 +221,7 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
-    if (event.pointer != _pointer) return;
-    _pointer = null;
-    widget.pointerLock?.release(event.pointer);
-    _guard?.cancel();
+    if (event.pointer != _pointer || _letGo(event.pointer)) return;
     _givenUp()();
   }
 
@@ -203,6 +237,7 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
       widget.onPressEnd();
     } else {
       widget.onPressStart();
+      widget.controller.lockHandsFree();
     }
   }
 
@@ -214,7 +249,9 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     // After this frame: the listeners cannot rebuild during a dispose.
     if (_pointer != null) {
       widget.pointerLock?.release(_pointer!);
-      scheduleMicrotask(_givenUp());
+      if (!_finishing && !widget.controller.handsFree) {
+        scheduleMicrotask(_givenUp());
+      }
     }
     widget.controller.removeListener(_syncPulse);
     _pulse.dispose();
@@ -235,6 +272,7 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     final scheme = Theme.of(context).colorScheme;
     final accent = widget.ai ? scheme.tertiary : scheme.error;
     final onAccent = widget.ai ? scheme.onTertiary : scheme.onError;
+    final still = MediaQuery.disableAnimationsOf(context);
     final change = motion(context, const Duration(milliseconds: 200));
     final pad = (widget.height - 12).clamp(36.0, 48.0);
     final corners = BorderRadius.circular(14);
@@ -256,6 +294,7 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
             ),
             behavior: HitTestBehavior.opaque,
             onPointerDown: _onPointerDown,
+            onPointerMove: _onPointerMove,
             onPointerUp: _onPointerUp,
             onPointerCancel: _onPointerCancel,
             child: SizedBox(
@@ -289,6 +328,7 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
                       ),
                     ),
                   ),
+                  if (!still) _levelRing(accent, corners, pad, listening),
                   AnimatedContainer(
                     key: const Key('ptt-pad'),
                     duration: change,
@@ -319,6 +359,37 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     );
   }
 
+  /// A ring that grows with the voice: the microphone does hear you.
+  Widget _levelRing(
+    Color accent,
+    BorderRadius corners,
+    double pad,
+    bool listening,
+  ) => ValueListenableBuilder<double>(
+    valueListenable: widget.controller.level,
+    builder: (context, level, ring) => AnimatedScale(
+      key: const Key('ptt-level'),
+      scale: listening ? 1 + 0.3 * level : 1,
+      duration: const Duration(milliseconds: 150),
+      curve: Curves.easeOut,
+      child: ring,
+    ),
+    child: AnimatedOpacity(
+      opacity: listening ? 1 : 0,
+      duration: const Duration(milliseconds: 200),
+      child: RepaintBoundary(
+        child: Container(
+          width: 48,
+          height: pad,
+          decoration: BoxDecoration(
+            borderRadius: corners,
+            border: Border.all(color: accent.withValues(alpha: 0.8), width: 2),
+          ),
+        ),
+      ),
+    ),
+  );
+
   Widget _glyph(
     VoiceInputState state,
     Color accent,
@@ -333,6 +404,17 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
         width: 22,
         height: 22,
         child: CircularProgressIndicator(strokeWidth: 2.5, color: accent),
+      );
+    }
+    if (state == VoiceInputState.listening &&
+        (_locking || widget.controller.handsFree)) {
+      return Icon(
+        widget.controller.handsFree
+            ? Icons.stop_rounded
+            : Icons.lock_open_rounded,
+        key: ValueKey(widget.controller.handsFree ? 'stop' : 'lock'),
+        size: 26,
+        color: onAccent,
       );
     }
     if (widget.thinking) {

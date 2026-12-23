@@ -347,6 +347,81 @@ void main() {
     });
   });
 
+  group('hands-free', () {
+    test('goes on until stop, then inserts as usual', () async {
+      await controller.start(autoFocus: true, autoSend: false);
+      expect(controller.handsFree, isFalse);
+      controller.lockHandsFree();
+      expect(controller.handsFree, isTrue);
+      await controller.stop();
+      expect(controller.handsFree, isFalse);
+      service.emit(const SpeechEvent.result('a long story'));
+      await Future<void>.delayed(Duration.zero);
+      expect(evaluatedScripts, hasLength(1));
+    });
+
+    test('a forgotten one ends by itself, and only offers the text', () async {
+      final offers = <DictationOffer>[];
+      final c = SpeechController(
+        service: service,
+        evaluate: (script) async {
+          evaluatedScripts.add(script);
+          return true;
+        },
+        onOffer: offers.add,
+        handsFreeLimit: const Duration(milliseconds: 20),
+      );
+      addTearDown(c.dispose);
+      await c.start(autoFocus: true, autoSend: true);
+      c.lockHandsFree();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(service.calls, contains('stop'));
+      service.emit(const SpeechEvent.result('television'));
+      await Future<void>.delayed(Duration.zero);
+      expect(evaluatedScripts, isEmpty);
+      expect(offers.single.message, kHandsFreeLimitMessage);
+
+      // The limit of an ended one does not touch the next dictation.
+      await c.start(autoFocus: true, autoSend: true);
+      c.lockHandsFree();
+      await c.cancel();
+      await c.start(autoFocus: true, autoSend: true);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(c.state, VoiceInputState.listening);
+    });
+
+    test('there is nothing to lock without a recording', () async {
+      controller.lockHandsFree();
+      expect(controller.handsFree, isFalse);
+      await controller.start(autoFocus: true, autoSend: false);
+      await controller.stop();
+      controller.lockHandsFree();
+      expect(controller.handsFree, isFalse);
+    });
+  });
+
+  test('the level follows the voice while listening, and only then', () async {
+    var rebuilds = 0;
+    Future<void> hear(double level) async {
+      service.emit(SpeechEvent.level(level));
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await hear(0.5);
+    expect(controller.level.value, 0);
+    await controller.start(autoFocus: true, autoSend: false);
+    controller.addListener(() => rebuilds++);
+    await hear(0.5);
+    expect(controller.level.value, 0.5);
+    await hear(7);
+    expect(controller.level.value, 1);
+    expect(rebuilds, 0);
+    await controller.stop();
+    expect(controller.level.value, 0);
+    await hear(0.5);
+    expect(controller.level.value, 0);
+  });
+
   test('the language tag of the phone', () {
     String tag(String language, [String? country, String? script]) =>
         speechLanguageTag(

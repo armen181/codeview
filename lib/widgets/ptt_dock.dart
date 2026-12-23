@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'package:codeview/speech/speech_controller.dart';
@@ -62,8 +64,23 @@ class _PttDockState extends State<PttDock> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
   }
 
+  /// No recording out of sight: a hands-free dictation ends when the dock
+  /// hides ([DockAutoHide]), another page covers it, or it goes away.
+  void _endHandsFree() {
+    if (!widget.controller.handsFree) return;
+    // After this frame: the listeners cannot rebuild during a build.
+    scheduleMicrotask(widget.onPressInterrupted ?? widget.controller.interrupt);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled) _endHandsFree();
+  }
+
   @override
   void dispose() {
+    _endHandsFree();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
