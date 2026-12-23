@@ -241,6 +241,14 @@ class _HomeScreenState extends State<HomeScreen>
   /// bookmark or link into a page that does not exist yet).
   final Map<String, Uri> _startUrls = {};
 
+  /// Which servers answer (server id → yes/no), asked only while the menu
+  /// is open. Missing: not known.
+  final Map<String, bool> _answering = {};
+  Timer? _answeringTimer;
+
+  /// The menu's list shows handles to change its order.
+  bool _reordering = false;
+
   bool _gestureHintSeen = true;
   bool _showGestureHint = false;
   Size? _lastScreenSize;
@@ -299,6 +307,7 @@ class _HomeScreenState extends State<HomeScreen>
     _loadProgress.dispose();
     _switch.dispose();
     _preloadTimer?.cancel();
+    _answeringTimer?.cancel();
     _controls.removeListener(_onControlsChanged);
     _controls.dispose();
     _speech.dispose();
@@ -440,6 +449,7 @@ class _HomeScreenState extends State<HomeScreen>
     _bottomSheetServers.removeWhere((id) => !ids.contains(id));
     _openers.removeWhere((id, _) => !ids.contains(id));
     _direct.removeWhere((id, _) => !ids.contains(id));
+    _answering.removeWhere((id, _) => !ids.contains(id));
     _startUrls.removeWhere((id, _) => !ids.contains(id));
     if (_activeServer?.id != before) {
       _activeChanged(banner: banner);
@@ -1567,6 +1577,47 @@ class _HomeScreenState extends State<HomeScreen>
     _openUrl(url);
   }
 
+  // ---- The server list in the menu ---------------------------------------
+
+  /// Asks the servers now and every 10 s while the menu is open.
+  void _askWhoAnswers(bool menuOpen) {
+    _answeringTimer?.cancel();
+    _answeringTimer = null;
+    if (!menuOpen) return;
+    _askServers();
+    _answeringTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _askServers(),
+    );
+  }
+
+  Future<void> _askServers() async {
+    // On the way to the tunnel nothing answers, which says nothing.
+    if (_vpnPauseServerLoading) {
+      if (_answering.isNotEmpty) setState(_answering.clear);
+      return;
+    }
+    final probe = widget.serverProbe ?? probeServer;
+    await Future.wait([
+      for (final server in _servers)
+        if (!server.temporary)
+          () async {
+            final url = Uri.tryParse(server.url);
+            if (url == null || url.host.isEmpty) return;
+            final answers = await probe(url);
+            if (!mounted || _answering[server.id] == answers) return;
+            setState(() => _answering[server.id] = answers);
+          }(),
+    ]);
+  }
+
+  void _moveServer(int from, int to) {
+    final servers = [..._servers];
+    servers.insert(to, servers.removeAt(from));
+    _setServers(servers);
+    _persist();
+  }
+
   /// Drawer width (Flutter's default); the header-in-the-band check needs
   /// it.
   static const double _drawerWidth = 304;
@@ -1596,12 +1647,19 @@ class _HomeScreenState extends State<HomeScreen>
                 const SizedBox(width: 20),
                 Text('Servers', style: Theme.of(context).textTheme.titleMedium),
                 const Spacer(),
-                IconButton(
-                  icon: const Icon(Icons.add),
-                  tooltip: 'Add server',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _addServer,
-                ),
+                if (_reordering)
+                  TextButton(
+                    key: const Key('reorder-done'),
+                    onPressed: () => setState(() => _reordering = false),
+                    child: const Text('Done'),
+                  )
+                else
+                  IconButton(
+                    icon: const Icon(Icons.add),
+                    tooltip: 'Add server',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: _addServer,
+                  ),
                 const SizedBox(width: 4),
               ],
             ),
@@ -1631,7 +1689,9 @@ class _HomeScreenState extends State<HomeScreen>
           ),
           const Divider(height: 1),
           Expanded(
-            child: ListView.builder(
+            child: ReorderableListView.builder(
+              buildDefaultDragHandles: false,
+              onReorderItem: _moveServer,
               padding: const EdgeInsets.symmetric(vertical: 4),
               itemCount: _servers.length,
               itemBuilder: (context, index) {
@@ -1640,6 +1700,21 @@ class _HomeScreenState extends State<HomeScreen>
                   key: Key('server-row-${server.id}'),
                   server: server,
                   selected: index == _activeIndex,
+                  answers: _answering[server.id],
+                  handle: !_reordering
+                      ? null
+                      : ReorderableDragStartListener(
+                          key: Key('server-handle-${server.id}'),
+                          index: index,
+                          child: Semantics(
+                            label: 'Move ${server.name}',
+                            child: const Padding(
+                              padding: EdgeInsets.all(12),
+                              child: Icon(Icons.drag_handle),
+                            ),
+                          ),
+                        ),
+                  onReorder: () => setState(() => _reordering = true),
                   onTap: () {
                     Navigator.of(context).pop();
                     _goTo(index);
@@ -2042,6 +2117,8 @@ class _HomeScreenState extends State<HomeScreen>
           // The GoProxy row is fresh whenever the drawer opens (no polling).
           onDrawerChanged: (open) {
             if (open) _goProxy.refresh();
+            _askWhoAnswers(open);
+            if (!open && _reordering) setState(() => _reordering = false);
           },
           drawer: Drawer(child: _buildDrawer(context)),
           body: Listener(
@@ -2520,11 +2597,21 @@ class _ServerRow extends StatefulWidget {
     required this.server,
     required this.selected,
     required this.onTap,
+    required this.answers,
+    required this.handle,
+    required this.onReorder,
     required this.onClose,
     required this.onEdit,
     required this.onCopy,
     required this.onDelete,
   });
+
+  /// Whether its PC answers; null: not known.
+  final bool? answers;
+
+  /// Shown in place of the menu while the order is changed.
+  final Widget? handle;
+  final VoidCallback onReorder;
 
   final Server server;
   final bool selected;
@@ -2556,6 +2643,8 @@ class _ServerRowState extends State<_ServerRow> {
         widget.onEdit();
       case 'copy':
         widget.onCopy();
+      case 'reorder':
+        widget.onReorder();
       case 'delete':
         widget.onDelete();
     }
@@ -2577,7 +2666,7 @@ class _ServerRowState extends State<_ServerRow> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
         selected: widget.selected,
         selectedTileColor: scheme.primaryContainer.withValues(alpha: 0.45),
-        leading: Icon(iconForServer(s), size: 20),
+        leading: _ServerIcon(server: s, answers: widget.answers),
         title: Row(
           children: [
             // The name keeps what it needs (up to a cap); the address gets
@@ -2608,46 +2697,100 @@ class _ServerRowState extends State<_ServerRow> {
         onLongPress: s.temporary
             ? null
             : () => _menu.currentState?.showButtonMenu(),
-        trailing: s.temporary
-            ? IconButton(
-                key: Key('close-tab-${s.id}'),
-                icon: const Icon(Icons.close),
-                tooltip: 'Close tab',
-                visualDensity: VisualDensity.compact,
-                onPressed: widget.onClose,
-              )
-            : PopupMenuButton<String>(
-                key: _menu,
-                tooltip: 'Server options',
-                icon: Icon(Icons.more_vert, key: Key('server-menu-${s.id}')),
-                onSelected: _act,
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    key: Key('server-edit'),
-                    value: 'edit',
-                    child: ListTile(
-                      leading: Icon(Icons.edit_outlined),
-                      title: Text('Edit'),
+        trailing:
+            widget.handle ??
+            (s.temporary
+                ? IconButton(
+                    key: Key('close-tab-${s.id}'),
+                    icon: const Icon(Icons.close),
+                    tooltip: 'Close tab',
+                    visualDensity: VisualDensity.compact,
+                    onPressed: widget.onClose,
+                  )
+                : PopupMenuButton<String>(
+                    key: _menu,
+                    tooltip: 'Server options',
+                    icon: Icon(
+                      Icons.more_vert,
+                      key: Key('server-menu-${s.id}'),
                     ),
-                  ),
-                  PopupMenuItem(
-                    key: Key('server-copy'),
-                    value: 'copy',
-                    child: ListTile(
-                      leading: Icon(Icons.copy_rounded),
-                      title: Text('Copy address'),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    key: Key('server-delete'),
-                    value: 'delete',
-                    child: ListTile(
-                      leading: Icon(Icons.delete_outline),
-                      title: Text('Delete'),
-                    ),
-                  ),
-                ],
+                    onSelected: _act,
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        key: Key('server-edit'),
+                        value: 'edit',
+                        child: ListTile(
+                          leading: Icon(Icons.edit_outlined),
+                          title: Text('Edit'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        key: Key('server-copy'),
+                        value: 'copy',
+                        child: ListTile(
+                          leading: Icon(Icons.copy_rounded),
+                          title: Text('Copy address'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        key: Key('server-reorder'),
+                        value: 'reorder',
+                        child: ListTile(
+                          leading: Icon(Icons.swap_vert),
+                          title: Text('Change the order'),
+                        ),
+                      ),
+                      PopupMenuItem(
+                        key: Key('server-delete'),
+                        value: 'delete',
+                        child: ListTile(
+                          leading: Icon(Icons.delete_outline),
+                          title: Text('Delete'),
+                        ),
+                      ),
+                    ],
+                  )),
+      ),
+    );
+  }
+}
+
+/// A server's symbol, with a dot that says whether its PC answers.
+class _ServerIcon extends StatelessWidget {
+  const _ServerIcon({required this.server, required this.answers});
+
+  final Server server;
+  final bool? answers;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final icon = Icon(iconForServer(server), size: 20);
+    final answers = this.answers;
+    if (answers == null) return icon;
+    return Tooltip(
+      message: answers
+          ? '${server.name} answers'
+          : '${server.name} does not answer',
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          icon,
+          Positioned(
+            right: -3,
+            bottom: -3,
+            child: Container(
+              key: Key('server-dot-${server.id}-${answers ? 'on' : 'off'}'),
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: answers ? Colors.green.shade500 : scheme.outline,
+                border: Border.all(color: scheme.surface, width: 1.5),
               ),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -14,6 +14,7 @@ class SettingsStore {
 
   static const String _debugOverlayKey = 'debugOverlay';
   static const String _gestureHintSeenKey = 'gestureHintSeen';
+  static const String _themeModeKey = 'themeMode';
   static const String _voiceEnabledKey = 'voiceInputEnabled';
   static const String _voiceAutoFocusKey = 'voiceInputAutoFocus';
   static const String _voiceAutoSendKey = 'voiceInputAutoSend';
@@ -235,6 +236,23 @@ class SettingsStore {
   Future<void> setSwitchSwipe(int value) =>
       _saveInt(_switchSwipeKey, value.clamp(10, 60));
 
+  /// Forgets all gesture settings: their defaults apply again.
+  Future<void> resetGestures() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in const [
+        _drawerZoneTopKey,
+        _drawerZoneHeightKey,
+        _drawerSwipeKey,
+        _switchZoneBottomKey,
+        _switchZoneHeightKey,
+        _switchSwipeKey,
+      ]) {
+        await prefs.remove(key);
+      }
+    } catch (_) {}
+  }
+
   // ---- AI editing assistant ---------------------------------------------
 
   /// Master switch: routes dictated text through the LLM when the
@@ -356,6 +374,11 @@ class SettingsStore {
 
   Future<void> setKeepScreenOn(bool value) =>
       _saveBool(_keepScreenOnKey, value);
+
+  /// 'system', 'light' or 'dark' (see platform/app_theme.dart).
+  Future<String> loadThemeMode() => _loadString(_themeModeKey, 'system');
+
+  Future<void> setThemeMode(String value) => _saveString(_themeModeKey, value);
 
   /// The swipes were explained once (after the first server).
   Future<bool> loadGestureHintSeen() => _loadBool(_gestureHintSeenKey);

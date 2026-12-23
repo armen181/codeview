@@ -40,9 +40,12 @@ phone (allow installing from your browser or file manager when Android asks).
   GoProxy by itself), **VS Code / code-server** (password form login) and
   plain web pages.
 - The left menu lists the servers one per line (name and address); the ⋮
-  menu (or a long-press) edits, copies the address or deletes. Below the
+  menu (or a long-press) edits, copies the address, changes the order or
+  deletes. While the menu is open, a dot shows which PCs answer. Below the
   list: reload, PC mode (desktop layout), text size, and a strip with the
   VPN switch, GoProxy, the browser panel and Settings.
+- Adding a server takes an address like `192.168.1.10:4096`. **Check** asks
+  it, chooses the server type from the answer and tries the password.
 - Links to other sites open as temporary tabs in the app, with a small
   browser panel (back, forward, bookmarks, address field). Back (or ✕)
   closes a tab and returns to the page it came from; *Undo* brings it back.
@@ -121,8 +124,8 @@ need a GoProxy newer than 1.0.0; with an older one codeview says so.
 
 ### Settings
 
-Voice Input · Gestures · VPN · Display (keep the screen awake) ·
-AI Editing · GoProxy.
+Voice Input · Gestures · VPN · Display (light or dark, keep the screen
+awake) · AI Editing (each provider keeps its own model and key) · GoProxy.
 
 ## Privacy
 

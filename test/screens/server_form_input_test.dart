@@ -1,21 +1,35 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:codeview/models/server.dart';
 import 'package:codeview/screens/server_form_sheet.dart';
+import 'package:codeview/utils/server_check.dart';
 
 /// What the server form accepts and what it makes of it.
 void main() {
   ServerFormResult? result;
 
+  late Completer<ServerCheck> answer;
+  late List<(Uri, String?)> checked;
+
   Future<void> open(WidgetTester tester, {Server? existing}) async {
+    answer = Completer();
+    checked = [];
     result = null;
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
           builder: (context) => TextButton(
-            onPressed: () async =>
-                result = await showServerFormSheet(context, existing: existing),
+            onPressed: () async => result = await showServerFormSheet(
+              context,
+              existing: existing,
+              check: (url, {password}) {
+                checked.add((url, password));
+                return answer.future;
+              },
+            ),
             child: const Text('open'),
           ),
         ),
@@ -112,5 +126,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(result?.server.name, 'My PC');
     expect(result?.server.password, 'pw-test');
+  });
+
+  testWidgets('Check asks the address and chooses the type it finds', (
+    tester,
+  ) async {
+    await open(tester);
+    await address(tester, '192.168.1.10:8443');
+    await tester.enterText(find.byKey(serverPasswordFieldKey), 'pw-test');
+    await tester.tap(find.byKey(const Key('server-check')));
+    await tester.pump();
+    expect(find.text('Checking…'), findsOneWidget);
+    expect(checked.single, (Uri.parse('http://192.168.1.10:8443'), 'pw-test'));
+    answer.complete((type: ServerType.vscode, state: ServerCheckState.ok));
+    await tester.pumpAndSettle();
+    expect(find.text('VS Code answers.'), findsOneWidget);
+    expect(type(tester), ServerType.vscode);
+
+    // About another address it says nothing.
+    await address(tester, '192.168.1.11:8443');
+    expect(find.text('VS Code answers.'), findsNothing);
+  });
+
+  testWidgets('a late answer about an earlier address is dropped', (
+    tester,
+  ) async {
+    await open(tester);
+    await address(tester, 'pc:1');
+    await tester.tap(find.byKey(const Key('server-check')));
+    await tester.pump();
+    await tester.enterText(find.byKey(serverUrlFieldKey), 'pc:2');
+    await tester.pump();
+    answer.complete((type: ServerType.dsh, state: ServerCheckState.ok));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('server-check-result')), findsNothing);
+    expect(type(tester), ServerType.opencode);
   });
 }

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'package:codeview/data/server_store.dart';
+import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/platform/app_theme.dart';
 import 'package:codeview/screens/home_screen.dart';
 
 void main() async {
@@ -10,32 +12,38 @@ void main() async {
   // views use the whole screen. Swiping from an edge temporarily reveals
   // them (sticky immersive), then they hide again.
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-  runApp(CodeviewApp(store: ServerStore()));
+  await loadAppTheme(const SettingsStore());
+  runApp(const CodeviewApp());
 }
 
 class CodeviewApp extends StatelessWidget {
-  const CodeviewApp({super.key, required this.store});
+  const CodeviewApp({super.key, this.store = const ServerStore(), this.home});
 
   final ServerStore store;
 
+  /// Test seam: another first screen (else [HomeScreen]).
+  final Widget? home;
+
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'codeview',
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
-        useMaterial3: true,
-      ),
-      // Follows the system: ThemeMode.system is the default, so the dark
-      // theme applies when the device is in dark mode.
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.indigo,
-          brightness: Brightness.dark,
+    return ValueListenableBuilder(
+      valueListenable: appTheme,
+      builder: (context, themeMode, _) => MaterialApp(
+        title: 'codeview',
+        theme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
+          useMaterial3: true,
         ),
-        useMaterial3: true,
+        themeMode: themeMode,
+        darkTheme: ThemeData(
+          colorScheme: ColorScheme.fromSeed(
+            seedColor: Colors.indigo,
+            brightness: Brightness.dark,
+          ),
+          useMaterial3: true,
+        ),
+        home: home ?? HomeScreen(store: store),
       ),
-      home: HomeScreen(store: store),
     );
   }
 }

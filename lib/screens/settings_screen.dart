@@ -6,6 +6,7 @@ import 'package:codeview/goproxy/goproxy_connection.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/ui/goproxy_settings_tab.dart';
 import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/platform/app_theme.dart';
 import 'package:codeview/speech/speech_service.dart';
 import 'package:codeview/screens/vpn_settings_section.dart';
 import 'package:codeview/vpn/vpn_controller.dart';
@@ -241,6 +242,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } else if (mounted) {
       setState(() => _languageNames = kFallbackRecognitionLanguages);
     }
+  }
+
+  Future<void> _resetGestures() async {
+    final store = widget.store;
+    await store.resetGestures();
+    final values = await Future.wait([
+      store.loadDrawerZoneTop(),
+      store.loadDrawerZoneHeight(),
+      store.loadDrawerSwipe(),
+      store.loadSwitchZoneBottom(),
+      store.loadSwitchZoneHeight(),
+      store.loadSwitchSwipe(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _drawerZoneTop = values[0];
+      _drawerZoneHeight = values[1];
+      _drawerSwipe = values[2];
+      _switchZoneBottom = values[3];
+      _switchZoneHeight = values[4];
+      _switchSwipe = values[5];
+    });
   }
 
   String get _voiceLanguagesSummary {
@@ -479,6 +502,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   widget.store.setSwitchSwipe(v);
                 },
               ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: TextButton.icon(
+                    key: const Key('gestures-reset'),
+                    onPressed: _resetGestures,
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Back to the defaults'),
+                  ),
+                ),
+              ),
             ]),
             _sectionList(<Widget>[
               if (widget.vpnController != null)
@@ -501,6 +536,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ]),
             _sectionList(<Widget>[
+              const ListTile(
+                title: Text('Theme'),
+                subtitle: Text(
+                  "For codeview's own screens. The servers' pages follow the "
+                  'phone.',
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: ValueListenableBuilder(
+                  valueListenable: appTheme,
+                  builder: (context, mode, _) => SegmentedButton<ThemeMode>(
+                    key: const Key('theme-selector'),
+                    segments: const [
+                      ButtonSegment(
+                        value: ThemeMode.system,
+                        label: Text('Phone'),
+                        icon: Icon(Icons.brightness_auto_outlined),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.light,
+                        label: Text('Light'),
+                        icon: Icon(Icons.light_mode_outlined),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.dark,
+                        label: Text('Dark'),
+                        icon: Icon(Icons.dark_mode_outlined),
+                      ),
+                    ],
+                    selected: {mode},
+                    onSelectionChanged: (selection) =>
+                        setAppTheme(widget.store, selection.first),
+                  ),
+                ),
+              ),
               SwitchListTile(
                 key: const Key('keep-screen-on-toggle'),
                 title: const Text('Keep screen awake'),

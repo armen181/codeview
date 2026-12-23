@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/models/server.dart';
+import 'package:codeview/utils/server_check.dart';
 import 'package:codeview/utils/urls.dart';
 
 /// Stable field keys — the integration suite and tests select fields by
@@ -20,9 +21,11 @@ class ServerFormResult {
   final Uri? signInLink;
 }
 
+/// [check] is a test seam (else [checkServer]).
 Future<ServerFormResult?> showServerFormSheet(
   BuildContext context, {
   Server? existing,
+  Future<ServerCheck> Function(Uri url, {String? password}) check = checkServer,
 }) {
   return showModalBottomSheet<ServerFormResult>(
     context: context,
@@ -30,15 +33,16 @@ Future<ServerFormResult?> showServerFormSheet(
     useSafeArea: true,
     builder: (context) => Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: ServerFormSheet(existing: existing),
+      child: ServerFormSheet(existing: existing, check: check),
     ),
   );
 }
 
 class ServerFormSheet extends StatefulWidget {
-  const ServerFormSheet({super.key, this.existing});
+  const ServerFormSheet({super.key, this.existing, this.check = checkServer});
 
   final Server? existing;
+  final Future<ServerCheck> Function(Uri url, {String? password}) check;
 
   @override
   State<ServerFormSheet> createState() => _ServerFormSheetState();
@@ -51,6 +55,46 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
   late final TextEditingController _password;
   late ServerType _type;
   bool _obscurePassword = true;
+
+  /// "Check": running, and what it found (null: nothing to say).
+  bool _checking = false;
+  ServerCheck? _found;
+  int _checkRun = 0;
+
+  /// What was found was about another address or password.
+  void _dropCheck() {
+    _checkRun++;
+    if (_checking || _found != null) {
+      setState(() {
+        _checking = false;
+        _found = null;
+      });
+    }
+  }
+
+  Future<void> _check() async {
+    final address = normalizeUrl(_url.text);
+    if (address == null) {
+      _formKey.currentState!.validate();
+      return;
+    }
+    final run = ++_checkRun;
+    setState(() {
+      _checking = true;
+      _found = null;
+    });
+    final found = await widget.check(
+      Uri.parse(address),
+      password: _password.text,
+    );
+    if (!mounted || run != _checkRun) return;
+    setState(() {
+      _checking = false;
+      _found = found;
+      // The answer says what it is; the user need not know.
+      _type = found.type ?? _type;
+    });
+  }
 
   @override
   void initState() {
@@ -80,6 +124,7 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
 
   /// A pasted DSH login link says what kind of server it is.
   void _onUrlChanged(String value) {
+    _dropCheck();
     if (_type == ServerType.dsh || parseDshLoginLink(value) == null) return;
     setState(() => _type = ServerType.dsh);
   }
@@ -220,12 +265,35 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
                   autocorrect: false,
                   enableSuggestions: false,
                   textInputAction: TextInputAction.done,
+                  onChanged: (_) => _dropCheck(),
                   onFieldSubmitted: (_) => _save(),
                 ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: _found == null
+                    ? const SizedBox(width: double.infinity)
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: _CheckResult(found: _found!),
+                      ),
+              ),
               const SizedBox(height: 20),
               Row(
-                mainAxisAlignment: MainAxisAlignment.end,
                 children: [
+                  TextButton.icon(
+                    key: const Key('server-check'),
+                    onPressed: _checking ? null : _check,
+                    icon: _checking
+                        ? const SizedBox.square(
+                            dimension: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.network_check_rounded),
+                    label: Text(_checking ? 'Checking…' : 'Check'),
+                  ),
+                  const Spacer(),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
                     child: const Text('Cancel'),
@@ -237,6 +305,46 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// What "Check" found, in one line.
+class _CheckResult extends StatelessWidget {
+  const _CheckResult({required this.found});
+
+  final ServerCheck found;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final (icon, color) = switch (found.state) {
+      ServerCheckState.ok => (
+        Icons.check_circle_rounded,
+        Colors.green.shade600,
+      ),
+      ServerCheckState.needsPassword => (
+        Icons.key_rounded,
+        theme.colorScheme.primary,
+      ),
+      _ => (Icons.error_outline_rounded, theme.colorScheme.error),
+    };
+    return Semantics(
+      liveRegion: true,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              describeServerCheck(found),
+              key: const Key('server-check-result'),
+              style: theme.textTheme.bodySmall?.copyWith(color: color),
+            ),
+          ),
+        ],
       ),
     );
   }

@@ -76,8 +76,16 @@ flutter build apk --debug
   id|url): inappwebview 6.1.5 silently drops loadUrl on live views;
   recreation routes through the reliable first-load path. Cookies
   (sessions) survive in the shared jar.
-- Widget tests fake the webview via `HomeScreen.webViewBuilder` and must
-  pass `serverProbe` when a VPN profile is set: the real one opens sockets.
+- Widget tests fake the webview via `HomeScreen.webViewBuilder`.
+- `test/flutter_test_config.dart` runs around every test file and refuses
+  connections to other computers: a probe a test forgot to fake fails at
+  once. Keep it; pass `serverProbe` when the answer matters.
+- The dots in the server list ask only while the menu is open, and not
+  while the VPN connects (nothing answers then, which says nothing).
+- The address check of the server form (`lib/utils/server_check.dart`)
+  sends the typed password only to a server that answers with a Basic login.
+- AI settings belong to ONE provider (`SettingsStore.rememberAiSetup`,
+  `loadAiSetup`): a key is never sent to another provider.
 - The server list (home_screen): every change goes through `_setServers`,
   which keeps the SHOWN server by id and forgets what belonged to removed
   pages. Never set `_servers`/`_activeIndex` apart from it. Everything that
