@@ -290,7 +290,7 @@ flutter build apk --debug
   only when an item `needsWeb`. PCs whose opencode web UI is openable
   (confirmed, checked, online, `webUIHost` 0.0.0.0, `webUIOn`) become
   OpenCode servers `http://host:<webUIPort|49374>` with the web UI
-  password (Basic auth user `opencode`); stable id `goproxy-<pcId>`, an
+  password (Basic auth user `opencode`); stable id `goproxy-<pcId>`, a
   server added by hand at that address is updated, never duplicated; a PC
   whose DSH web UI runs also becomes a DSH server (see DSH servers), and
   its terminal one of type `terminal` (see Terminal servers). An
