@@ -65,6 +65,7 @@ class _DshGoProxy extends GoProxyClient {
   final List<GpMachine> pcs;
   final opened = <String>[];
   GoProxyException? error;
+  void Function()? onOpen;
 
   @override
   Future<List<GpMachine>> machines() async => pcs;
@@ -72,6 +73,7 @@ class _DshGoProxy extends GoProxyClient {
   @override
   Future<String> dshOpen(String id, {String? password}) async {
     if (error != null) throw error!;
+    onOpen?.call();
     opened.add('$id $password');
     return 'http://gp:4883/pc/$id/dsh/?gp_ticket=t';
   }
@@ -285,7 +287,7 @@ void main() {
       ]);
       final plan = await importGoProxyPcs(
         session: gp,
-        existing: const [
+        existing: () => const [
           Server(
             id: 'goproxy-dsh-a',
             name: 'Mine',
@@ -309,6 +311,16 @@ void main() {
       expect(plan.skipped, isEmpty);
     });
 
+    test('what the user changed while GoProxy was asked stays', () async {
+      const mine = Server(id: 'mine', name: 'Mine', url: 'http://192.0.2.1:1');
+      var servers = const [mine];
+      final gp = _DshGoProxy([_dshPc('b', 'Loop', '192.0.2.6', webOn: false)])
+        // Asking the PCs takes seconds; meanwhile a server is renamed.
+        ..onOpen = () => servers = [mine.copyWith(name: 'Renamed')];
+      final plan = await importGoProxyPcs(session: gp, existing: () => servers);
+      expect(plan.servers.map((s) => s.name), ['Renamed', 'Loop · DSH']);
+    });
+
     test('a DSH that cannot be opened is skipped with a reason', () async {
       final gp = _DshGoProxy([
         _dshPc('a', 'Local', '192.0.2.5', listen: '127.0.0.1:3080'),
@@ -318,7 +330,7 @@ void main() {
         gp.error = e;
         return (await importGoProxyPcs(
           session: gp,
-          existing: const [],
+          existing: () => const [],
         )).skipped;
       }
 

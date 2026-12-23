@@ -2003,7 +2003,7 @@ class _HomeScreenState extends State<HomeScreen>
   ) async {
     final plan = await importGoProxyPcs(
       session: session,
-      existing: _servers,
+      existing: () => _servers,
       adminPassword: adminPassword,
     );
     if (!mounted) return plan;

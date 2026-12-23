@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:codeview/ai/ai_providers.dart';
 import 'package:codeview/data/settings_store.dart';
 
 /// DeepSeek ended two model names; who saved one keeps working.
@@ -23,6 +24,14 @@ void main() {
     expect(await loaded('deepseek-chat'), 'deepseek-flash');
     expect(await loaded('deepseek-reasoner'), 'deepseek-flash');
     expect(await loaded('deepseek-v4-pro'), 'deepseek-v4-pro');
+    // What Settings saves when DeepSeek is chosen.
+    expect(
+      await loaded(
+        'deepseek-chat',
+        endpoint: aiProviderById('deepseek').defaultEndpoint,
+      ),
+      'deepseek-flash',
+    );
   });
 
   test('elsewhere the name means what that server says', () async {

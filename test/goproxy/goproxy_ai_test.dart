@@ -58,6 +58,9 @@ void main() {
     });
     final base = 'http://127.0.0.1:${server.port}';
     final store = SettingsStore();
+    await store.setAiProvider('openai');
+    await store.setAiModel('my-model');
+    await store.setAiApiKey('sk-test-mine');
 
     final model = await configureAiEditingFromGoProxy(
       connection: GoProxyConnection(
@@ -76,5 +79,9 @@ void main() {
     expect(await store.loadAiEndpoint(), base);
     expect(await store.loadAiApiKey(), 'utok');
     expect(await store.loadAiModel(), 'deepseek-v4.1-flash');
+    // Going back to the provider before finds its key again.
+    final before = await store.loadAiSetup('openai');
+    expect(before?.apiKey, 'sk-test-mine');
+    expect(before?.model, 'my-model');
   });
 }

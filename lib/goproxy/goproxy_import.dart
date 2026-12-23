@@ -170,10 +170,11 @@ Server _withId(Server s, String id) => Server(
 
 /// Fetches the Remote PCs and the web UI password of every openable one
 /// (needs a WEB session: [session] from the connect login, or a fresh
-/// login), then plans the merge into [existing].
+/// login), then plans the merge into [existing]: the list as it is then,
+/// because asking the PCs takes seconds and the user may change it meanwhile.
 Future<PcImportPlan> importGoProxyPcs({
   required GoProxyClient session,
-  required List<Server> existing,
+  required List<Server> Function() existing,
   String? adminPassword,
 }) async {
   final machines = await session.machines();
@@ -198,7 +199,7 @@ Future<PcImportPlan> importGoProxyPcs({
     }
   }
   return planPcImport(
-    existing: existing,
+    existing: existing(),
     machines: machines,
     passwords: passwords,
     dshUrls: dshUrls,

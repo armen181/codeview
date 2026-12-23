@@ -37,6 +37,8 @@ Future<String> configureAiEditingFromGoProxy({
       ? await store.loadAiModel()
       : '';
   final model = pickGoProxyModel(models, current: current);
+  // The provider before keeps its key for the way back.
+  await store.rememberAiSetup();
   await store.setAiProvider('goproxy');
   await store.setAiEndpoint(connection.proxyUrl);
   await store.setAiApiKey(userToken);

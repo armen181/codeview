@@ -292,15 +292,18 @@ class AiSettings {
 }
 
 /// [model], or what replaced it: DeepSeek announced the end of these names
-/// for July 2026. Only for DeepSeek itself; another server (an [endpoint] of
-/// the user's) may still call its models so.
+/// for July 2026. Only for DeepSeek itself: another server at the user's own
+/// [endpoint] may still call its models so.
 String currentAiModel({
   required String providerId,
   required String endpoint,
   required String model,
-}) =>
-    providerId == 'deepseek' &&
-        endpoint.trim().isEmpty &&
-        const {'deepseek-chat', 'deepseek-reasoner'}.contains(model.trim())
-    ? aiProviderById(providerId).defaultModel
-    : model;
+}) {
+  const ended = {'deepseek-chat', 'deepseek-reasoner'};
+  if (providerId != 'deepseek' || !ended.contains(model.trim())) return model;
+  final own = aiProviderById(providerId);
+  final at = Uri.tryParse(endpoint.trim())?.host ?? '';
+  return at.isEmpty || at == Uri.parse(own.defaultEndpoint).host
+      ? own.defaultModel
+      : model;
+}
