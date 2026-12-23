@@ -125,7 +125,12 @@ class _ProvidersPaneState extends State<ProvidersPane>
     if (ok && done != null && mounted) gpSnack(context, done);
   }
 
-  Future<void> _move(GpState s, String id, int delta) async {
+  Future<void> _moves = Future.value();
+
+  /// One move after another: each starts from what the last one saved.
+  Future<void> _move(String id, int delta) => _moves = _moves.then((_) async {
+    final s = _gp.state;
+    if (!mounted || s == null) return;
     final order = [for (final a in s.accountsInOrder) a.id];
     final i = order.indexOf(id), j = i + delta;
     if (i < 0 || j < 0 || j >= order.length) return;
@@ -133,7 +138,7 @@ class _ProvidersPaneState extends State<ProvidersPane>
       ..removeAt(i)
       ..insert(j, id);
     await _do(() => _api.setAccountOrder(order));
-  }
+  });
 
   Future<void> _edit(GpAccount? account) async {
     final saved = await Navigator.of(context).push<bool>(
@@ -424,9 +429,9 @@ class _ProvidersPaneState extends State<ProvidersPane>
                   case 'reveal':
                     await _reveal(a);
                   case 'up':
-                    await _move(s, a.id, -1);
+                    await _move(a.id, -1);
                   case 'down':
-                    await _move(s, a.id, 1);
+                    await _move(a.id, 1);
                   case 'pause':
                     await _do(
                       () => _api.updateAccount(a.id, enabled: !a.enabled),

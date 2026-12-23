@@ -103,29 +103,48 @@ class _RoutingPageState extends State<RoutingPage>
     });
   }
 
+  /// Changes that are being saved. The buttons that start from the shown
+  /// order or rules wait for them, or they would undo them.
+  int _saving = 0;
+
   /// Runs a change, then shows what it did.
   Future<void> _do(Future<void> Function() call) async {
-    await gpCall(context, call);
-    await _gp.refresh();
-    await _ask();
+    setState(() => _saving++);
+    try {
+      await gpCall(context, call);
+      await _gp.refresh();
+    } finally {
+      if (mounted) setState(() => _saving--);
+    }
+    if (mounted) await _ask();
   }
 
-  Future<void> _saveRules(GpState s, List<GpRule> rules, {String? first}) =>
-      _do(
-        () => _gp.api.setRouting(
-          rules: [
-            // The rule for all other models goes last.
-            for (final r in rules.where((r) => r.model != '*')) r.toJson(),
-            for (final r in rules.where((r) => r.model == '*')) r.toJson(),
-          ],
-          preferred: first ?? s.preferred,
-        ),
-      );
+  /// Saves the rules as [change] makes them from the ones GoProxy has now.
+  Future<void> _saveRules(
+    List<GpRule> Function(List<GpRule> now) change, {
+    String? first,
+  }) async {
+    final s = _gp.state;
+    if (s == null) return;
+    final rules = change(s.rules);
+    await _do(
+      () => _gp.api.setRouting(
+        rules: [
+          // The rule for all other models goes last.
+          for (final r in rules.where((r) => r.model != '*')) r.toJson(),
+          for (final r in rules.where((r) => r.model == '*')) r.toJson(),
+        ],
+        preferred: first ?? s.preferred,
+      ),
+    );
+  }
 
-  Future<void> _move(GpState s, int from, int step) {
-    final ids = [for (final a in s.accountsInOrder) a.id];
-    ids.insert(from + step, ids.removeAt(from));
-    return _do(() => _gp.api.setAccountOrder(ids));
+  Future<void> _move(String id, int step) async {
+    final ids = [for (final a in _gp.state!.accountsInOrder) a.id];
+    final from = ids.indexOf(id);
+    if (from < 0) return;
+    ids.insert((from + step).clamp(0, ids.length - 1), ids.removeAt(from));
+    await _do(() => _gp.api.setAccountOrder(ids));
   }
 
   Future<void> _set(String key, Object value) =>
@@ -159,14 +178,18 @@ class _RoutingPageState extends State<RoutingPage>
       ),
     );
     if (result == null) return;
-    await _saveRules(s, [
-      for (final r in s.rules)
-        if (r != rule && !_same(r.model, result.model)) r,
-      result,
-    ]);
+    await _saveRules(
+      (now) => [
+        for (final r in now)
+          if (!_same(r.model, result.model) &&
+              (rule == null || !_same(r.model, rule.model)))
+            r,
+        result,
+      ],
+    );
   }
 
-  Future<void> _remove(GpState s, GpRule rule) async {
+  Future<void> _remove(GpRule rule) async {
     if (!await gpConfirm(
       context,
       title: 'Remove this exception?',
@@ -176,10 +199,12 @@ class _RoutingPageState extends State<RoutingPage>
     )) {
       return;
     }
-    await _saveRules(s, [
-      for (final r in s.rules)
-        if (r != rule) r,
-    ]);
+    await _saveRules(
+      (now) => [
+        for (final r in now)
+          if (!_same(r.model, rule.model)) r,
+      ],
+    );
   }
 
   @override
@@ -410,8 +435,12 @@ class _RoutingPageState extends State<RoutingPage>
               Icons.star_rounded,
               color: Colors.amber.shade700,
             ),
-            onPressed: () =>
-                _saveRules(s, s.rules, first: a.id == s.preferred ? '' : a.id),
+            onPressed: _saving > 0
+                ? null
+                : () => _saveRules(
+                    (now) => now,
+                    first: a.id == s.preferred ? '' : a.id,
+                  ),
           ),
           title: Text('${i + 1}. ${a.name}'),
           subtitle: Text(
@@ -428,15 +457,15 @@ class _RoutingPageState extends State<RoutingPage>
                 key: Key('goproxy-order-up-${a.id}'),
                 tooltip: 'Move up',
                 icon: const Icon(Icons.keyboard_arrow_up_rounded),
-                onPressed: i == 0 ? null : () => _move(s, i, -1),
+                onPressed: i == 0 || _saving > 0 ? null : () => _move(a.id, -1),
               ),
               IconButton(
                 key: Key('goproxy-order-down-${a.id}'),
                 tooltip: 'Move down',
                 icon: const Icon(Icons.keyboard_arrow_down_rounded),
-                onPressed: i == accounts.length - 1
+                onPressed: i == accounts.length - 1 || _saving > 0
                     ? null
-                    : () => _move(s, i, 1),
+                    : () => _move(a.id, 1),
               ),
             ],
           ),
@@ -478,7 +507,7 @@ class _RoutingPageState extends State<RoutingPage>
               key: Key('goproxy-rule-remove-${r.model}'),
               tooltip: 'Remove',
               icon: const Icon(Icons.delete_outline_rounded),
-              onPressed: () => _remove(s, r),
+              onPressed: () => _remove(r),
             ),
           ),
         ),
@@ -532,27 +561,19 @@ class _RoutingPageState extends State<RoutingPage>
           onChanged: (v) => _set('crossProviderFailover', v),
         ),
       const SizedBox(height: 12),
-      DropdownButtonFormField<int>(
+      GpChoice<int>(
         key: const Key('goproxy-quota-wait'),
-        initialValue: wait,
-        isExpanded: true,
-        decoration: const InputDecoration(
-          labelText: 'When all accounts are out of quota',
-          border: OutlineInputBorder(),
-        ),
-        items: [
+        label: 'When all accounts are out of quota',
+        border: const OutlineInputBorder(),
+        value: wait,
+        options: {
           for (final h in hours)
-            DropdownMenuItem(
-              value: h,
-              child: Text(
-                h == 0
-                    ? 'Answer at once (do not wait)'
-                    : 'Wait up to ${h == 1 ? '1 hour' : '$h hours'}'
-                          '${h == 12 ? ' (default)' : ''}',
-              ),
-            ),
-        ],
-        onChanged: (v) => _set('quotaWaitHours', v ?? wait),
+            h: h == 0
+                ? 'Answer at once (do not wait)'
+                : 'Wait up to ${h == 1 ? '1 hour' : '$h hours'}'
+                      '${h == 12 ? ' (default)' : ''}',
+        },
+        onPicked: (v) => _set('quotaWaitHours', v),
       ),
       Padding(
         padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
@@ -571,15 +592,27 @@ class _Threshold extends StatefulWidget {
   const _Threshold({required this.value, required this.onSaved});
 
   final double value;
-  final ValueChanged<double> onSaved;
+  final Future<void> Function(double value) onSaved;
 
   @override
   State<_Threshold> createState() => _ThresholdState();
 }
 
 class _ThresholdState extends State<_Threshold> {
-  /// While dragged; null = the saved value.
+  /// While dragged, and until that is saved; null = the saved value.
   double? _drag;
+  int _saves = 0;
+
+  Future<void> _save(double value) async {
+    final mine = ++_saves;
+    setState(() => _drag = value);
+    try {
+      await widget.onSaved(double.parse(value.toStringAsFixed(2)));
+    } finally {
+      // Moved again meanwhile: that one counts.
+      if (mounted && mine == _saves) setState(() => _drag = null);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -596,11 +629,11 @@ class _ThresholdState extends State<_Threshold> {
           value: v,
           min: 0.5,
           divisions: 50,
-          onChanged: (x) => setState(() => _drag = x),
-          onChangeEnd: (x) {
-            widget.onSaved(double.parse(x.toStringAsFixed(2)));
-            _drag = null;
-          },
+          onChanged: (x) => setState(() {
+            _drag = x;
+            _saves++;
+          }),
+          onChangeEnd: _save,
         ),
       ],
     );

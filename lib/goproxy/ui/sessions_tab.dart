@@ -308,35 +308,28 @@ class _SessionCard extends StatelessWidget {
       builder: (_) => _PauseHoursDialog(session: session),
     );
     if (result == null) return;
+    final own = result.own;
     await onRun(
       () => api.setSessionPauseWindows(
         session.id,
-        result.useDefault
+        own == null
             ? null
-            : localToUtcWindows(
-                days: result.days,
-                from: result.from,
-                to: result.to,
-                offset: _offset,
-              ),
+            : [
+                for (final w in own)
+                  ...localToUtcWindows(
+                    days: w.days,
+                    from: w.from,
+                    to: w.to,
+                    offset: _offset,
+                  ),
+              ],
       ),
     );
   }
 }
 
-class _HoursChoice {
-  const _HoursChoice.useDefaults()
-    : useDefault = true,
-      days = const {},
-      from = '',
-      to = '';
-  const _HoursChoice(this.days, this.from, this.to) : useDefault = false;
-
-  final bool useDefault;
-  final Set<int> days;
-  final String from;
-  final String to;
-}
+/// The session's own hours; null = the peak hours of Settings.
+typedef _HoursChoice = ({List<LocalWindow>? own});
 
 class _PauseHoursDialog extends StatefulWidget {
   const _PauseHoursDialog({required this.session});
@@ -349,16 +342,29 @@ class _PauseHoursDialog extends StatefulWidget {
 
 class _PauseHoursDialogState extends State<_PauseHoursDialog> {
   late bool _custom = widget.session.customHours;
-  late final LocalWindow? _current = utcToLocalWindows(
-    widget.session.pauseWindows,
-    offset: _offset,
-  ).firstOrNull;
-  late final Set<int> _days = {...?_current?.days};
-  late String _from = _current?.from ?? '08:00';
-  late String _to = _current?.to ?? '18:00';
+  late final List<LocalWindow> _hours = _known();
 
-  Future<void> _pick(bool start) async {
-    final parts = (start ? _from : _to).split(':');
+  static const _new = LocalWindow(days: {}, from: '08:00', to: '18:00');
+
+  List<LocalWindow> _known() {
+    final own = utcToLocalWindows(widget.session.pauseWindows, offset: _offset);
+    return own.isEmpty ? [_new] : own;
+  }
+
+  void _change(int i, {Set<int>? days, String? from, String? to}) {
+    final w = _hours[i];
+    setState(
+      () => _hours[i] = LocalWindow(
+        days: days ?? w.days,
+        from: from ?? w.from,
+        to: to ?? w.to,
+      ),
+    );
+  }
+
+  Future<void> _pick(int i, {required bool start}) async {
+    final w = _hours[i];
+    final parts = (start ? w.from : w.to).split(':');
     final picked = await showTimePicker(
       context: context,
       initialTime: TimeOfDay(
@@ -366,12 +372,55 @@ class _PauseHoursDialogState extends State<_PauseHoursDialog> {
         minute: int.parse(parts[1]),
       ),
     );
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     final v =
         '${picked.hour.toString().padLeft(2, '0')}:'
         '${picked.minute.toString().padLeft(2, '0')}';
-    setState(() => start ? _from = v : _to = v);
+    start ? _change(i, from: v) : _change(i, to: v);
   }
+
+  List<Widget> _window(int i, LocalWindow w) => [
+    if (i > 0) const Divider(),
+    Wrap(
+      spacing: 4,
+      children: [
+        for (var d = 1; d <= 7; d++)
+          FilterChip(
+            label: Text(kWeekdayNames[d - 1]),
+            selected: w.days.contains(d),
+            onSelected: (on) => _change(
+              i,
+              days: on ? {...w.days, d} : ({...w.days}..remove(d)),
+            ),
+          ),
+      ],
+    ),
+    Row(
+      children: [
+        Expanded(
+          child: Wrap(
+            children: [
+              TextButton(
+                onPressed: () => _pick(i, start: true),
+                child: Text('From ${w.from}'),
+              ),
+              TextButton(
+                onPressed: () => _pick(i, start: false),
+                child: Text('To ${w.to}'),
+              ),
+            ],
+          ),
+        ),
+        if (_hours.length > 1)
+          IconButton(
+            key: Key('goproxy-hours-remove-$i'),
+            tooltip: 'Remove these hours',
+            icon: const Icon(Icons.delete_outline_rounded),
+            onPressed: () => setState(() => _hours.removeAt(i)),
+          ),
+      ],
+    ),
+  ];
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -400,29 +449,12 @@ class _PauseHoursDialogState extends State<_PauseHoursDialog> {
             ),
           ),
           if (_custom) ...[
-            Wrap(
-              spacing: 4,
-              children: [
-                for (var d = 1; d <= 7; d++)
-                  FilterChip(
-                    label: Text(kWeekdayNames[d - 1]),
-                    selected: _days.contains(d),
-                    onSelected: (on) =>
-                        setState(() => on ? _days.add(d) : _days.remove(d)),
-                  ),
-              ],
-            ),
-            Row(
-              children: [
-                TextButton(
-                  onPressed: () => _pick(true),
-                  child: Text('From $_from'),
-                ),
-                TextButton(
-                  onPressed: () => _pick(false),
-                  child: Text('To $_to'),
-                ),
-              ],
+            for (final (i, w) in _hours.indexed) ..._window(i, w),
+            TextButton.icon(
+              key: const Key('goproxy-hours-add'),
+              onPressed: () => setState(() => _hours.add(_new)),
+              icon: const Icon(Icons.add, size: 18),
+              label: const Text('Add hours'),
             ),
           ],
         ],
@@ -435,13 +467,9 @@ class _PauseHoursDialogState extends State<_PauseHoursDialog> {
       ),
       FilledButton(
         key: const Key('goproxy-hours-save'),
-        onPressed: _custom && _days.isEmpty
+        onPressed: _custom && _hours.any((w) => w.days.isEmpty)
             ? null
-            : () => Navigator.of(context).pop(
-                _custom
-                    ? _HoursChoice(_days, _from, _to)
-                    : const _HoursChoice.useDefaults(),
-              ),
+            : () => Navigator.of(context).pop((own: _custom ? _hours : null)),
         child: const Text('Save'),
       ),
     ],

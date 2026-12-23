@@ -200,14 +200,16 @@ class _ModelsPageState extends State<ModelsPage> with GpWhileShown, GpLivePage {
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
       children: [
-        TextField(
-          key: const Key('goproxy-models-search'),
-          decoration: const InputDecoration(
-            prefixIcon: Icon(Icons.search),
-            hintText: 'Search all models',
-            isDense: true,
+        GpKeepAlive(
+          child: TextField(
+            key: const Key('goproxy-models-search'),
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search),
+              hintText: 'Search all models',
+              isDense: true,
+            ),
+            onChanged: (v) => setState(() => _search = v),
           ),
-          onChanged: (v) => setState(() => _search = v),
         ),
         Padding(
           padding: const EdgeInsets.only(top: 8),

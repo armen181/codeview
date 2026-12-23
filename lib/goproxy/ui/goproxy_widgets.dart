@@ -83,6 +83,115 @@ class GpBusy extends StatelessWidget {
   );
 }
 
+/// Keeps [child] and what the user typed or opened in it while a list
+/// scrolls it off the screen.
+class GpKeepAlive extends StatefulWidget {
+  const GpKeepAlive({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<GpKeepAlive> createState() => _GpKeepAliveState();
+}
+
+class _GpKeepAliveState extends State<GpKeepAlive>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
+/// Makes room for [child] smoothly when its size changes.
+class GpSmoothSize extends StatelessWidget {
+  const GpSmoothSize({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.disableAnimationsOf(context)
+      ? child
+      : AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+          alignment: Alignment.topCenter,
+          child: child,
+        );
+}
+
+/// A dropdown that shows what GoProxy has. A pick shows at once and is saved
+/// with [onPicked]; when that ends, GoProxy's [value] counts again, so a pick
+/// that was not saved goes back. No second pick while one is saved.
+class GpChoice<T extends Object> extends StatefulWidget {
+  const GpChoice({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onPicked,
+    this.border,
+  });
+
+  final String label;
+  final T value;
+  final Map<T, String> options;
+  final Future<void> Function(T value) onPicked;
+  final InputBorder? border;
+
+  @override
+  State<GpChoice<T>> createState() => _GpChoiceState<T>();
+}
+
+class _GpChoiceState<T extends Object> extends State<GpChoice<T>> {
+  /// Picked, not saved yet.
+  T? _picked;
+
+  Future<void> _pick(T? value) async {
+    if (value == null || value == widget.value) return;
+    setState(() => _picked = value);
+    try {
+      await widget.onPicked(value);
+    } finally {
+      if (mounted) setState(() => _picked = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = widget.value;
+    return InputDecorator(
+      decoration: InputDecoration(
+        labelText: widget.label,
+        border: widget.border,
+        isDense: true,
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: _picked ?? value,
+          isDense: true,
+          isExpanded: true,
+          items: [
+            for (final MapEntry(key: v, value: text) in {
+              ...widget.options,
+              // One codeview has no word for.
+              if (!widget.options.containsKey(value)) value: '$value',
+            }.entries)
+              DropdownMenuItem(
+                value: v,
+                child: Text(text, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: _picked == null ? _pick : null,
+        ),
+      ),
+    );
+  }
+}
+
 /// A tinted notice (warnings, paused routing, all limited …).
 class GpBanner extends StatelessWidget {
   const GpBanner(
