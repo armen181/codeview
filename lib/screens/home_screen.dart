@@ -33,6 +33,7 @@ import 'package:codeview/screens/server_form_sheet.dart';
 import 'package:codeview/screens/settings_screen.dart';
 import 'package:codeview/speech/insert_script.dart';
 import 'package:codeview/speech/read_script.dart';
+import 'package:codeview/speech/recent_dictations.dart';
 import 'package:codeview/speech/speech_controller.dart';
 import 'package:codeview/speech/speech_service.dart';
 import 'package:codeview/utils/urls.dart';
@@ -43,6 +44,7 @@ import 'package:codeview/widgets/ai_bubble.dart';
 import 'package:codeview/widgets/ai_edit_popup.dart';
 import 'package:codeview/widgets/browser_panel.dart';
 import 'package:codeview/widgets/debug_overlay.dart';
+import 'package:codeview/widgets/dictation_offer.dart';
 import 'package:codeview/widgets/home_gestures.dart';
 import 'package:codeview/widgets/home_notices.dart';
 import 'package:codeview/widgets/server_icon.dart';
@@ -70,6 +72,9 @@ class HomeScreen extends StatefulWidget {
     this.serverProbe,
     this.restartApp,
     this.onPageCreated,
+    this.speechService,
+    this.pageScripts,
+    this.llmClient,
   });
 
   final ServerStore store;
@@ -95,6 +100,16 @@ class HomeScreen extends StatefulWidget {
   /// `openLink` is what a tap on a link to another site does.
   final void Function(Server server, ValueChanged<String> openLink)?
   onPageCreated;
+
+  /// Test seam: the speech recognizer (else the phone's).
+  final SpeechService? speechService;
+
+  /// Test seam: runs a script on a server's (fake) page and returns its
+  /// answer (else [ServerWebViewState.run]).
+  final Future<Object?> Function(Server server, String script)? pageScripts;
+
+  /// Test seam: the AI (else the chosen provider).
+  final LlmClient? llmClient;
 
   /// Test seam: the app restart (else [app_restart.restartApp]).
   final Future<void> Function()? restartApp;
@@ -147,9 +162,13 @@ class _HomeScreenState extends State<HomeScreen>
   final VpnNotificationActions _vpnNotification =
       const VpnNotificationActions();
 
-  /// The last dictated editing instruction (this session) — multi-turn
-  /// context for follow-up corrections ("not all, only last").
-  String? _lastAiInstruction;
+  /// The last editing instruction, for a follow-up on the same text ("not
+  /// all, only last"): on which server, and the text it left there.
+  ({String serverId, String instruction, String text})? _lastAiEdit;
+
+  /// The server the running dictation was started on: its text belongs
+  /// there, also when another page is shown by the time it is recognized.
+  String? _voiceServerId;
   int _drawerZoneTop = 0;
   int _drawerZoneHeight = 30;
   int _drawerSwipe = 10;
@@ -168,7 +187,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// The push-to-talk speech service. Kept so the AI flow can release the
   /// keyboard (service.done) before showing a text-input popup — the PTT
   /// session pins the soft input hidden until done() is called.
-  final SpeechService _speechService = NativeSpeechService();
+  late final SpeechService _speechService =
+      widget.speechService ?? NativeSpeechService();
 
   /// GoProxy status (drawer row + GoProxy screen); see lib/goproxy/.
   late final GoProxyController _goProxy =
@@ -281,10 +301,12 @@ class _HomeScreenState extends State<HomeScreen>
     _loadSettings();
     _speech = SpeechController(
       service: _speechService,
-      evaluate: _evaluateVoiceScript,
-      pageProfile: () => _activeProfile,
+      // A text the user picks goes to the page they see.
+      evaluate: (script) => _insertOn(_activeServer, script),
+      pageProfile: () => _profileOf(_activeServer),
       processResult: _processVoiceResult,
       onError: _showVoiceMessage,
+      onOffer: _offerDictation,
     );
     _vpn = (widget.vpnController ?? VpnController())
       ..addListener(_onVpnChanged);
@@ -636,12 +658,27 @@ class _HomeScreenState extends State<HomeScreen>
 
   // ---- Voice input (push-to-talk) ----------------------------------------
 
-  /// Runs the insertion script on the ACTIVE server's webview.
-  Future<bool> _evaluateVoiceScript(String script) async {
-    return await _pageOf(_activeServer)?.evaluate(script) ?? false;
+  Future<Object?> _runOn(Server? server, String script) async => server == null
+      ? null
+      : widget.pageScripts != null
+      ? widget.pageScripts!(server, script)
+      : _pageOf(server)?.run(script);
+
+  /// Runs an insertion script on [server]'s page; true, or an
+  /// [InsertFailure] that says why not.
+  Future<bool> _insertOn(Server? server, String script) async {
+    final result = parseInsertResult(await _runOn(server, script));
+    if (!result.ok) throw InsertFailure(result.reason);
+    return true;
   }
 
   void _showVoiceMessage(String message) => _showSnack(message);
+
+  /// A dictation that did not get into a message box: the user decides.
+  void _offerDictation(DictationOffer offer) {
+    if (!mounted) return;
+    showDictationOffer(context, offer, onInsert: _speech.insertAsText);
+  }
 
   /// The VPN indicator only shows once a profile has been imported.
   bool get _vpnProfileConfigured => _vpnConfig.isNotEmpty;
@@ -656,29 +693,44 @@ class _HomeScreenState extends State<HomeScreen>
           VpnConnectionState.disconnected => 'Disconnected',
         };
 
-  /// The active page's profile: where dictation and AI editing type, or
-  /// null for pages without a chat composer (VS Code, plain pages).
-  PageProfile? get _activeProfile {
-    final server = _activeServer;
-    return server == null ? null : pageProfileFor(server.type);
+  /// A page's profile: where dictation and AI editing type, or null for
+  /// pages without a chat composer (VS Code, plain pages).
+  PageProfile? _profileOf(Server? server) =>
+      server == null ? null : pageProfileFor(server.type);
+
+  /// The script that puts [text] into [server]'s message box.
+  String _insertScript(
+    Server server,
+    String text, {
+    bool replace = false,
+    bool keepFocus = false,
+    bool autoSend = false,
+  }) {
+    final profile = _profileOf(server) ?? kOpencodeProfile;
+    return buildInsertScript(
+      text: text,
+      replace: replace,
+      keepFocus: keepFocus,
+      autoSend: autoSend,
+      composerSelector: profile.composerSelector,
+      editorHandlesInput: profile.editorHandlesInput,
+    );
   }
-
-  String get _composerSelector =>
-      _activeProfile?.composerSelector ?? kOpencodeComposerSelector;
-
-  bool get _editorHandlesInput => _activeProfile?.editorHandlesInput ?? false;
 
   /// The mic button is only useful on pages with a chat composer (the
   /// element dictation types into).
-  bool get _voiceButtonVisible => _voiceEnabled && _activeProfile != null;
+  bool get _voiceButtonVisible =>
+      _voiceEnabled && _profileOf(_activeServer) != null;
 
   void _voiceStart([PttMode mode = PttMode.smart]) {
     _pressFeedback();
+    if (_speech.canStart) _voiceServerId = _activeServerId;
     _speech.start(
       autoFocus: _voiceAutoFocus,
       autoSend: _voiceAutoSend,
       languages: _voiceLanguages,
       mode: mode,
+      preview: _pttPreview,
     );
   }
 
@@ -709,72 +761,107 @@ class _HomeScreenState extends State<HomeScreen>
   /// While a card is open, ANY dictation answers / refines it. The AI
   /// flow runs detached from the PTT session (the mic stays free).
   ///
+  /// The text belongs to the server the dictation was started on. When
+  /// another one is shown by now, a plain text is still inserted there; an
+  /// instruction for the AI is offered (its proposal needs the page).
+  ///
   /// Returns true when the result was handled (inserted, handed to the
-  /// AI flow, or a reply); false only when a plain insert failed — the
-  /// caller reports it as insert-failed.
+  /// AI flow, a reply, or offered); throws an [InsertFailure] when a plain
+  /// insert failed — the caller then offers the text.
   Future<bool> _processVoiceResult(
     String text,
     bool autoFocus,
     bool autoSend,
     PttMode mode,
   ) async {
-    Future<bool> insert() => _evaluateVoiceScript(
-      buildInsertScript(
-        text: text,
-        keepFocus: autoFocus,
-        autoSend: autoSend,
-        composerSelector: _composerSelector,
-        editorHandlesInput: _editorHandlesInput,
-      ),
+    final server = _serverById(_voiceServerId ?? '');
+    if (server == null) throw const InsertFailure('no-server');
+    Future<bool> insert() => _insertOn(
+      server,
+      _insertScript(server, text, keepFocus: autoFocus, autoSend: autoSend),
     );
+    final routeToAi = shouldRouteToAi(mode: mode, aiEnabled: _aiEnabled);
+    if (server.id != _activeServerId) {
+      // An empty message box: the instruction is the message itself.
+      if (routeToAi && (await _readFrom(server))?.trim() != '') {
+        _speech.offer(
+          text,
+          'You left ${server.name} meanwhile. The text was not inserted.',
+        );
+        return true;
+      }
+      await insert();
+      _showSnack('Inserted on ${server.name}.');
+      return true;
+    }
     switch (routeDictation(
       awaitingVoice: _aiBubble.awaitingVoice,
       aiThinking: _aiBubble.isThinking,
-      routeToAi: shouldRouteToAi(mode: mode, aiEnabled: _aiEnabled),
+      routeToAi: routeToAi,
     )) {
       case DictationRoute.replyToCard:
         _aiBubble.voiceReply(text);
         return true;
       case DictationRoute.busy:
-        _showVoiceMessage('The AI is still working on your last request.');
+        _speech.offer(text, 'The AI is still working on your last request.');
         return true;
       case DictationRoute.insert:
         return insert();
       case DictationRoute.ai:
         break;
     }
-    final existing = await _readComposerText();
+    final existing = await _readFrom(server);
     if (existing == null) {
-      _showVoiceMessage('Could not read the chat input.');
+      _speech.offer(text, 'Could not read the chat input.');
       return true;
     }
     // Nothing to edit — the dictation is the message itself.
     if (existing.trim().isEmpty) return insert();
     // Detached from the PTT session: the mic is free again right away, so
     // the user can hold it to answer / refine the card.
-    unawaited(_runAiFlow(text, insert));
+    unawaited(_runAiFlow(server, text, existing, insert));
     return true;
   }
 
-  /// One Smart-apply round for [instruction] on the active server.
+  /// One Smart-apply round for [instruction] on [server], whose message box
+  /// holds [existing].
   Future<void> _runAiFlow(
+    Server server,
     String instruction,
+    String existing,
     Future<bool> Function() insertFallback,
   ) async {
-    final serverId = _activeServerId;
+    final serverId = server.id;
     _aiFlowServerId = serverId;
+    // "No, only the last one" refers to the text the last instruction left,
+    // not to another message.
+    final last = _lastAiEdit;
+    final sameText =
+        last != null &&
+        last.serverId == serverId &&
+        last.text.trim() == existing.trim();
+    void remember(String text) => _lastAiEdit = (
+      serverId: serverId,
+      instruction: instruction,
+      text: text,
+    );
     // Each flow has its own token: cancelling/dismissing drops exactly
     // this flow, never the one the user starts right after.
-    final flowId = _aiBubble.beginFlow();
+    final flowId = _aiBubble.beginFlow(
+      insertAsText: () => _speech.insertAsText(instruction),
+    );
     final flow = VoiceEditFlow(
-      readComposer: _readComposerText,
+      readComposer: () => _readFrom(server),
       analyze: _analyzeAiEdit,
       apply: (text) => _applyAiEditOn(serverId, text),
       present: _aiBubble.present,
       settings: _currentAiSettings,
-      previousInstruction: _lastAiInstruction,
-      onError: _showVoiceMessage,
-      onApplied: (edit) => _onAiApplied(serverId, edit),
+      previousInstruction: sameText ? last.instruction : null,
+      onFailure: (message, dictation) => _speech.offer(dictation, message),
+      onApplied: (edit) {
+        remember(edit.newText);
+        _onAiApplied(serverId, edit);
+      },
       onNoChange: (message) =>
           _aiBubble.showToast(message, icon: Icons.info_outline_rounded),
       onThinking: (thinking) => thinking
@@ -782,10 +869,15 @@ class _HomeScreenState extends State<HomeScreen>
           : _aiBubble.stopThinking(flowId),
       isCancelled: () => _aiBubble.isCancelled(flowId),
     );
-    _lastAiInstruction = instruction;
+    remember(existing);
     final outcome = await flow.process(instruction);
     // The composer emptied meanwhile: insert the dictation as is.
-    if (outcome == VoiceEditOutcome.empty && mounted) await insertFallback();
+    if (outcome != VoiceEditOutcome.empty || !mounted) return;
+    try {
+      await insertFallback();
+    } on InsertFailure {
+      _speech.offer(instruction, voiceErrorMessage('insert-failed'));
+    }
   }
 
   String? get _activeServerId => _activeServer?.id;
@@ -793,24 +885,31 @@ class _HomeScreenState extends State<HomeScreen>
   /// Applies an AI edit only while [serverId] is still the active server
   /// (the user may have switched while the AI was thinking).
   Future<bool> _applyAiEditOn(String? serverId, String text) async {
-    if (!mounted || _activeServerId != serverId) return false;
-    return _applyAiEdit(text);
+    final server = _activeServer;
+    if (!mounted || server == null || server.id != serverId) return false;
+    return _applyAiEdit(server, text);
   }
 
   /// "✓ Fixed 2 typos · Undo": Undo restores the exact previous text.
-  void _onAiApplied(String? serverId, AiAppliedEdit edit) {
+  void _onAiApplied(String serverId, AiAppliedEdit edit) {
     if (!mounted) return;
     _aiBubble.showToast(
       edit.summary,
       onUndo: () async {
         // Only while the composer still holds exactly the AI's text —
         // never wipe what the user typed after the edit.
-        final now = await _readComposerText();
+        final now = await _readFrom(_serverById(serverId));
         if (now == null || now.trim() != edit.newText.trim()) {
           _showVoiceMessage('The text changed since the edit — Undo skipped.');
           return;
         }
-        if (await _applyAiEditOn(serverId, edit.previousText)) {
+        bool undone;
+        try {
+          undone = await _applyAiEditOn(serverId, edit.previousText);
+        } on InsertFailure {
+          undone = false;
+        }
+        if (undone) {
           _aiBubble.showToast('Undone', icon: Icons.undo_rounded);
         } else {
           _showVoiceMessage('Could not undo the AI edit.');
@@ -826,14 +925,18 @@ class _HomeScreenState extends State<HomeScreen>
     if (result is! AiEditCancel) _aiBubble.decide(result);
   }
 
-  /// Reads the ACTIVE server's composer content (null when unavailable).
-  Future<String?> _readComposerText() async {
-    return _pageOf(_activeServer)?.evaluateText(
-      buildReadScript(
-        composerSelector: _composerSelector,
-        editorHandlesInput: _editorHandlesInput,
+  /// What stands in [server]'s message box (null when unavailable).
+  Future<String?> _readFrom(Server? server) async {
+    final profile = _profileOf(server) ?? kOpencodeProfile;
+    return parseReadResult(
+      await _runOn(
+        server,
+        buildReadScript(
+          composerSelector: profile.composerSelector,
+          editorHandlesInput: profile.editorHandlesInput,
+        ),
       ),
-    );
+    ).text;
   }
 
   Future<AiEditOutcome> _analyzeAiEdit(
@@ -846,9 +949,11 @@ class _HomeScreenState extends State<HomeScreen>
     final settings = _currentAiSettings;
     // Clients are cached: their shared HttpClient keeps the TLS connection
     // alive between dictations (see _HttpLlmClient).
-    final client = settings.provider.isAnthropic
-        ? _anthropicClient
-        : _openAiCompatibleClient;
+    final client =
+        widget.llmClient ??
+        (settings.provider.isAnthropic
+            ? _anthropicClient
+            : _openAiCompatibleClient);
     final outcome = await AiEditController(client: client).analyze(
       existingText: existing,
       instruction: instruction,
@@ -872,15 +977,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// Replaces the composer content with the final text. Never sends the
   /// message and never grabs focus — an applied edit is for review, not
   /// for firing.
-  Future<bool> _applyAiEdit(String text) => _evaluateVoiceScript(
-    buildInsertScript(
-      text: text,
-      replace: true,
-      keepFocus: false,
-      composerSelector: _composerSelector,
-      editorHandlesInput: _editorHandlesInput,
-    ),
-  );
+  Future<bool> _applyAiEdit(Server server, String text) =>
+      _insertOn(server, _insertScript(server, text, replace: true));
 
   Future<AiEditPopupResult> _showAiEditPopup(AiEditPreview preview) async {
     if (!mounted) return const AiEditCancel();

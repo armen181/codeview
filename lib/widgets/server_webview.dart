@@ -12,8 +12,6 @@ import 'package:codeview/models/server.dart';
 import 'package:codeview/opencode/bottom_sheet_script.dart';
 import 'package:codeview/opencode/composer_script.dart';
 import 'package:codeview/pages/page_profile.dart';
-import 'package:codeview/speech/insert_script.dart';
-import 'package:codeview/speech/read_script.dart';
 import 'package:codeview/utils/basic_auth_guard.dart';
 import 'package:codeview/utils/tls_trust.dart';
 import 'package:codeview/utils/urls.dart';
@@ -416,29 +414,13 @@ class ServerWebViewState extends State<ServerWebView> {
     );
   }
 
-  /// Runs [source] in the page and reports whether it succeeded.
-  ///
-  /// Used by the voice-input flow to insert recognized text into the
-  /// OpenCode composer. Returns false when the webview isn't ready, the
-  /// page failed to load, or the script itself reported a failure (e.g.
-  /// the composer is not on the page).
-  Future<bool> evaluate(String source) async {
-    final controller = _controller;
-    if (controller == null || _loadFailed) return false;
-    return parseInsertResult(
-      await askPage(() => controller.evaluateJavascript(source: source)),
-    ).ok;
-  }
-
-  /// Runs a read-only script that returns text (e.g. the composer's
-  /// current content) and reports the text, or null when the webview
-  /// isn't ready, the page failed, or the script itself failed.
-  Future<String?> evaluateText(String source) async {
+  /// Runs [source] (an insert or read script of lib/speech/) and returns
+  /// what it answers; null when the page is not there (not ready, failed)
+  /// or does not answer.
+  Future<Object?> run(String source) async {
     final controller = _controller;
     if (controller == null || _loadFailed) return null;
-    return parseReadResult(
-      await askPage(() => controller.evaluateJavascript(source: source)),
-    ).text;
+    return askPage(() => controller.evaluateJavascript(source: source));
   }
 
   /// Whether the page has history to go back to (false when the webview

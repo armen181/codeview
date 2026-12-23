@@ -137,11 +137,15 @@ flutter build apk --debug
   gateway ignores these knobs (verified: response latency 6–42s, not
   controllable via params). The LLM request timeout is 90s because
   gateway thinking responses can exceed 40s.
-- Multi-turn editing: `HomeScreen` remembers the last dictated
-  instruction and passes it as `previousInstruction` context, so
-  corrections ("not all, only last") resolve against the earlier
-  request. If the model still proposes no change, the bubble says "No
-  changes needed" instead of pretending the edit happened.
+- Multi-turn editing: `HomeScreen` remembers the last instruction with its
+  server and the text it left (`_lastAiEdit`) and passes it as
+  `previousInstruction` only while that text still stands there, so "not
+  all, only the last one" works and never leaks into another message.
+- A dictation belongs to the server it was started on (`_voiceServerId`),
+  also when another page is shown by the time the text arrives: plain text
+  is inserted there (with a message), an AI instruction is offered.
+- No dictation is lost: every path that cannot insert calls
+  `SpeechController.offer` (message, text, "Insert as text", Copy).
 - VPN: openvpn engine via `axevpn_flutter` (OpenVPN 2.7). CRITICAL: the
   app's gradle sets `jniLibs.useLegacyPackaging = true` — the engine EXECs
   `libovpnexec.so` from disk, and Flutter's default extractNativeLibs=false
