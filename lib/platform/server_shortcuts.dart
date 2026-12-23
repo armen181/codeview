@@ -23,13 +23,28 @@ class ServerShortcuts {
 
   void clearHandler() => _channel.setMethodCallHandler(null);
 
-  /// The server codeview was started with there; null: with none. Answers
-  /// once, and soon: the start waits for it.
-  Future<String?> opened() async {
+  /// The server codeview was started with there; null: with none. Android is
+  /// busy while an app starts, so the start waits only [patience] for it; a
+  /// later answer goes to [onLate].
+  Future<String?> opened({
+    required ValueChanged<String> onLate,
+    Duration patience = const Duration(milliseconds: 300),
+  }) {
+    final answer = _opened();
+    return answer.timeout(
+      patience,
+      onTimeout: () {
+        answer.then((id) {
+          if (id != null) onLate(id);
+        });
+        return null;
+      },
+    );
+  }
+
+  Future<String?> _opened() async {
     try {
-      return await _channel
-          .invokeMethod<String>('opened')
-          .timeout(const Duration(milliseconds: 300));
+      return await _channel.invokeMethod<String>('opened');
     } catch (_) {
       return null;
     }

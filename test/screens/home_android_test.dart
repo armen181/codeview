@@ -20,15 +20,22 @@ void main() {
   String? openedWith;
   var handled = true;
 
+  /// Android is busy while an app starts.
+  var answersAfter = Duration.zero;
+
   setUp(() {
     calls = [];
     shown = [];
     openedWith = null;
     handled = true;
+    answersAfter = Duration.zero;
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(shortcuts, (call) async {
-      if (call.method == 'opened') return openedWith;
+      if (call.method == 'opened') {
+        await Future<void>.delayed(answersAfter);
+        return openedWith;
+      }
       if (call.method == 'show') shown.add(call.arguments);
       return null;
     });
@@ -137,6 +144,17 @@ void main() {
     testWidgets('codeview starts with the chosen one', (tester) async {
       openedWith = 'b';
       await home(tester, [server('a'), server('b')]);
+      expect(page('b'), findsOneWidget);
+      expect(page('a'), findsNothing);
+    });
+
+    testWidgets('also when the phone is slow to say which one', (tester) async {
+      openedWith = 'b';
+      answersAfter = const Duration(seconds: 2);
+      await home(tester, [server('a'), server('b')]);
+      expect(page('a'), findsOneWidget); // the start does not wait for it
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
       expect(page('b'), findsOneWidget);
       expect(page('a'), findsNothing);
     });

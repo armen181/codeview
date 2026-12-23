@@ -564,9 +564,10 @@ class _HomeScreenState extends State<HomeScreen>
     String? activeId;
     var unreadable = 0;
     try {
+      final opened = _shortcuts.opened(onLate: _openFromLauncher);
       servers = await widget.store.load(onUnreadable: (n) => unreadable = n);
       activeId = await widget.store.loadActiveId();
-      final chosen = await _shortcuts.opened() ?? _launchedWith;
+      final chosen = await opened ?? _launchedWith;
       if (servers.any((s) => s.id == chosen)) activeId = chosen;
     } catch (_) {
       // Corrupt/missing data falls back to an empty list — no crash.
