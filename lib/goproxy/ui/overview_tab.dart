@@ -7,6 +7,7 @@ import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
+import 'package:codeview/goproxy/ui/request_details.dart';
 import 'package:codeview/goproxy/ui/requests_page.dart';
 import 'package:codeview/goproxy/ui/stats_tab.dart';
 
@@ -343,7 +344,12 @@ class _OverviewTabState extends State<OverviewTab> with GpWhileShown {
           child: Text('No requests yet.'),
         ),
       for (final r in state.requests.take(6))
-        GpRequestRow(request: r, accountName: state.accountName(r.accountId)),
+        GpRequestRow(
+          request: r,
+          accountName: state.accountName(r.accountId),
+          onTap: () =>
+              gpShowRequest(context, api: _gp.api, r: r, state: _gp.state),
+        ),
       if (state.version.isNotEmpty)
         Padding(
           padding: const EdgeInsets.only(top: 16),

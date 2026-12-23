@@ -3,9 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
-import 'package:codeview/goproxy/ui/goproxy_long_text.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
+import 'package:codeview/goproxy/ui/request_details.dart';
 
 /// The web UI's request log: the newest 200 requests, Inspect (captured
 /// request/response) and Replay.
@@ -33,13 +33,6 @@ class _RequestLogPageState extends State<RequestLogPage>
 
   Future<void> _load() =>
       loadPage(_api.requests, (rows) => _rows = rows, empty: _rows == null);
-
-  Future<void> _inspect(GpRequest r) => Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) =>
-          GpInspectPage(api: _api, id: r.id, title: '${r.model} · ${r.status}'),
-    ),
-  );
 
   Future<void> _replay(GpRequest r) async {
     final ok = await gpConfirm(
@@ -108,14 +101,17 @@ class _RequestLogPageState extends State<RequestLogPage>
                   for (final r in rows)
                     GpRequestRow(
                       request: r,
+                      onTap: () =>
+                          gpShowRequest(context, api: _api, r: r, state: state),
                       accountName:
                           state?.accountName(r.accountId) ?? r.accountId,
                       trailing: r.id.isEmpty
                           ? null
                           : PopupMenuButton<String>(
                               key: Key('goproxy-request-menu-${r.id}'),
-                              onSelected: (v) =>
-                                  v == 'inspect' ? _inspect(r) : _replay(r),
+                              onSelected: (v) => v == 'inspect'
+                                  ? gpInspect(context, _api, r)
+                                  : _replay(r),
                               itemBuilder: (_) => [
                                 const PopupMenuItem(
                                   value: 'inspect',

@@ -850,6 +850,15 @@ class GoProxyClient {
   Future<Map<String, Object?>> replay(String id) async =>
       _asMap(await sendJson('POST', '${_req(id)}/replay', null, false, _slow));
 
+  /// What GoProxy reported since it started, the newest first (at most 50).
+  Future<List<GpNotification>> notifications() async {
+    final json = _asMap(await getJson('/api/events/history'));
+    return [
+      if (json['events'] is List)
+        for (final e in json['events'] as List) GpNotification.fromJson(e),
+    ];
+  }
+
   /// The newest daemon log lines, oldest first (web login).
   Future<List<String>> logs({int n = 500}) async {
     final json = _asMap(await getJson('/api/logs?n=$n'));
