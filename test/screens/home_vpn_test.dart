@@ -24,6 +24,8 @@ void main() {
     VPNStage stageAtStart = VPNStage.disconnected,
     Set<String> Function()? tunnel,
     bool Function()? isOnline,
+    Object? Function()? onProbe,
+    int reloadDelay = 2,
   }) async {
     stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
@@ -32,6 +34,7 @@ void main() {
     await store.save([Server(id: 'a', name: 'OpenCode', url: 'http://a:1')]);
     await settings.setVpnConfig(config);
     await settings.setVpnEnabled(vpnOn);
+    await settings.setVpnReloadDelay(reloadDelay);
     final vpn = VpnController(
       vpn: FakeVpnEngine(stageAtStart: stageAtStart),
       readTunnel: () async => tunnel?.call() ?? {},
@@ -45,7 +48,7 @@ void main() {
           webViewBuilder: (server, _) =>
               _Page(key: ValueKey('webview-${server.id}')),
           vpnController: vpn,
-          serverProbe: (_) async => true,
+          serverProbe: (_) async => onProbe?.call() != false,
           restartApp: () async {},
         ),
       ),
@@ -55,6 +58,18 @@ void main() {
   }
 
   final page = find.byKey(const ValueKey('webview-a'));
+
+  void leave(WidgetTester tester) => [
+    AppLifecycleState.inactive,
+    AppLifecycleState.hidden,
+    AppLifecycleState.paused,
+  ].forEach(tester.binding.handleAppLifecycleStateChanged);
+
+  void comeBack(WidgetTester tester) => [
+    AppLifecycleState.hidden,
+    AppLifecycleState.inactive,
+    AppLifecycleState.resumed,
+  ].forEach(tester.binding.handleAppLifecycleStateChanged);
 
   /// Ends the test without pending timers.
   Future<void> close(WidgetTester tester) async {
@@ -391,6 +406,21 @@ void main() {
       await close(tester);
     });
 
+    testWidgets('another address, and no delay before the pages load: fresh '
+        'all the same', (tester) async {
+      tunnel = {'10.8.0.6'};
+      final (_, vpn) = await home(tester, tunnel: () => tunnel, reloadDelay: 0);
+      vpn.engineConnected();
+      await tester.pump(const Duration(seconds: 5));
+      final before = tester.state(page);
+      vpn.engineLosesConnection();
+      tunnel = {'10.8.0.9'};
+      vpn.engineReconnects();
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.state(page), isNot(same(before)));
+      await close(tester);
+    });
+
     testWidgets('it breaks before the page was shown: the page waits', (
       tester,
     ) async {
@@ -460,30 +490,152 @@ void main() {
       await close(tester);
     });
 
-    testWidgets('dialed anew only in the foreground: Android refuses it from '
-        'the background', (tester) async {
+    testWidgets('dialed anew only in the foreground (Android refuses it from '
+        'the background), and then at once', (tester) async {
       final vpn = await shown(tester);
-      for (final s in [
-        AppLifecycleState.inactive,
-        AppLifecycleState.hidden,
-        AppLifecycleState.paused,
-      ]) {
-        tester.binding.handleAppLifecycleStateChanged(s);
-      }
+      leave(tester);
       vpn.engineLosesConnection();
       await tester.pump(const Duration(minutes: 5));
       expect(vpn.fake.calls, ['connect']);
-      for (final s in [
-        AppLifecycleState.hidden,
-        AppLifecycleState.inactive,
-        AppLifecycleState.resumed,
-      ]) {
-        tester.binding.handleAppLifecycleStateChanged(s);
-      }
-      await tester.pump(const Duration(seconds: 65));
+      comeBack(tester);
+      await tester.pump(const Duration(seconds: 2));
       expect(vpn.fake.calls, ['connect', 'disconnect', 'connect']);
       await close(tester);
     });
+
+    testWidgets('back in codeview: a break that has just begun is left to the '
+        'engine', (tester) async {
+      final vpn = await shown(tester);
+      leave(tester);
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(minutes: 5));
+      vpn.engineReconnects();
+      await tester.pump(const Duration(minutes: 5));
+      vpn.engineLosesConnection(); // another one
+      await tester.pump(const Duration(seconds: 20));
+      comeBack(tester);
+      await tester.pump(const Duration(seconds: 20));
+      expect(vpn.fake.calls, ['connect']);
+      await close(tester);
+    });
+
+    testWidgets('another tunnel while nothing is drawn: the page comes fresh', (
+      tester,
+    ) async {
+      final vpn = await shown(tester);
+      final before = tester.state(page);
+      leave(tester);
+      vpn.engineEnds();
+      await tester.binding.delayed(const Duration(seconds: 3));
+      vpn.engineConnected();
+      await tester.binding.delayed(const Duration(seconds: 10));
+      comeBack(tester);
+      await tester.pump();
+      expect(tester.state(page), isNot(same(before)));
+      await close(tester);
+    });
+  });
+
+  testWidgets('Disconnect in the notification works with codeview in the '
+      'background, where nothing is drawn', (tester) async {
+    final (settings, vpn) = await home(tester);
+    vpn.engineConnected();
+    await tester.pump(const Duration(seconds: 5));
+    leave(tester);
+    await tester.pump();
+    expect(tester.binding.hasScheduledFrame, isFalse);
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      kVpnNotificationChannel.name,
+      kVpnNotificationChannel.codec.encodeMethodCall(
+        const MethodCall('disconnect'),
+      ),
+      (_) {},
+    );
+    // The pages go first, also here.
+    expect(tester.binding.hasScheduledFrame, isTrue);
+    await tester.binding.delayed(const Duration(seconds: 2));
+    expect(vpn.fake.calls, ['connect', 'disconnect']);
+    expect(await settings.loadVpnEnabled(), isFalse);
+    comeBack(tester);
+    await close(tester);
+  });
+
+  testWidgets('the first connect asks for notifications, once: the VPN has '
+      'its Disconnect there', (tester) async {
+    var asked = 0;
+    const app = MethodChannel('codeview/app');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(app, (call) async {
+      if (call.method == 'askForNotifications') asked++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(app, null));
+    final (_, vpn) = await home(tester);
+    expect(asked, 0);
+    leave(tester);
+    vpn.engineConnected();
+    await tester.pump(const Duration(seconds: 5));
+    expect(asked, 0, reason: 'nobody would see it');
+    comeBack(tester);
+    vpn.engineEnds();
+    await tester.pump(const Duration(seconds: 3));
+    vpn.engineConnected();
+    await tester.pump(const Duration(seconds: 5));
+    expect(asked, 1);
+    vpn.engineEnds();
+    await tester.pump(const Duration(seconds: 3));
+    vpn.engineConnected();
+    await tester.pump(const Duration(seconds: 5));
+    expect(asked, 1);
+    await close(tester);
+  });
+
+  testWidgets('in the background nobody is asked whether they answer', (
+    tester,
+  ) async {
+    var asked = 0;
+    await home(tester, onProbe: () => asked++);
+    await tester.timedDragFrom(
+      const Offset(180, 100),
+      const Offset(130, 0),
+      const Duration(milliseconds: 300),
+    );
+    await tester.pumpAndSettle();
+    leave(tester);
+    asked = 0;
+    await tester.pump(const Duration(minutes: 5));
+    expect(asked, 0);
+    comeBack(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(asked, greaterThan(0));
+    asked = 0;
+    await tester.pump(const Duration(seconds: 25));
+    expect(asked, greaterThan(1), reason: 'the menu is still open');
+    await close(tester);
+  });
+
+  testWidgets('PCs not reached are not asked in the background either', (
+    tester,
+  ) async {
+    var asked = 0;
+    await home(
+      tester,
+      vpnOn: false,
+      onProbe: () {
+        asked++;
+        return false;
+      },
+    );
+    await tester.pump(const Duration(minutes: 1));
+    expect(asked, greaterThan(1));
+    leave(tester);
+    asked = 0;
+    await tester.pump(const Duration(minutes: 5));
+    expect(asked, 0);
+    comeBack(tester);
+    await tester.pump(const Duration(seconds: 1));
+    expect(asked, greaterThan(0));
+    await close(tester);
   });
 }
 

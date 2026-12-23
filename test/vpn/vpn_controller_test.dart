@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:axevpn_flutter/openvpn_flutter.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:codeview/vpn/vpn_controller.dart';
@@ -429,6 +430,40 @@ void main() {
         expect(c.tunnelUp, isFalse);
       });
     }
+  });
+
+  test('the plugin asks for the traffic every second: answered without '
+      'waking Android', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final asked = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.allMessagesHandler = (channel, _, _) async {
+      asked.add(channel);
+      return null;
+    };
+    addTearDown(() => messenger.allMessagesHandler = null);
+    final c = VpnController();
+    asked.clear();
+    expect((await c.engine.status()).byteIn, '0');
+    expect(asked, isEmpty);
+  });
+
+  test('online: what Android says, else a look at the interfaces', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const app = MethodChannel('codeview/app');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    addTearDown(() => messenger.setMockMethodCallHandler(app, null));
+    for (final says in [true, false]) {
+      messenger.setMockMethodCallHandler(
+        app,
+        (call) async => call.method == 'online' ? says : null,
+      );
+      expect(await phoneIsOnline(), says);
+    }
+    messenger.setMockMethodCallHandler(app, null);
+    expect(await phoneIsOnline(), isA<bool>());
   });
 
   test('the engine is asked to keep the tunnel through a break', () {

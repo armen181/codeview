@@ -28,6 +28,7 @@ import 'package:codeview/models/server.dart';
 import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/platform/app_restart.dart' as app_restart;
 import 'package:codeview/platform/other_apps.dart';
+import 'package:codeview/platform/notification_permission.dart';
 import 'package:codeview/platform/screen_awake.dart';
 import 'package:codeview/platform/server_shortcuts.dart';
 import 'package:codeview/screens/server_form_sheet.dart';
@@ -297,7 +298,20 @@ class _HomeScreenState extends State<HomeScreen>
   Server? _serverById(String id) =>
       _servers.where((s) => s.id == id).firstOrNull;
 
-  static String _pageKey(Server s) => '${s.id}|${s.url}|${s.pcMode}';
+  String _pageKey(Server s) =>
+      '${s.id}|${s.url}|${s.pcMode}|${_pageAge[s.id] ?? 0}';
+
+  /// How often a server's page was made anew ([_newPages]).
+  final _pageAge = <String, int>{};
+
+  /// Makes the pages of [servers] anew with the next frame, also when none
+  /// was drawn since they were taken away (codeview in the background).
+  void _newPages(Iterable<Server> servers) {
+    for (final s in servers) {
+      _webViewKeys.remove(_pageKey(s));
+      _pageAge[s.id] = (_pageAge[s.id] ?? 0) + 1;
+    }
+  }
 
   ServerWebViewState? _pageOf(Server? server) =>
       server == null ? null : _webViewKeys[_pageKey(server)]?.currentState;
@@ -372,7 +386,15 @@ class _HomeScreenState extends State<HomeScreen>
   /// value into the webview's textZoom live (no reload).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      // Nobody looks: asking the PCs would only keep the radio awake.
+      _answeringTimer?.cancel();
+      _directProbeTimer?.cancel();
+      _directProbeTimer = null;
+    }
     if (state != AppLifecycleState.resumed) return;
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) _askWhoAnswers(true);
+    _syncDirectProbing();
     if (_stuckRestartPending) {
       _stuckRestartPending = false;
       _checkStuckPages();
@@ -1176,6 +1198,9 @@ class _HomeScreenState extends State<HomeScreen>
   static const Duration _vpnMendLimit = Duration(minutes: 2);
   Timer? _vpnConnectTimer;
 
+  /// That time is over, in the background: dial when codeview is back.
+  bool _mendOverdue = false;
+
   /// Backoff for auto-reconnect (seconds), one entry per attempt; the last
   /// one repeats. It never gives up: a PC or router that was off for an
   /// hour must not need the user to switch the VPN off and on.
@@ -1216,7 +1241,12 @@ class _HomeScreenState extends State<HomeScreen>
       _vpnConnectTimer?.cancel();
       _vpnConnectTimer = null;
     }
+    if (_vpn.isConnected) _mendOverdue = false;
     if (!up) _stuckCheckTimer?.cancel();
+    if (up != _lastTunnelUp) {
+      if (up) _noteDirectPages();
+      _newPages(_servers);
+    }
     if (up && !_lastTunnelUp) {
       _vpnConnectFailed = false;
       _vpnReconnectAttempts = 0;
@@ -1258,6 +1288,10 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// Connected: the status pill shows it for 3 seconds, then hides.
   void _flashConnected() {
+    final app = WidgetsBinding.instance.lifecycleState;
+    if (app == null || app == AppLifecycleState.resumed) {
+      askForNotifications(widget.settingsStore);
+    }
     _vpnHintTimer?.cancel();
     _vpnConnectedHint = true;
     _vpnHintTimer = Timer(const Duration(seconds: 3), () {
@@ -1297,7 +1331,12 @@ class _HomeScreenState extends State<HomeScreen>
   /// Starts or stops the direct checks to match [_directOnly].
   void _syncDirectProbing() {
     if (!_directOnly) _direct.clear();
-    final want = _loaded && _settingsLoaded && _directOnly && _tunnelGone;
+    final want =
+        _loaded &&
+        _settingsLoaded &&
+        _directOnly &&
+        _tunnelGone &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
     if (!want) {
       _directProbeTimer?.cancel();
       _directProbeTimer = null;
@@ -1345,6 +1384,13 @@ class _HomeScreenState extends State<HomeScreen>
   /// go first): their requests may now be stuck, see [_checkStuckPages].
   void _notePagesWithoutTunnel() {
     if (_vpnEnabled && _lastTunnelUp && _vpnLoadReady && !_vpn.tunnelUp) {
+      _stuckPages.pagesRanWithoutTunnel();
+    }
+  }
+
+  /// The same for pages that ran directly until now.
+  void _noteDirectPages() {
+    if (_servers.any((s) => _live.contains(s.id) && _direct[s.id] == true)) {
       _stuckPages.pagesRanWithoutTunnel();
     }
   }
@@ -1421,6 +1467,12 @@ class _HomeScreenState extends State<HomeScreen>
   void _redialAfterResume() {
     if (!_vpnEnabled || !_vpnProfileConfigured) return;
     if (_vpn.userDisconnected || _vpn.failure != null) return;
+    if (_mendOverdue) {
+      _mendOverdue = false;
+      _vpnConnectTimer?.cancel();
+      _onVpnMendLimit();
+      return;
+    }
     if (_vpn.state != VpnConnectionState.disconnected &&
         _vpn.state != VpnConnectionState.error) {
       return;
@@ -1447,12 +1499,15 @@ class _HomeScreenState extends State<HomeScreen>
   /// server's address it once looked up; a new session looks it up again
   /// (it changes at home connections). But the pages go with the tunnel, so
   /// not while the phone has no network, and not from the background, where
-  /// Android often refuses to start a VPN.
+  /// Android often refuses to start a VPN: then once codeview is back.
   Future<void> _onVpnMendLimit() async {
     _vpnConnectTimer = null;
     final app = WidgetsBinding.instance.lifecycleState;
-    final shown = app == null || app == AppLifecycleState.resumed;
-    final dial = shown && await _vpn.isOnline();
+    if (app != null && app != AppLifecycleState.resumed) {
+      _mendOverdue = true;
+      return;
+    }
+    final dial = await _vpn.isOnline();
     if (!mounted || !_vpn.reconnecting || _vpnConnectTimer != null) return;
     if (dial) {
       _connectConfiguredVpn();
@@ -1503,7 +1558,10 @@ class _HomeScreenState extends State<HomeScreen>
   /// Master switch in the drawer: enabling connects now (when a profile
   /// exists), disabling disconnects and lets servers load normally.
   void _onVpnEnabledChanged(bool enabled) {
-    if (enabled) _vpnConnectFailed = false;
+    if (enabled) {
+      _vpnConnectFailed = false;
+      _noteDirectPages();
+    }
     _vpnReconnectTimer?.cancel();
     _vpnReconnectTimer = null;
     _vpnConnectTimer?.cancel();
@@ -1532,7 +1590,14 @@ class _HomeScreenState extends State<HomeScreen>
   /// webviews are destroyed; the direct checks start when the tunnel is
   /// gone (the engine says so, or [_tunnelDownFallbackDelay] later).
   Future<void> _disconnectAfterPagesGone() async {
-    await WidgetsBinding.instance.endOfFrame;
+    // In the background (Disconnect in the notification) a frame comes only
+    // when forced; the VPN ends also without one.
+    final binding = WidgetsBinding.instance;
+    if (!binding.framesEnabled) binding.scheduleForcedFrame();
+    await binding.endOfFrame.timeout(
+      const Duration(seconds: 1),
+      onTimeout: () {},
+    );
     await Future<void>.delayed(const Duration(milliseconds: 300));
     if (!mounted || _vpnEnabled) return; // switched back on meanwhile
     _vpn.disconnect();
@@ -2001,7 +2066,7 @@ class _HomeScreenState extends State<HomeScreen>
     handle: handle,
     onReorder: () => setState(() => _reordering = true),
     onTap: () {
-      Navigator.of(context).pop();
+      _closeDrawer();
       _goTo(_servers.indexWhere((s) => s.id == server.id));
     },
     onClose: () => _closeTab(server),
@@ -2247,6 +2312,11 @@ class _HomeScreenState extends State<HomeScreen>
     if (!mounted) return;
     final link = result.signInLink;
     if (link != null) _signInLinks[server.id] = DshLink(link);
+    // What a page is made with. (Its address makes a new one by itself.)
+    if (result.server.type != server.type ||
+        result.server.password != server.password) {
+      _newPages([server]);
+    }
     _updateServer(server.id, (_) => result.server);
     await _persist();
   }
@@ -2310,6 +2380,7 @@ class _HomeScreenState extends State<HomeScreen>
       key: key,
       server: server,
       controls: index == _activeIndex ? _controls : null,
+      zoom: _zoomPercentFor(server),
       // Persist a manually entered opencode/VS Code password into the
       // server config so every future session auto-submits it.
       onManualAuth: (password) {
@@ -2397,14 +2468,14 @@ class _HomeScreenState extends State<HomeScreen>
                   IndexedStack(
                     index: _activeIndex,
                     children: [
-                      // Key by server id AND url: deleting a server must never
+                      // Key by server id AND url (and more): deleting a server must never
                       // re-parent another server's live webview state in place,
                       // and editing a URL recreates the webview so the new URL
                       // goes through the reliable first-load path (the platform
                       // layer can silently drop loadUrl on a live view).
                       for (var i = 0; i < _servers.length; i++)
                         KeyedSubtree(
-                          key: ValueKey('${_servers[i].id}|${_servers[i].url}'),
+                          key: ValueKey(_pageKey(_servers[i])),
                           child: !_live.contains(_servers[i].id)
                               ? const SizedBox.expand()
                               : _directOnly && _direct[_servers[i].id] != true

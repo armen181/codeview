@@ -1853,6 +1853,46 @@ void main() {
     expect(restarts, 0);
   });
 
+  testWidgets('pages that ran directly, before the VPN was switched on, are '
+      'checked for stuck connections too', (tester) async {
+    stillScreen(tester);
+    var restarts = 0;
+    final (_, vpn) = await vpnHome(
+      tester,
+      vpnOn: false,
+      pageWaiting: (_) => true,
+      restartApp: () async => restarts++,
+    );
+    expect(pages(), findsOneWidget);
+    await _openDrawer(tester);
+    await tester.tap(find.byKey(const Key('vpn-enabled-switch')));
+    await tester.pumpAndSettle();
+    await tunnelUp(tester, vpn);
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    expect(restarts, 1);
+  });
+
+  testWidgets('and those shown while the VPN could not connect', (
+    tester,
+  ) async {
+    stillScreen(tester);
+    var restarts = 0;
+    final (_, vpn) = await vpnHome(
+      tester,
+      vpnOn: true,
+      pageWaiting: (_) => true,
+      restartApp: () async => restarts++,
+    );
+    await tester.pump(const Duration(seconds: 46)); // timed out
+    await tester.pumpAndSettle();
+    expect(pages(), findsOneWidget);
+    await tunnelUp(tester, vpn);
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    expect(restarts, 1);
+  });
+
   testWidgets('no restart when the page loaded or the PC does not answer', (
     tester,
   ) async {

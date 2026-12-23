@@ -10,6 +10,7 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/platform/keep_alive.dart';
+import 'package:codeview/platform/notification_permission.dart';
 
 /// `ws(s)://<admin host>/api/machines/<id>/terminal?ticket=…` — the ticket
 /// is the only credential (go-proxy admin/terminal.go).
@@ -313,6 +314,7 @@ class _TerminalPageState extends State<TerminalPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    askForNotifications(widget.controller.store);
     _releaseKeepAlive = (widget.keepAlive ?? BackgroundKeepAlive.instance).hold(
       'Terminal open: ${widget.label}',
     );

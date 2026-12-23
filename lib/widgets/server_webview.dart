@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
@@ -182,6 +183,7 @@ class ServerWebView extends StatefulWidget {
     super.key,
     required this.server,
     this.controls,
+    this.zoom = 100,
     this.onManualAuth,
     this.onOpenExternalUrl,
     this.onUnsupportedLink,
@@ -196,7 +198,13 @@ class ServerWebView extends StatefulWidget {
   });
 
   final Server server;
+
+  /// For the shown page only.
   final WebViewControls? controls;
+
+  /// The server's own text size in percent, also while its page is not
+  /// shown: another size would move the text each time it comes and goes.
+  final int zoom;
 
   /// Called when the user signs in MANUALLY via the HTTP auth dialog
   /// (opencode / VS Code). The caller (HomeScreen) persists the password
@@ -272,7 +280,6 @@ class ServerWebViewState extends State<ServerWebView> {
   /// (otherwise the IDE would bounce to the login form first).
   bool _vscodeSessionReady = true;
   int _lastReloadTick = 0;
-  double _lastZoom = 1.0;
 
   /// The page currently loaded (updated on every load start) — the
   /// reference for "is this link external". Redirects change it (e.g.
@@ -299,6 +306,9 @@ class ServerWebViewState extends State<ServerWebView> {
   /// and is not currently failed — the home screen uses it to decide
   /// whether a freshly activated server still needs the loading bar.
   bool get hasLoaded => lastLoadedAt != null && !_loadFailed;
+
+  /// Wakes what waits for this page to be shown (or gone).
+  final _whenShown = _Signal();
 
   /// The login dialog is open (the page waits for the user, not the
   /// server).
@@ -356,16 +366,15 @@ class ServerWebViewState extends State<ServerWebView> {
 
   /// The full settings for this webview ([serverWebViewSettings]) —
   /// reused for creation and for the zoom updates.
-  InAppWebViewSettings _settingsFor({int? textZoom}) => serverWebViewSettings(
-    pcMode: widget.pcMode,
-    textZoom: textZoom ?? ((widget.controls?.zoom ?? 1.0) * 100).round(),
-  );
+  InAppWebViewSettings _settingsFor() =>
+      serverWebViewSettings(pcMode: widget.pcMode, textZoom: widget.zoom);
 
   /// Makes `crypto.subtle` available on plain-HTTP origins (the opencode
   /// upload flow hashes files with it, and insecure contexts hide it).
   /// No-op when the page already has the real implementation.
   void _applyCryptoSubtlePolyfill() {
-    if (_controller == null) return;
+    // A public site would take it for the whole of `crypto.subtle`.
+    if (_controller == null || widget.server.type == ServerType.web) return;
     _controller
         ?.evaluateJavascript(source: kCryptoSubtleSha256Polyfill)
         .catchError((Object _) {});
@@ -487,7 +496,6 @@ class ServerWebViewState extends State<ServerWebView> {
   void initState() {
     super.initState();
     _lastReloadTick = widget.controls?.reloadTick ?? 0;
-    _lastZoom = widget.controls?.zoom ?? 1.0;
     widget.controls?.addListener(_onControlsChanged);
     _restartUrl = widget.startUrl;
     final link = widget.signInLink;
@@ -518,12 +526,10 @@ class ServerWebViewState extends State<ServerWebView> {
     if (oldWidget.controls != widget.controls) {
       oldWidget.controls?.removeListener(_onControlsChanged);
       _lastReloadTick = widget.controls?.reloadTick ?? 0;
-      _lastZoom = widget.controls?.zoom ?? 1.0;
       widget.controls?.addListener(_onControlsChanged);
-      // The webview just became (or stopped being) the active one: apply
-      // the active server's own text size.
-      _applyZoom(widget.controls?.zoom ?? 1.0);
     }
+    if (oldWidget.zoom != widget.zoom) _applyZoom();
+    if (widget.controls != null) _whenShown.complete();
     if ((oldWidget.controls == null) != (widget.controls == null)) {
       _dsh?.setActive(widget.controls != null);
     }
@@ -574,6 +580,7 @@ class ServerWebViewState extends State<ServerWebView> {
   @override
   void dispose() {
     widget.controls?.removeListener(_onControlsChanged);
+    _whenShown.complete();
     super.dispose();
   }
 
@@ -583,10 +590,6 @@ class ServerWebViewState extends State<ServerWebView> {
     if (controls.reloadTick != _lastReloadTick) {
       _lastReloadTick = controls.reloadTick;
       reload();
-    }
-    if (controls.zoom != _lastZoom) {
-      _lastZoom = controls.zoom;
-      _applyZoom(controls.zoom);
     }
   }
 
@@ -602,10 +605,10 @@ class ServerWebViewState extends State<ServerWebView> {
   /// while the layout reflows, so there is no horizontal overflow and no
   /// page zoom side effects. The setting persists across reloads.
   /// Errors are swallowed.
-  void _applyZoom(double zoom) {
+  void _applyZoom() {
     if (_controller == null) return;
     _controller
-        ?.setSettings(settings: _settingsFor(textZoom: (zoom * 100).round()))
+        ?.setSettings(settings: _settingsFor())
         .catchError((Object _) {});
   }
 
@@ -667,27 +670,46 @@ class ServerWebViewState extends State<ServerWebView> {
         password: stored,
       );
     }
-    if (!mounted) return HttpAuthResponse();
-    _authPrompting = true;
-    final HttpAuthCredentials? creds;
-    try {
-      creds = await showHttpAuthDialog(
-        context,
-        host: challenge.protectionSpace.host,
-        defaultUsername: username ?? '',
-      );
-    } finally {
-      _authPrompting = false;
-    }
+    final host = challenge.protectionSpace.host;
+    final creds = await (_logins[host] ??= _askForLogin(host, username ?? ''));
     if (creds == null || !mounted) return HttpAuthResponse();
-    if (username != null) {
-      widget.onManualAuth?.call(creds.password);
-    }
     return HttpAuthResponse(
       action: HttpAuthResponseAction.PROCEED,
       username: creds.username,
       password: creds.password,
     );
+  }
+
+  /// The login dialogs that are open (or wait for the page to be shown):
+  /// one for all requests that come at the same time.
+  final _logins = <String, Future<HttpAuthCredentials?>>{};
+
+  Future<HttpAuthCredentials?> _askForLogin(
+    String host,
+    String username,
+  ) async {
+    _authPrompting = true;
+    try {
+      // A page made ahead must not ask over the one in use.
+      if (widget.controls == null) await _whenShown.next;
+      if (!mounted) return null;
+      final creds = await showHttpAuthDialog(
+        context,
+        host: host,
+        defaultUsername: username,
+      );
+      // What another host asked for is not this server's password.
+      if (creds != null &&
+          mounted &&
+          username.isNotEmpty &&
+          host == Uri.tryParse(widget.server.url)?.host) {
+        widget.onManualAuth?.call(creds.password);
+      }
+      return creds;
+    } finally {
+      _authPrompting = false;
+      _logins.remove(host);
+    }
   }
 
   @override
@@ -887,5 +909,17 @@ class WebViewErrorView extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Something that happens now and then, to wait for.
+class _Signal {
+  Completer<void>? _waiting;
+
+  Future<void> get next => (_waiting ??= Completer<void>()).future;
+
+  void complete() {
+    _waiting?.complete();
+    _waiting = null;
   }
 }

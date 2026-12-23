@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:axevpn_flutter/openvpn_flutter.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 /// Connection state of the in-app OpenVPN client.
 enum VpnConnectionState {
@@ -50,7 +51,7 @@ class VpnController extends ChangeNotifier {
     this.isOnline = phoneIsOnline,
   }) {
     _vpn =
-        vpn ?? OpenVPN(onVpnStageChanged: (stage, raw) => _onStage(stage, raw));
+        vpn ?? _Engine(onVpnStageChanged: (stage, raw) => _onStage(stage, raw));
   }
 
   late final OpenVPN _vpn;
@@ -385,10 +386,33 @@ Future<Set<String>> tunnelInterface() async => {
       for (final a in i.addresses) a.address,
 };
 
-/// Whether an interface besides the tunnel has an address.
-Future<bool> phoneIsOnline() async => (await NetworkInterface.list()).any(
-  (i) => !i.name.startsWith('tun') && i.addresses.isNotEmpty,
-);
+/// The engine's plugin asks for the traffic once a second for as long as the
+/// VPN is up. Nothing here shows it, so Android is not woken for it.
+class _Engine extends OpenVPN {
+  _Engine({super.onVpnStageChanged});
+
+  @override
+  Future<VpnStatus> status() async => VpnStatus.empty();
+}
+
+/// Whether the phone has a network besides the tunnel that works now.
+/// Android knows (MainActivity.isOnline): a call can suspend mobile data,
+/// which keeps its interface and address. Without its answer, an interface
+/// with an address counts.
+Future<bool> phoneIsOnline() async {
+  try {
+    const app = MethodChannel('codeview/app');
+    final online = await app.invokeMethod<bool>('online');
+    if (online != null) return online;
+  } on PlatformException {
+    // Below.
+  } on MissingPluginException {
+    // Below.
+  }
+  return (await NetworkInterface.list()).any(
+    (i) => !i.name.startsWith('tun') && i.addresses.isNotEmpty,
+  );
+}
 
 /// The engine's OpenVPN 2.5+ disables compression by default: a profile
 /// with `compress`/`comp-lzo` but no `allow-compression` exits at startup

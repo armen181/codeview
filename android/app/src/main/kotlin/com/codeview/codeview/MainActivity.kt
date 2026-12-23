@@ -10,6 +10,8 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.content.pm.PackageManager
 import android.graphics.Rect
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -216,11 +218,17 @@ class MainActivity : FlutterActivity() {
         // lib/platform/app_restart.dart).
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, appChannel)
             .setMethodCallHandler { call, result ->
-                if (call.method == "restart") {
-                    result.success(null)
-                    Handler(Looper.getMainLooper()).post { RestartActivity.restart(this) }
-                } else {
-                    result.notImplemented()
+                when (call.method) {
+                    "restart" -> {
+                        result.success(null)
+                        Handler(Looper.getMainLooper()).post { RestartActivity.restart(this) }
+                    }
+                    "online" -> result.success(isOnline())
+                    "askForNotifications" -> {
+                        askForNotifications()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
                 }
             }
 
@@ -391,6 +399,14 @@ class MainActivity : FlutterActivity() {
         )
     }
 
+    /** Android asks; the answer changes nothing in the app. */
+    private fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val permission = Manifest.permission.POST_NOTIFICATIONS
+        if (ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED) return
+        ActivityCompat.requestPermissions(this, arrayOf(permission), REQUEST_NOTIFICATIONS)
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
@@ -549,8 +565,26 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val REQUEST_RECORD_AUDIO = 4471
+        const val REQUEST_NOTIFICATIONS = 4472
 
         /** Made once per app run, by the first live preview. */
         val previewSilence = FlacSilence(::MediaFlacCodec)
+    }
+
+    /**
+     * A network besides the VPN that works now. During a call without data
+     * the mobile network stays, but suspended; and the operator's own one for
+     * calls is no internet.
+     */
+    private fun isOnline(): Boolean {
+        val networks = getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION")
+        return networks.allNetworks.any { network ->
+            val can = networks.getNetworkCapabilities(network) ?: return@any false
+            can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                can.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
+                    can.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED))
+        }
     }
 }

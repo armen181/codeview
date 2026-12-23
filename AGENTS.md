@@ -81,8 +81,8 @@ flutter build apk --debug
   aborts a hold. Sliding up locks it (hands-free); that ends when the dock
   hides, in the background, or after 2 minutes, and the text is then only
   offered.
-- URL edits RECREATE the server's webview (home_screen keys children by
-  id|url): inappwebview 6.1.5 silently drops loadUrl on live views;
+- URL, type and password edits RECREATE the server's webview (home_screen
+  `_pageKey`, `_newPages`): inappwebview 6.1.5 silently drops loadUrl on live views;
   recreation routes through the reliable first-load path. Cookies
   (sessions) survive in the shared jar.
 - Widget tests fake the webview via `HomeScreen.webViewBuilder`.
@@ -90,7 +90,13 @@ flutter build apk --debug
   connections to other computers: a probe a test forgot to fake fails at
   once. Keep it; pass `serverProbe` when the answer matters.
 - The dots in the server list ask only while the menu is open, and not
-  while the VPN connects (nothing answers then, which says nothing).
+  while the VPN connects (nothing answers then, which says nothing) or in
+  the background (the radio would stay awake).
+- A page keeps its server's text size (`ServerWebView.zoom`) also while it
+  is not shown, and asks for a login only once it is shown: one dialog for a
+  burst of requests. Only what the server's OWN host asked for is saved.
+- `test/screens/home_pages_test.dart` runs the home screen with its real
+  pages on fake webviews (`test/support/fake_web_pages.dart`).
 - The address check of the server form (`lib/utils/server_check.dart`)
   sends the typed password only to a server that answers with a Basic login.
 - AI settings belong to ONE provider (`SettingsStore.rememberAiSetup`,
@@ -168,7 +174,12 @@ flutter build apk --debug
   also when another page is shown by the time the text arrives: plain text
   is inserted there (with a message), an AI instruction is offered.
 - No dictation is lost: every path that cannot insert calls
-  `SpeechController.offer` (message, text, "Insert as text", Copy).
+  `SpeechController.offer` (message, text, "Insert as text", Copy). A clip
+  that does not get through is sent again after 1, 2, 4 and 8 s; then
+  `SpeechHost` keeps it in memory until the next dictation ("Try again").
+  A microphone that breaks off ends the recording like a release
+  (`AudioPump.kt`). An insert script is good for 4 s: a page that hung must
+  not insert a text the user was offered meanwhile.
 - VPN: openvpn engine via `axevpn_flutter` (OpenVPN 2.7). CRITICAL: the
   app's gradle sets `jniLibs.useLegacyPackaging = true` — the engine EXECs
   `libovpnexec.so` from disk, and Flutter's default extractNativeLibs=false
@@ -195,16 +206,21 @@ flutter build apk --debug
   gone or another address → the pages are held and come fresh, as after any
   drop. `persist-tun` also makes the engine keep the server's address it once
   looked up, so after 2 min without an answer codeview dials anew (not while
-  the phone has no network, and only in the foreground); a tap on the pill
-  does it at once. The engine opens a SECOND interface with the same address
+  the phone has no network, which Android is asked for: a call can suspend
+  mobile data; and only in the foreground, else once codeview is back); a
+  tap on the pill does it at once. The engine opens a SECOND interface with the same address
   after the break (tun0, tun1): only the address counts. The plugin passes on
   a stage only when it differs from the last one, so two "unknown" ones in a
   row (`reconnect`, `no_connection`, `noprocess`) reach the app as one.
   `tool/vpn_test/run.sh <device_id>` tests all this on a phone with a
   throwaway VPN server.
-- Every connect/disconnect
-  in the UI goes through home_screen `_onVpnEnabledChanged` (the drawer
-  switch, Settings > VPN, the notification).
+- Every connect/disconnect in the UI goes through home_screen
+  `_onVpnEnabledChanged` (the drawer switch, Settings > VPN, the
+  notification). The notification's Disconnect also works in the background,
+  where Flutter draws nothing: never wait there for a frame without forcing
+  one, and take pages away with `_newPages`, not by not drawing them.
+- Android 13+ shows no notification without a yes: `askForNotifications`
+  puts the question once, at the first VPN connect or terminal.
 - Pages and the tunnel (home_screen `_vpnPauseServerLoading`,
   `_directOnly`; `lib/vpn/stuck_pages.dart`): a page live WITHOUT the
   tunnel sends its requests over the phone's other network, where a PC

@@ -1,0 +1,134 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+
+/// Android's webviews without Android: a test plays what a page does.
+/// `InAppWebViewPlatform.instance = FakeWebPages()` puts it in place.
+class FakeWebPages extends InAppWebViewPlatform {
+  /// Every page ever made, the newest last.
+  final pages = <FakeWebPage>[];
+
+  /// The pages that are there now for [url], the newest last.
+  List<FakeWebPage> live(String url) => [
+    for (final p in pages)
+      if (!p.gone && p.url == url) p,
+  ];
+
+  @override
+  PlatformInAppWebViewWidget createPlatformInAppWebViewWidget(
+    PlatformInAppWebViewWidgetCreationParams params,
+  ) => _FakeWidget(params, this);
+}
+
+class _FakeWidget extends PlatformInAppWebViewWidget {
+  _FakeWidget(super.params, this.web) : super.implementation();
+
+  final FakeWebPages web;
+
+  @override
+  Widget build(BuildContext context) => _FakeBox(this);
+
+  @override
+  T controllerFromPlatform<T>(PlatformInAppWebViewController controller) =>
+      InAppWebViewController.fromPlatform(platform: controller) as T;
+
+  @override
+  void dispose() {}
+}
+
+/// Its state is new for each new page, like a real webview's.
+class _FakeBox extends StatefulWidget {
+  const _FakeBox(this.view);
+
+  final _FakeWidget view;
+
+  @override
+  State<_FakeBox> createState() => _FakeBoxState();
+}
+
+class _FakeBoxState extends State<_FakeBox> {
+  late final FakeWebPage page;
+
+  @override
+  void initState() {
+    super.initState();
+    page = FakeWebPage(widget.view);
+    widget.view.web.pages.add(page);
+    widget.view.params.onWebViewCreated?.call(page.controller);
+  }
+
+  @override
+  void didUpdateWidget(_FakeBox old) {
+    super.didUpdateWidget(old);
+    page._view = widget.view;
+  }
+
+  @override
+  void dispose() {
+    page.gone = true;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
+}
+
+class FakeWebPage extends PlatformInAppWebViewController {
+  // ignore: library_private_types_in_public_api
+  FakeWebPage(this._view)
+    : textZoom = _view.params.initialSettings!.textZoom!,
+      super.implementation(
+        const PlatformInAppWebViewControllerCreationParams(id: 1),
+      );
+
+  _FakeWidget _view;
+  bool gone = false;
+
+  /// The text size now, and every one it was given after its creation.
+  int textZoom;
+  final textZooms = <int>[];
+  final scripts = <String>[];
+
+  late final controller = _view.controllerFromPlatform<InAppWebViewController>(
+    this,
+  );
+
+  String get url => '${_view.params.initialUrlRequest!.url}';
+
+  /// The page has come.
+  void loads() {
+    final at = WebUri(url);
+    _view.params.onLoadStart?.call(controller, at);
+    _view.params.onLoadStop?.call(controller, at);
+  }
+
+  /// The page (or something in it, from [host]) asks for a login.
+  Future<HttpAuthResponse?> asksForLogin({required String host}) =>
+      _view.params.onReceivedHttpAuthRequest!(
+        controller,
+        HttpAuthenticationChallenge(
+          previousFailureCount: 0,
+          protectionSpace: URLProtectionSpace(host: host),
+        ),
+      );
+
+  @override
+  Future<void> setSettings({required InAppWebViewSettings settings}) async {
+    textZoom = settings.textZoom!;
+    textZooms.add(textZoom);
+  }
+
+  @override
+  Future<dynamic> evaluateJavascript({
+    required String source,
+    ContentWorld? contentWorld,
+  }) async {
+    scripts.add(source);
+    return null;
+  }
+
+  @override
+  void addJavaScriptHandler({
+    required String handlerName,
+    required JavaScriptHandlerCallback callback,
+  }) {}
+}

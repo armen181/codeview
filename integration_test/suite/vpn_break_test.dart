@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
@@ -33,9 +34,17 @@ void main() {
   testWidgets(
     'a short break keeps the tunnel and the page; a silent server is dialed '
     'anew',
-    timeout: const Timeout(Duration(minutes: 8)),
+    timeout: const Timeout(Duration(minutes: 10)),
     skip: control.isEmpty,
     (tester) async {
+      var restarts = 0;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('codeview/app'),
+        (call) async {
+          if (call.method == 'restart') restarts++;
+          return null;
+        },
+      );
       await ask('/open');
       final config = await ask('/config');
       final h = await DeviceHarness.boot(
@@ -53,6 +62,8 @@ void main() {
           await settings.setVpnConfig(config);
           await settings.setVpnName('test');
           await settings.setVpnEnabled(true);
+          // Android's question would lie over the page.
+          await settings.setNotificationsAsked();
         },
       );
       addTearDown(h.dispose);
@@ -82,7 +93,7 @@ void main() {
         const Duration(seconds: 60),
       );
       final tunnel = await tunnelInterface();
-      debugPrint('TUNNEL $tunnel');
+      debugPrint('TUNNEL $tunnel, online ${await phoneIsOnline()}');
       expect(tunnel, isNotEmpty);
       await tester.pump(const Duration(seconds: 4));
       final before = await count('pages');
@@ -120,6 +131,23 @@ void main() {
       expect(page.isFailed, isFalse);
       final now = await count('pages');
 
+      // A longer one, like a phone call without mobile data: the page asks
+      // on every second, and must not hang on that when it is over.
+      await ask('/close');
+      await tester.pump(const Duration(seconds: 45));
+      expect(pill(), 'VPN reconnects…');
+      final silent = await count('ticks');
+      await ask('/open');
+      final open = Stopwatch()..start();
+      await until(
+        () async => await count('ticks') > silent + 1,
+        const Duration(seconds: 40),
+      );
+      debugPrint('TICKS AGAIN after ${open.elapsed}');
+      expect(await tunnelInterface(), tunnel);
+      expect(await count('pages'), now, reason: 'not loaded anew');
+      expect(restarts, 0);
+
       // The server does not answer any more: 2 min later a new session.
       await ask('/close');
       await tester.pump(const Duration(seconds: 30));
@@ -131,10 +159,13 @@ void main() {
       );
       expect(find.byType(ServerWebView), findsNothing);
       await ask('/open');
+      // What the page asked before may hang in the webview; codeview then
+      // starts itself again (lib/vpn/stuck_pages.dart).
       await until(
-        () async => await count('pages') > now,
+        () async => await count('pages') > now || restarts > 0,
         const Duration(seconds: 90),
       );
+      debugPrint('NEW SESSION, restarts: $restarts');
       expect(await tunnelInterface(), isNotEmpty);
       expect(h.errors, isEmpty);
     },

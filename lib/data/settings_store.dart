@@ -48,6 +48,7 @@ class SettingsStore {
   static const String _aiThinkingKey = 'aiThinking';
   static const String _aiSecondButtonKey = 'aiSecondButton';
   static const String _keepScreenOnKey = 'keepScreenOn';
+  static const String _notificationsAskedKey = 'notificationsAsked';
   static const String _goProxyAdminUrlKey = 'goproxyAdminUrl';
   static const String _goProxyProxyUrlKey = 'goproxyProxyUrl';
   static const String _goProxyDeviceTokenKey = 'goproxyDeviceToken';
@@ -392,6 +393,12 @@ class SettingsStore {
   Future<bool> loadGestureHintSeen() => _loadBool(_gestureHintSeenKey);
 
   Future<void> setGestureHintSeen() => _saveBool(_gestureHintSeenKey, true);
+
+  /// Android's question about notifications was put (whatever the answer).
+  Future<bool> loadNotificationsAsked() => _loadBool(_notificationsAskedKey);
+
+  Future<void> setNotificationsAsked() =>
+      _saveBool(_notificationsAskedKey, true);
 
   /// The GoProxy connection (Settings > GoProxy). The device token is
   /// stored in plaintext like the AI key and VPN credentials — never log it.

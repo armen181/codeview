@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -163,6 +164,22 @@ void main() {
     await reconnect(tester);
     expect(web.pages, hasLength(1));
     expect(web.pages.single.connected, isTrue);
+  });
+
+  testWidgets('its notification needs a yes: asked for once', (tester) async {
+    var asked = 0;
+    const app = MethodChannel('codeview/app');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(app, (call) async {
+      if (call.method == 'askForNotifications') asked++;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(app, null));
+    await open(tester);
+    expect(asked, 1);
+    await tester.pumpWidget(const SizedBox());
+    await open(tester);
+    expect(asked, 1);
   });
 
   testWidgets('the keys are big enough for a finger', (tester) async {
