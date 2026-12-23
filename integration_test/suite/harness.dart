@@ -5,6 +5,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:codeview/data/server_store.dart';
+import 'package:codeview/data/settings_store.dart';
 import 'package:codeview/main.dart';
 import 'package:codeview/models/server.dart';
 
@@ -50,6 +51,8 @@ class DeviceHarness {
     if (clearPrefs) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.clear();
+      // The hint about the swipes would cover the page the tests tap.
+      await const SettingsStore().setGestureHintSeen();
     }
     await seedSettings?.call();
     final mock = await MockWebServer.start(

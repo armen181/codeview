@@ -20,12 +20,29 @@ _Analyzed: Aug 19, 2026 · Flutter 3.44.x · flutter_inappwebview 6.1.5 · axevp
       algorithm reject, ERR_ABORTED false-failure, double credential loads).
 - [x] **P1-5** Thin top loading bar driven by the active webview's progress.
 - [x] Debug overlay: CPU clamp, background pause, overlap guard.
-- [ ] P2 remaining: launcher icon/splash, release signing, server reorder,
-      IndexedStack memory cap, AI-edit cancel button, theme override.
+- [x] P2: server reorder, AI-edit cancel button, theme choice, launcher
+      icon, release signing. (The start screen is a plain light or dark
+      background; Android 12+ shows the icon on it.)
 
-Verification: `flutter analyze` clean · 250 unit/widget tests pass ·
-`flutter build apk --debug` OK. On-device: run `tool/run_device_suite.sh`
-(needs the device) — especially `server_switch_test.dart` for the feel.
+## Second round (Dec 2026)
+
+- [x] Switching pages: the next page is a picture that slides over the live
+      one; nothing is captured while a finger is down. (Replaces P0-1's
+      two-snapshot transition; the text about it below is history.)
+- [x] Memory: only the shown page and its two neighbours are loaded ahead.
+- [x] VPN: a running connect is not cut by the app itself, a refused
+      permission is reported, late "disconnected" events are ignored.
+- [x] Dictation: one session at a time, the text goes to the server it was
+      spoken to and is never lost, hands-free, recent dictations.
+- [x] AI editing: one key per provider, Claude and DeepSeek work as their
+      providers document it.
+- [x] Servers: online dots, address check, order, launcher shortcuts.
+- [x] Frame times of the page switch measured on the phone (AGENTS.md, "Frame
+      times").
+- [ ] Two cookie-login servers on one host share cookies (needs
+      inappwebview 7.x).
+
+The rest of this file is the analysis of August 2026, kept for its reasons.
 
 **Current health:** `flutter analyze` clean, 229/229 unit tests pass, on-device
 integration suite exists. The foundations are solid — the problems below are

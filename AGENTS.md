@@ -380,6 +380,20 @@ To leave the installed app and its settings alone, run in a copy next to it:
 `com.codeview.codeview.test`, which is removed again at the end. No
 `install_clean.sh` is needed then.
 
+Frame times (`switch_frames_test.dart`, standalone; ten swipes over three
+pages, needs a profile build):
+
+```bash
+CODEVIEW_APP_ID_SUFFIX=.test flutter drive --profile -d <device> \
+  --driver=test_driver/integration_test.dart \
+  --target=integration_test/suite/switch_frames_test.dart
+```
+
+On the phone (120 Hz, 8.3 ms a frame), Dec 2026: about 1150 frames, 99 % within
+3 ms (UI thread) and 5 ms (raster), 3 over 8.3 ms, none over 16.7 ms. The old
+two-snapshot transition measured the same (1 over 8.3 ms): what felt bad there
+was waiting for its pictures, not the drawing.
+
 `goproxy_live_test.dart` is standalone (not in `all_tests.dart`) and runs only
 in that copy: the GoProxy screens against a real GoProxy — a TEST one, never
 the one in use, because it changes routing. It needs accounts, a model
