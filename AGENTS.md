@@ -280,12 +280,18 @@ flutter build apk --debug
   `GpAccount`/`activeAccount` fall back to `quota` and the last used
   account. A routing exception is saved under the bare model name and
   always with `useOthers`; the rule `*` goes last. Import
-  (`goproxy_import.dart`): PCs whose opencode web UI is openable
+  (`goproxy_import.dart`): the user chooses first
+  (`ui/pc_import_sheet.dart`; `pcImportItems` = what a PC has, why not, and
+  what codeview has already; a new terminal starts without a tick), and an
+  item without a tick is left alone, never deleted. "Open" and "Open DSH"
+  import only that one; the admin password is asked after the choice, and
+  only when an item `needsWeb`. PCs whose opencode web UI is openable
   (confirmed, checked, online, `webUIHost` 0.0.0.0, `webUIOn`) become
   OpenCode servers `http://host:<webUIPort|49374>` with the web UI
   password (Basic auth user `opencode`); stable id `goproxy-<pcId>`, an
   existing server at that address is updated, never duplicated; a PC
-  whose DSH web UI runs also becomes a DSH server (see DSH servers). An
+  whose DSH web UI runs also becomes a DSH server (see DSH servers), and
+  its terminal one of type `terminal` (see Terminal servers). An
   action that restarts opencode or DSH on a PC goes through `_startJob`,
   which reads the PC's `work` first and asks: do it now, or `whenIdle` (the
   setups and `dsh-disconnect` cannot wait). `waitingJob` has its own card.
@@ -299,7 +305,7 @@ flutter build apk --debug
   no PC list to choose from) sends no MCP fields and leaves MCP as it is;
   "All PCs" is the default only for a DSH not connected yet, so "Set up
   again" never quietly re-grants access. A finished DSH setup or restart
-  re-imports the PCs. AI
+  updates what codeview has of that PC and adds nothing (`onRefreshPc`). AI
   editing via GoProxy: API user `codeview` (token regenerated if it
   exists), provider `goproxy`, endpoint = proxy URL. GoProxy writes unset
   times as year 1 — parsers treat that as null. Full web-UI parity lives
@@ -393,8 +399,25 @@ flutter build apk --debug
   the default for a PC added now): `http://<GoProxy>:<port>/pc/<id>/dsh/`,
   one port per PC. There the link comes from `…/dsh/open` (`gp_ticket`, good
   once, 60 s) and the cookie ends with codeview's web login, so a new one is
-  asked for by itself. `fetchDshLink` picks the way; "Open DSH" re-imports
-  when the PC changed from one to the other.
+  asked for by itself. `fetchDshLink` picks the way; "Open DSH" imports it
+  again when the PC changed from one to the other.
+- Terminal servers (`ServerType.terminal`, `goproxy/terminal_server.dart`):
+  id `goproxy-terminal-<pcId>`, name `<PC> · Terminal`, one per PC. All have
+  GoProxy's address, so they are matched by their id ONLY, never by address,
+  and `_urlOf` gives the address GoProxy has now. Their page is
+  `TerminalPage(inList: true)`, the same as GoProxy > PCs > Terminal:
+  - made when it is first shown, never ahead of time (GoProxy allows eight
+    shells); a page that is not shown never asks for the password;
+  - it stays connected while another server is shown, and goes on in the
+    PC's last kept shell (`_lastOfPc`) after codeview was closed;
+  - no dot, no address, no PC mode, no bookmark: GoProxy answering says
+    nothing about the PC;
+  - the zone of the swipe to another server begins above its keys;
+  - dictation is typed WITHOUT Enter, also with "send by itself" on, and line
+    breaks become spaces (`terminalText`, `cvInsert`): never let a dictated
+    command run by itself. No AI editing.
+  "Show as server" (`terminal-as-server`) hands the shell over
+  (`_handedOver`, `_startShells`): leaving that page must not end it.
 
 ## Releases (GitHub)
 

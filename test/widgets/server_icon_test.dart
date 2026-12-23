@@ -87,12 +87,14 @@ void main() {
     expect(find.bySemanticsLabel('DeepSeek Harness'), findsOneWidget);
   });
 
-  testWidgets('VS Code has its brackets, a browser page the globe', (
-    tester,
-  ) async {
+  testWidgets('VS Code has its brackets, a terminal its prompt, a browser page '
+      'the globe', (tester) async {
     await look(tester, _server(ServerType.vscode), const []);
     expect(find.byIcon(Icons.code_rounded), findsOneWidget);
     expect(find.bySemanticsLabel('VS Code'), findsOneWidget);
+    await look(tester, _server(ServerType.terminal), const []);
+    expect(find.byIcon(Icons.terminal_rounded), findsOneWidget);
+    expect(find.bySemanticsLabel('Terminal'), findsOneWidget);
     await look(tester, _server(ServerType.web, temporary: true), const []);
     expect(find.byIcon(Icons.public), findsOneWidget);
   });

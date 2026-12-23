@@ -37,8 +37,8 @@ phone (allow installing from your browser or file manager when Android asks).
   short flick is enough. codeview opens with the server you left.
 - Server types: **opencode** (HTTP Basic login, filled in automatically),
   **DSH** (DeepSeek Harness; signs in with DSH's login link, renewed through
-  GoProxy by itself), **VS Code / code-server** (password form login) and
-  plain web pages.
+  GoProxy by itself), **VS Code / code-server** (password form login),
+  **Terminal** (a shell on one of GoProxy's Remote PCs) and plain web pages.
 - The left menu lists the servers from the bottom up, near the thumb, each
   with the logo of its web UI (opencode, DeepSeek Harness, VS Code), its name
   and address; the ⋮ menu (or a long-press) edits, copies the address,
@@ -75,6 +75,8 @@ phone (allow installing from your browser or file manager when Android asks).
 - The text goes to the server it was spoken to, also when you switched
   meanwhile. When it cannot be inserted it is shown with "Insert as text" and
   "Copy"; **Dictated** in the menu has the last ten (until the app closes).
+- In a terminal the text is typed at the prompt. codeview never presses Enter
+  there, so you read a command before it runs.
 - Recognition is online (Google's speech service), works on any Android
   device, with your chosen languages. Long dictations are fine.
 
@@ -109,10 +111,14 @@ phone's keystore. Then:
 
 - the left menu shows GoProxy's health and the 5-hour and 7-day usage of the
   account that answers next;
-- your Remote PCs whose opencode web UI is on the network are added as
-  servers, with their password filled in, and each PC's DeepSeek Harness
-  (DSH) web UI next to it. DSH signs in by itself, and opens through GoProxy
-  when it answers only on the PC itself;
+- **Import to codeview** lists your Remote PCs, and you tick what becomes a
+  server: opencode (when its web UI is on the network, with its password
+  filled in), DeepSeek Harness (DSH) and a terminal. DSH signs in by itself,
+  and opens through GoProxy when it answers only on the PC itself. What you
+  do not tick stays as it is; an import never deletes a server;
+- a terminal in the server list stays connected while you look at other
+  servers, and goes on in the same session for 24 hours. **Show as server**
+  on an open terminal puts it there, too;
 - a PC's page sets up, updates, restarts or disconnects DSH, and gives DSH
   and opencode on the PC AI access to all your Remote PCs (MCP), PCs added
   later included. When the PC is working, codeview asks first: do it now, or
