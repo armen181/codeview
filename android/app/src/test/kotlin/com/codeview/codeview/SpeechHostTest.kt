@@ -200,6 +200,25 @@ class SpeechHostTest {
     }
 
     @Test
+    fun `it gets as long as after a release`() {
+        lost(1, byteArrayOf(1))("onError", "network")
+        main.advance(0)
+        host.retry(2) { clip, emit ->
+            SpeechSession(
+                recorder = SavedClip(clip),
+                api = FakeApi({ Thread.sleep(200); null }),
+                preview = false,
+                emit = { method, value -> if (value == "timeout") emit(method, value) },
+            )
+        }
+        sent.clear()
+        main.advance(SpeechHost.FINISH_MS - 1)
+        assertEquals(emptyList<String>(), sent)
+        main.advance(2)
+        assertEquals(listOf("onError#2(timeout)"), sent)
+    }
+
+    @Test
     fun `a new dictation, a cancel or the end of the page drops it`() {
         lost(1, byteArrayOf(1))("onError", "network")
         main.advance(0)
