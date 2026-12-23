@@ -243,4 +243,22 @@ void main() {
     await tester.pump();
     expect(taps, 2);
   });
+
+  testWidgets('nothing moves in a hidden dock', (tester) async {
+    Widget host({required bool hidden}) => MaterialApp(
+      home: Scaffold(
+        body: DockAutoHide(
+          hidden: hidden,
+          child: const AiSparkles(animate: true),
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(hidden: false));
+    expect(tester.hasRunningAnimations, isTrue);
+    await tester.pumpWidget(host(hidden: true));
+    await tester.pumpAndSettle(); // never settles while the sparkles move
+    await tester.pumpWidget(host(hidden: false));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.hasRunningAnimations, isTrue);
+  });
 }

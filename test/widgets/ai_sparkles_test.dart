@@ -12,6 +12,22 @@ void main() {
     expect(tester.hasRunningAnimations, isFalse);
   });
 
+  testWidgets('"Remove animations": a plain icon also while thinking', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MediaQuery(
+        data: MediaQueryData(disableAnimations: true),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: AiSparkles(animate: true),
+        ),
+      ),
+    );
+    expect(find.byIcon(Icons.auto_awesome), findsOneWidget);
+    expect(tester.hasRunningAnimations, isFalse);
+  });
+
   testWidgets('thinking: the sparkles animate until told to stop', (
     tester,
   ) async {

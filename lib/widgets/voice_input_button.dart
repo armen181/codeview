@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'package:codeview/speech/speech_controller.dart';
 import 'package:codeview/widgets/ai_sparkles.dart';
+import 'package:codeview/widgets/motion.dart';
 
 /// A press released sooner than this is a mis-tap: the PTT session is
 /// cancelled silently instead of ending (no "No speech detected").
@@ -42,7 +43,7 @@ class PttPointerLock {
 /// Drawn as a dock segment (no circle): transparent at rest so the dock's
 /// panel shows through; while listening a rounded pad fills with the
 /// accent colour and a soft glow pulses around it. Visual state follows
-/// the [controller]:
+/// the [controller], but only for a dictation started with this segment:
 ///
 /// - idle: neutral mic icon
 /// - listening: accent pad + pulsing glow
@@ -97,6 +98,9 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     vsync: this,
     duration: const Duration(milliseconds: 900),
   );
+  late final Animation<double> _glow = _pulse.drive(
+    Tween(begin: 0.35, end: 1.0).chain(CurveTween(curve: Curves.easeInOut)),
+  );
 
   /// The pointer currently holding the button. Press-and-hold must
   /// tolerate finger drift (a TapGestureRecognizer aborts the hold once
@@ -127,17 +131,34 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     // the parent does not rebuild this widget on every state change, so
     // listening here is what actually starts/stops the glow animation.
     widget.controller.addListener(_syncPulse);
-    _syncPulse();
+  }
+
+  /// The controller's state as far as it is about this segment.
+  VoiceInputState get _state {
+    final aiActive = widget.controller.activeMode == PttMode.aiEdit;
+    return aiActive == widget.ai
+        ? widget.controller.state
+        : VoiceInputState.idle;
   }
 
   void _syncPulse() {
-    if (widget.controller.state == VoiceInputState.listening) {
-      if (!_pulse.isAnimating) _pulse.repeat(reverse: true);
-    } else {
+    if (_state != VoiceInputState.listening) {
       _pulse
         ..stop()
         ..value = 0;
+    } else if (MediaQuery.disableAnimationsOf(context)) {
+      _pulse
+        ..stop()
+        ..value = 1;
+    } else if (!_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncPulse();
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -175,6 +196,16 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
       ? widget.onPressInterrupted ?? widget.controller.interrupt
       : widget.onPressCancel;
 
+  /// A tap by a screen reader, a switch or voice control: these cannot
+  /// hold a button, so one tap starts and the next one ends.
+  void _onAssistiveTap() {
+    if (_state == VoiceInputState.listening) {
+      widget.onPressEnd();
+    } else {
+      widget.onPressStart();
+    }
+  }
+
   @override
   void dispose() {
     _guard?.cancel();
@@ -190,92 +221,138 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     super.dispose();
   }
 
+  /// What a screen reader says; a double tap starts and ends a dictation.
+  String get _label => switch (_state) {
+    VoiceInputState.listening => 'Stop listening',
+    VoiceInputState.processing => 'Recognizing',
+    VoiceInputState.error => 'Dictation failed. Try again',
+    VoiceInputState.idle when widget.thinking => 'The AI is working',
+    VoiceInputState.idle => widget.ai ? 'Edit with AI by voice' : 'Dictate',
+  };
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final accent = widget.ai ? scheme.tertiary : scheme.error;
     final onAccent = widget.ai ? scheme.onTertiary : scheme.onError;
-    return AnimatedBuilder(
-      animation: Listenable.merge([widget.controller, _pulse]),
+    final change = motion(context, const Duration(milliseconds: 200));
+    final pad = (widget.height - 12).clamp(36.0, 48.0);
+    final corners = BorderRadius.circular(14);
+    return ListenableBuilder(
+      listenable: widget.controller,
       builder: (context, _) {
-        final state = widget.controller.state;
+        final state = _state;
         final listening = state == VoiceInputState.listening;
-        final errored = state == VoiceInputState.error;
-        final processing = state == VoiceInputState.processing;
-        final filled = listening || errored;
-        final pad = (widget.height - 12).clamp(36.0, 48.0);
-        return Listener(
-          key: Key(widget.ai ? 'ai-voice-input-button' : 'voice-input-button'),
-          behavior: HitTestBehavior.opaque,
-          onPointerDown: _onPointerDown,
-          onPointerUp: _onPointerUp,
-          onPointerCancel: _onPointerCancel,
-          child: SizedBox(
-            width: 60,
-            height: widget.height,
-            child: Center(
-              child: Container(
-                key: const Key('ptt-glow'),
-                width: 48,
-                height: pad,
-                decoration: BoxDecoration(
-                  color: filled ? accent : Colors.transparent,
-                  borderRadius: BorderRadius.circular(14),
-                  boxShadow: listening
-                      ? [
-                          BoxShadow(
-                            color: accent.withValues(alpha: 0.55),
-                            blurRadius: 6 + 14 * _pulse.value,
-                            spreadRadius: 1 + 2 * _pulse.value,
-                          ),
-                        ]
-                      : null,
-                ),
+        final filled = listening || state == VoiceInputState.error;
+        return Semantics(
+          container: true,
+          button: true,
+          label: _label,
+          onTap: _onAssistiveTap,
+          excludeSemantics: true,
+          child: Listener(
+            key: Key(
+              widget.ai ? 'ai-voice-input-button' : 'voice-input-button',
+            ),
+            behavior: HitTestBehavior.opaque,
+            onPointerDown: _onPointerDown,
+            onPointerUp: _onPointerUp,
+            onPointerCancel: _onPointerCancel,
+            child: SizedBox(
+              width: 60,
+              height: widget.height,
+              child: Stack(
                 alignment: Alignment.center,
-                child: processing
-                    ? SizedBox(
-                        width: 22,
-                        height: 22,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                          color: accent,
+                children: [
+                  // The glow is drawn once; only its opacity moves.
+                  AnimatedOpacity(
+                    opacity: listening ? 1 : 0,
+                    duration: change,
+                    child: FadeTransition(
+                      key: const Key('ptt-glow'),
+                      opacity: _glow,
+                      child: RepaintBoundary(
+                        child: Container(
+                          width: 48,
+                          height: pad,
+                          decoration: BoxDecoration(
+                            borderRadius: corners,
+                            boxShadow: [
+                              BoxShadow(
+                                color: accent.withValues(alpha: 0.55),
+                                blurRadius: 18,
+                                spreadRadius: 3,
+                              ),
+                            ],
+                          ),
                         ),
-                      )
-                    : AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 260),
-                        switchInCurve: Curves.easeOutBack,
-                        transitionBuilder: (child, animation) =>
-                            ScaleTransition(
-                              scale: animation,
-                              child: FadeTransition(
-                                opacity: animation,
-                                child: child,
-                              ),
-                            ),
-                        child: widget.thinking
-                            ? const AiSparkles(
-                                key: ValueKey('thinking'),
-                                size: 24,
-                                animate: true,
-                              )
-                            : widget.ai
-                            ? AiSparkles(
-                                key: const ValueKey('ai'),
-                                size: 26,
-                                color: filled ? onAccent : scheme.tertiary,
-                              )
-                            : Icon(
-                                Icons.mic,
-                                key: const ValueKey('mic'),
-                                size: 26,
-                                color: filled ? onAccent : scheme.onSurface,
-                              ),
                       ),
+                    ),
+                  ),
+                  AnimatedContainer(
+                    key: const Key('ptt-pad'),
+                    duration: change,
+                    curve: Curves.easeOut,
+                    width: 48,
+                    height: pad,
+                    decoration: BoxDecoration(
+                      color: filled ? accent : accent.withValues(alpha: 0),
+                      borderRadius: corners,
+                    ),
+                    alignment: Alignment.center,
+                    child: AnimatedSwitcher(
+                      duration: change,
+                      switchInCurve: Curves.easeOutBack,
+                      transitionBuilder: (child, animation) => ScaleTransition(
+                        scale: animation,
+                        child: FadeTransition(opacity: animation, child: child),
+                      ),
+                      child: _glyph(state, accent, onAccent, scheme),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
         );
       },
     );
+  }
+
+  Widget _glyph(
+    VoiceInputState state,
+    Color accent,
+    Color onAccent,
+    ColorScheme scheme,
+  ) {
+    final filled =
+        state == VoiceInputState.listening || state == VoiceInputState.error;
+    if (state == VoiceInputState.processing) {
+      return SizedBox(
+        key: const ValueKey('busy'),
+        width: 22,
+        height: 22,
+        child: CircularProgressIndicator(strokeWidth: 2.5, color: accent),
+      );
+    }
+    if (widget.thinking) {
+      return const AiSparkles(
+        key: ValueKey('thinking'),
+        size: 24,
+        animate: true,
+      );
+    }
+    return widget.ai
+        ? AiSparkles(
+            key: const ValueKey('ai'),
+            size: 26,
+            color: filled ? onAccent : scheme.tertiary,
+          )
+        : Icon(
+            Icons.mic,
+            key: const ValueKey('mic'),
+            size: 26,
+            color: filled ? onAccent : scheme.onSurface,
+          );
   }
 }

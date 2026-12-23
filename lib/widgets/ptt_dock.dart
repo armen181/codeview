@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:codeview/speech/speech_controller.dart';
+import 'package:codeview/widgets/motion.dart';
 import 'package:codeview/widgets/voice_input_button.dart';
 
 /// The push-to-talk dock on the right edge of OpenCode pages: one rounded
@@ -139,7 +140,8 @@ class _DockDivider extends StatelessWidget {
 
 /// Slides the PTT dock (and what belongs to it) off to the right and fades
 /// it out while [hidden] — e.g. an opencode bottom sheet is open — and
-/// brings it back after. Touches pass through while it is hidden.
+/// brings it back after. While it is hidden, touches pass through and the
+/// animations inside stand still (they would cost battery for nothing).
 class DockAutoHide extends StatelessWidget {
   const DockAutoHide({super.key, required this.hidden, required this.child});
 
@@ -151,12 +153,12 @@ class DockAutoHide extends StatelessWidget {
     ignoring: hidden,
     child: AnimatedSlide(
       offset: hidden ? const Offset(1.3, 0) : Offset.zero,
-      duration: const Duration(milliseconds: 240),
+      duration: motion(context, const Duration(milliseconds: 240)),
       curve: hidden ? Curves.easeInCubic : Curves.easeOutBack,
       child: AnimatedOpacity(
         opacity: hidden ? 0 : 1,
-        duration: const Duration(milliseconds: 200),
-        child: child,
+        duration: motion(context, const Duration(milliseconds: 200)),
+        child: TickerMode(enabled: !hidden, child: child),
       ),
     ),
   );

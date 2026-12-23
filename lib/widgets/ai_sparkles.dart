@@ -5,7 +5,8 @@ import 'package:flutter/material.dart';
 /// The AI mark (sparkles). At rest a plain icon; with [animate] it
 /// "thinks": the sparkles sway and breathe, a colour sweep runs through
 /// them (tertiary → primary → white) and a soft glow pulses behind —
-/// readable at a glance as "the AI is working".
+/// readable at a glance as "the AI is working". With Android's "Remove
+/// animations" it stays a plain icon.
 class AiSparkles extends StatefulWidget {
   const AiSparkles({
     super.key,
@@ -33,9 +34,12 @@ class _AiSparklesState extends State<AiSparkles>
     duration: const Duration(milliseconds: 1600),
   );
 
+  bool _still = false;
+
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _still = MediaQuery.disableAnimationsOf(context);
     _sync();
   }
 
@@ -46,7 +50,7 @@ class _AiSparklesState extends State<AiSparkles>
   }
 
   void _sync() {
-    if (widget.animate) {
+    if (widget.animate && !_still) {
       if (!_t.isAnimating) _t.repeat();
     } else {
       _t
@@ -65,12 +69,33 @@ class _AiSparklesState extends State<AiSparkles>
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final rest = widget.color ?? scheme.tertiary;
-    if (!widget.animate) {
+    if (!widget.animate || _still) {
       return Icon(Icons.auto_awesome, size: widget.size, color: rest);
     }
+    // Drawn once, then only faded and scaled.
+    final glow = RepaintBoundary(
+      child: Container(
+        width: widget.size * 0.9,
+        height: widget.size * 0.9,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: scheme.tertiary.withValues(alpha: 0.5),
+              blurRadius: widget.size * 0.7,
+            ),
+          ],
+        ),
+      ),
+    );
+    return RepaintBoundary(child: _thinking(scheme, glow));
+  }
+
+  Widget _thinking(ColorScheme scheme, Widget glow) {
     return AnimatedBuilder(
       animation: _t,
-      builder: (context, _) {
+      child: glow,
+      builder: (context, glow) {
         final phase = _t.value * 2 * math.pi;
         final pulse = 0.5 - 0.5 * math.cos(phase); // 0..1..0
         return SizedBox(
@@ -80,21 +105,9 @@ class _AiSparklesState extends State<AiSparkles>
             alignment: Alignment.center,
             children: [
               // Soft breathing glow.
-              Container(
-                width: widget.size * 0.9,
-                height: widget.size * 0.9,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: scheme.tertiary.withValues(
-                        alpha: 0.20 + 0.30 * pulse,
-                      ),
-                      blurRadius: widget.size * (0.4 + 0.5 * pulse),
-                      spreadRadius: widget.size * 0.05 * pulse,
-                    ),
-                  ],
-                ),
+              Opacity(
+                opacity: 0.4 + 0.6 * pulse,
+                child: Transform.scale(scale: 0.85 + 0.25 * pulse, child: glow),
               ),
               Transform.rotate(
                 angle: math.sin(phase) * 0.18,

@@ -38,6 +38,13 @@ class AiBubbleController extends ChangeNotifier {
   /// How long a toast stays before the bubble collapses into the dock.
   final Duration toastDuration;
 
+  /// Set by the bubble when a screen reader (or a switch) is in use: Undo
+  /// is hard to reach in a few seconds then.
+  bool slowReader = false;
+
+  /// [toastDuration], or longer for a [slowReader].
+  Duration get toastTime => slowReader ? toastDuration * 6 : toastDuration;
+
   /// How long the pill waits after an analysis for the card/toast to
   /// replace it in place (a morph) before folding away on its own.
   static const Duration handoff = Duration(milliseconds: 400);
@@ -174,7 +181,7 @@ class AiBubbleController extends ChangeNotifier {
       onInsert: onInsert,
     );
     _set(AiBubbleKind.toast);
-    _toastTimer = Timer(toastDuration, () {
+    _toastTimer = Timer(toastTime, () {
       if (_kind == AiBubbleKind.toast) _set(AiBubbleKind.hidden);
     });
   }

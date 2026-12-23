@@ -6,8 +6,12 @@ import 'package:codeview/ai/ai_bubble_controller.dart';
 import 'package:codeview/ai/text_diff.dart';
 import 'package:codeview/ai/voice_edit_flow.dart';
 import 'package:codeview/widgets/ai_sparkles.dart';
+import 'package:codeview/widgets/motion.dart';
 
-const Duration _morph = Duration(milliseconds: 320);
+const Duration _morph = Duration(milliseconds: 240);
+
+/// A card's text scrolls beyond this, so that the page stays visible.
+const double _maxCardText = 240;
 
 final ButtonStyle _compact = TextButton.styleFrom(
   visualDensity: VisualDensity.compact,
@@ -23,6 +27,10 @@ final ButtonStyle _compact = TextButton.styleFrom(
 /// card (answer chips) and the toast (Undo + a shrinking countdown bar) —
 /// by animating its size from the same corner while the content
 /// cross-fades. A small tail points at the dock.
+///
+/// It is never taller than the room it gets (landscape, keyboard, large
+/// text): the text of a card scrolls, its buttons stay. In a [Stack], give
+/// it both `top` and `bottom`; without a height it goes by the screen.
 class AiBubble extends StatelessWidget {
   const AiBubble({
     super.key,
@@ -42,8 +50,32 @@ class AiBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: controller,
+    controller.slowReader = MediaQuery.accessibleNavigationOf(context);
+    return LayoutBuilder(
+      builder: (context, constraints) => Align(
+        alignment: Alignment.bottomRight,
+        child: _bubble(
+          context,
+          constraints.hasBoundedHeight
+              ? constraints.maxHeight
+              : _roomOnScreen(context),
+        ),
+      ),
+    );
+  }
+
+  /// The free height above the dock's place (a fifth of the screen from the
+  /// bottom), for a caller that sets no limit.
+  static double _roomOnScreen(BuildContext context) =>
+      MediaQuery.sizeOf(context).height * 0.8 -
+      MediaQuery.paddingOf(context).top -
+      8;
+
+  Widget _bubble(BuildContext context, double maxHeight) {
+    final morph = motion(context, _morph);
+    final fade = motion(context, const Duration(milliseconds: 220));
+    return ListenableBuilder(
+      listenable: controller,
       builder: (context, _) {
         final kind = controller.kind;
         final visible = kind != AiBubbleKind.hidden;
@@ -73,7 +105,7 @@ class AiBubble extends StatelessWidget {
           AiBubbleKind.toast => _ToastBody(
             key: ValueKey(controller.toast),
             toast: controller.toast!,
-            duration: controller.toastDuration,
+            duration: controller.toastTime,
           ),
         };
         return IgnorePointer(
@@ -81,37 +113,24 @@ class AiBubble extends StatelessWidget {
           child: AnimatedOpacity(
             key: const Key('ai-bubble'),
             opacity: visible ? 1 : 0,
-            duration: const Duration(milliseconds: 220),
+            duration: fade,
             child: AnimatedScale(
               scale: visible ? 1 : 0.6,
               alignment: Alignment.bottomRight,
-              duration: _morph,
+              duration: morph,
               curve: visible ? Curves.easeOutBack : Curves.easeInCubic,
               child: _Shell(
                 maxWidth: maxWidth,
-                child: AnimatedSize(
-                  duration: _morph,
-                  curve: Curves.easeOutCubic,
-                  alignment: Alignment.bottomRight,
-                  child: AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 240),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) => FadeTransition(
-                      opacity: animation,
-                      child: ScaleTransition(
+                maxHeight: maxHeight,
+                // AnimatedSize cannot take "no time at all".
+                child: morph == Duration.zero
+                    ? _content(fade, content)
+                    : AnimatedSize(
+                        duration: morph,
+                        curve: Curves.easeOutCubic,
                         alignment: Alignment.bottomRight,
-                        scale: Tween(begin: 0.92, end: 1.0).animate(animation),
-                        child: child,
+                        child: _content(fade, content),
                       ),
-                    ),
-                    layoutBuilder: (current, previous) => Stack(
-                      alignment: Alignment.bottomRight,
-                      children: [...previous, ?current],
-                    ),
-                    child: content,
-                  ),
-                ),
               ),
             ),
           ),
@@ -119,13 +138,37 @@ class AiBubble extends StatelessWidget {
       },
     );
   }
+
+  static Widget _content(Duration fade, Widget content) => AnimatedSwitcher(
+    duration: fade,
+    switchInCurve: Curves.easeOutCubic,
+    switchOutCurve: Curves.easeInCubic,
+    transitionBuilder: (child, animation) => FadeTransition(
+      opacity: animation,
+      child: ScaleTransition(
+        alignment: Alignment.bottomRight,
+        scale: Tween(begin: 0.92, end: 1.0).animate(animation),
+        child: child,
+      ),
+    ),
+    layoutBuilder: (current, previous) => Stack(
+      alignment: Alignment.bottomRight,
+      children: [...previous, ?current],
+    ),
+    child: content,
+  );
 }
 
 /// Rounded translucent surface (dock-like) with a tail pointing right.
 class _Shell extends StatelessWidget {
-  const _Shell({required this.maxWidth, required this.child});
+  const _Shell({
+    required this.maxWidth,
+    required this.maxHeight,
+    required this.child,
+  });
 
   final double maxWidth;
+  final double maxHeight;
   final Widget child;
 
   @override
@@ -138,7 +181,10 @@ class _Shell extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: maxWidth - 8),
+          constraints: BoxConstraints(
+            maxWidth: maxWidth - 8,
+            maxHeight: maxHeight,
+          ),
           child: Container(
             padding: const EdgeInsets.fromLTRB(14, 10, 12, 10),
             decoration: BoxDecoration(
@@ -239,7 +285,10 @@ class _ThinkingPillState extends State<_ThinkingPill> {
       onTap: widget.onCancel,
       child: Semantics(
         button: true,
-        label: 'AI is thinking, tap to cancel',
+        liveRegion: true,
+        label: 'The AI is thinking. Cancel',
+        // The seconds would be read out one by one.
+        excludeSemantics: true,
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -281,7 +330,17 @@ class _ShimmerState extends State<_Shimmer>
   late final AnimationController _t = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1400),
-  )..repeat();
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _t.stop();
+    } else if (!_t.isAnimating) {
+      _t.repeat();
+    }
+  }
 
   @override
   void dispose() {
@@ -291,7 +350,12 @@ class _ShimmerState extends State<_Shimmer>
 
   @override
   Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context)) return widget.child;
     final scheme = Theme.of(context).colorScheme;
+    return RepaintBoundary(child: _sweep(scheme));
+  }
+
+  Widget _sweep(ColorScheme scheme) {
     return AnimatedBuilder(
       animation: _t,
       builder: (context, child) => ShaderMask(
@@ -338,93 +402,69 @@ class _ProposalCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final outcome = preview.outcome;
     final risk = preview.risk;
     final summary = outcome.summary.isNotEmpty
         ? outcome.summary
         : 'Proposed change';
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            const AiSparkles(size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                summary,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        ),
+    return _Card(
+      title: summary,
+      hint: 'Hold the mic to refine',
+      content: [
         if (risk != null && !risk.light)
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: _ReasonChip(risk.reason),
           ),
         const SizedBox(height: 10),
-        ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 150),
-          child: SingleChildScrollView(
-            child: _DiffText(
-              key: const Key('ai-card-diff'),
-              before: preview.existingText,
-              after: outcome.result,
+        _DiffText(
+          key: const Key('ai-card-diff'),
+          before: preview.existingText,
+          after: outcome.result,
+        ),
+      ],
+      actions: Row(
+        children: [
+          Flexible(
+            child: TextButton(
+              key: const Key('ai-card-keep'),
+              style: _compact,
+              onPressed: () => onDecide(const AiEditCancel()),
+              child: const Text(
+                'Keep mine',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
           ),
-        ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Flexible(
-              child: TextButton(
-                key: const Key('ai-card-keep'),
-                style: _compact,
-                onPressed: () => onDecide(const AiEditCancel()),
-                child: const Text(
-                  'Keep mine',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
+          const Spacer(),
+          PopupMenuButton<String>(
+            key: const Key('ai-card-more'),
+            icon: const Icon(Icons.more_horiz_rounded),
+            iconSize: 20,
+            padding: EdgeInsets.zero,
+            tooltip: 'More',
+            onSelected: (value) {
+              if (value == 'retry') onDecide(const AiEditRetry());
+              if (value == 'edit') onEditManually?.call(preview);
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(value: 'retry', child: Text('Retry')),
+              PopupMenuItem(value: 'edit', child: Text('Edit manually')),
+            ],
+          ),
+          const SizedBox(width: 2),
+          FilledButton(
+            key: const Key('ai-card-apply'),
+            style: FilledButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
             ),
-            const Spacer(),
-            PopupMenuButton<String>(
-              key: const Key('ai-card-more'),
-              icon: const Icon(Icons.more_horiz_rounded),
-              iconSize: 20,
-              padding: EdgeInsets.zero,
-              tooltip: 'More',
-              onSelected: (value) {
-                if (value == 'retry') onDecide(const AiEditRetry());
-                if (value == 'edit') onEditManually?.call(preview);
-              },
-              itemBuilder: (context) => const [
-                PopupMenuItem(value: 'retry', child: Text('Retry')),
-                PopupMenuItem(value: 'edit', child: Text('Edit manually')),
-              ],
-            ),
-            const SizedBox(width: 2),
-            FilledButton(
-              key: const Key('ai-card-apply'),
-              style: FilledButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-              ),
-              onPressed: () => onDecide(AiEditApply(outcome.result)),
-              child: const Text('Apply'),
-            ),
-          ],
-        ),
-        const _VoiceHint('Hold the mic to refine'),
-      ],
+            onPressed: () => onDecide(AiEditApply(outcome.result)),
+            child: const Text('Apply'),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -445,27 +485,10 @@ class _QuestionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final outcome = preview.outcome;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const AiSparkles(size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                outcome.question ?? '',
-                style: theme.textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ],
-        ),
+    return _Card(
+      title: outcome.question ?? '',
+      content: [
         if (outcome.options.isNotEmpty) ...[
           const SizedBox(height: 10),
           Wrap(
@@ -477,7 +500,12 @@ class _QuestionCard extends StatelessWidget {
                   index: i,
                   child: ActionChip(
                     key: Key('ai-card-option-${outcome.options[i]}'),
-                    label: Text(outcome.options[i]),
+                    // A chip shows one line unless told otherwise.
+                    label: Text(
+                      outcome.options[i],
+                      softWrap: true,
+                      maxLines: 6,
+                    ),
                     onPressed: () =>
                         onDecide(AiEditClarifyAnswer(outcome.options[i])),
                   ),
@@ -485,27 +513,89 @@ class _QuestionCard extends StatelessWidget {
             ],
           ),
         ],
-        const SizedBox(height: 6),
-        Row(
-          children: [
-            const Expanded(child: _VoiceHint('or hold the mic to answer')),
-            IconButton(
-              key: const Key('ai-card-type'),
-              tooltip: 'Type an answer',
-              icon: const Icon(Icons.keyboard_alt_outlined, size: 20),
-              onPressed: () => onEditManually?.call(preview),
-            ),
-            TextButton(
-              key: const Key('ai-card-cancel'),
-              style: _compact,
-              onPressed: () => onDecide(const AiEditCancel()),
-              child: const Text('Cancel'),
-            ),
-          ],
-        ),
       ],
+      actions: Row(
+        children: [
+          const Expanded(child: _VoiceHint('or hold the mic to answer')),
+          IconButton(
+            key: const Key('ai-card-type'),
+            tooltip: 'Type an answer',
+            icon: const Icon(Icons.keyboard_alt_outlined, size: 20),
+            onPressed: () => onEditManually?.call(preview),
+          ),
+          TextButton(
+            key: const Key('ai-card-cancel'),
+            style: _compact,
+            onPressed: () => onDecide(const AiEditCancel()),
+            child: const Text('Cancel'),
+          ),
+        ],
+      ),
     );
   }
+}
+
+/// What both cards share: a title and [content] that scroll together when
+/// there is little room, above [actions] that always stay visible.
+class _Card extends StatelessWidget {
+  const _Card({
+    required this.title,
+    required this.content,
+    required this.actions,
+    this.hint,
+  });
+
+  final String title;
+  final List<Widget> content;
+  final Widget actions;
+
+  /// Left out when there is little room.
+  final String? hint;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: _maxCardText),
+            child: SingleChildScrollView(
+              key: const Key('ai-card-scroll'),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Semantics(
+                    liveRegion: true,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const AiSparkles(size: 18),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            title,
+                            style: Theme.of(context).textTheme.titleSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  ...content,
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        actions,
+        if (hint != null && constraints.maxHeight > 200) _VoiceHint(hint!),
+      ],
+    ),
+  );
 }
 
 /// "✓ Fixed 2 typos  Undo" with a thin bar shrinking to zero over the
@@ -538,11 +628,14 @@ class _ToastBody extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Flexible(
-                child: Text(
-                  toast.message,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelLarge,
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    toast.message,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge,
+                  ),
                 ),
               ),
               if (toast.onUndo != null) ...[
@@ -721,7 +814,10 @@ class _StaggerIn extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TweenAnimationBuilder<double>(
     tween: Tween(begin: 0, end: 1),
-    duration: Duration(milliseconds: 220 + 70 * index),
+    duration: motion(
+      context,
+      Duration(milliseconds: 180 + 40 * index.clamp(0, 5)),
+    ),
     curve: Curves.easeOutCubic,
     builder: (context, value, child) => Opacity(
       opacity: value,
