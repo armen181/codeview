@@ -9,6 +9,7 @@ import 'package:codeview/goproxy/goproxy_connection.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_screen.dart';
+import 'package:codeview/goproxy/ui/pc_pages.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/screens/home_screen.dart';
 import 'package:codeview/widgets/webview_controls.dart';
@@ -57,6 +58,16 @@ class _FakeGoProxy extends GoProxyClient {
   @override
   Future<String?> webUiPassword(String id, {String? adminPassword}) async =>
       'web-ui-pw';
+
+  @override
+  Future<GpMachineDetail> machine(String id) async => GpMachineDetail(
+    machine: (await machines()).first,
+    activity: const [],
+    headerTimeoutEffectiveSec: 0,
+  );
+
+  @override
+  Future<List<GpUser>> users() async => const [];
 
   @override
   Future<List<GpMachine>> machines() async => GpMachine.listFromJson({
@@ -198,6 +209,37 @@ void main() {
 
     expect(find.byType(GoProxyScreen), findsNothing);
     // The PC's server is now the visible one.
+    final stack = tester.widget<IndexedStack>(find.byType(IndexedStack).first);
+    expect(stack.index, 1);
+  });
+
+  testWidgets('Open web UI on a PC\'s own page leaves every GoProxy page', (
+    tester,
+  ) async {
+    await pumpHome(
+      tester,
+      servers: const [
+        Server(id: 'a', name: 'A', url: 'http://a:1'),
+        Server(
+          id: 'goproxy-m1',
+          name: 'Office PC',
+          url: 'http://192.168.1.30:49374',
+          password: 'p',
+        ),
+      ],
+    );
+    await _openDrawer(tester);
+    await tester.tap(find.byKey(const Key('goproxy-drawer-row')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('PCs').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('goproxy-pc-m1')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open web UI'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PcPage), findsNothing);
+    expect(find.byType(GoProxyScreen), findsNothing);
     final stack = tester.widget<IndexedStack>(find.byType(IndexedStack).first);
     expect(stack.index, 1);
   });

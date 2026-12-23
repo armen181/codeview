@@ -1846,7 +1846,8 @@ class _HomeScreenState extends State<HomeScreen>
       index = _serverIndexForPc(machine);
       if (index < 0) return;
     }
-    if (context.mounted) Navigator.of(context).pop();
+    if (!context.mounted) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
     if (mounted) await _animatedSwitchTo(index);
   }
 
