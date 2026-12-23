@@ -175,14 +175,19 @@ void main() {
       tester,
     ) async {
       await home(tester, [a.copyWith(password: 'mine')]);
-      final answer = web
-          .live(a.url)
-          .single
-          .asksForLogin(host: 'pictures.example');
+      final page = web.live(a.url).single;
+      final answer = page.asksForLogin(host: 'pictures.example');
       await tester.pumpAndSettle();
       await signIn(tester, 'theirs');
       expect((await answer)!.password, 'theirs');
       expect((await store.load()).single.password, 'mine');
+
+      // It was the wrong one: asked again, not answered with it for ever.
+      final again = page.asksForLogin(host: 'pictures.example');
+      await tester.pumpAndSettle();
+      expect(dialog, findsOneWidget);
+      await signIn(tester, 'better');
+      expect((await again)!.password, 'better');
     });
 
     testWidgets('left open ends with its page', (tester) async {
@@ -214,25 +219,20 @@ void main() {
     expect(crypto('http://site.example/'), isFalse);
   });
 
-  testWidgets('a hasty second tap on a server leaves codeview on the screen', (
+  // A finger catches the closing menu again, which makes its second tap
+  // harmless; TalkBack taps without one.
+  testWidgets('a second tap with TalkBack leaves codeview on the screen', (
     tester,
   ) async {
     await home(tester, [a, b]);
     tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
-    for (var wait = 10; wait <= 240; wait += 10) {
-      tester
-          .stateList<ScaffoldState>(find.byType(Scaffold))
-          .firstWhere((s) => s.hasDrawer)
-          .openDrawer();
-      await tester.pumpAndSettle();
-      final row = find.byKey(const Key('server-row-b'));
-      final at = tester.getTopLeft(row) + const Offset(24, 24);
-      await tester.tapAt(at);
-      await tester.pump();
-      await tester.pump(Duration(milliseconds: wait));
-      await tester.tapAt(at);
-      await tester.pumpAndSettle();
-      expect(find.byType(HomeScreen), findsOneWidget, reason: '$wait ms');
-    }
+    await openMenu(tester);
+    final row = find.semantics.byLabel(RegExp('Beta'));
+    tester.semantics.tap(row);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    tester.semantics.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.byType(HomeScreen), findsOneWidget);
   });
 }

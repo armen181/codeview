@@ -111,6 +111,7 @@ void main() {
     expect(find.byKey(const Key('dictation-offer-copy')), findsNothing);
     // The only way to it: it stays longer than the others.
     await tester.pump(const Duration(seconds: 30));
+    await tester.pumpAndSettle(); // its way out, if it had begun
     await tester.tap(find.byKey(const Key('dictation-offer-retry')));
     await tester.pumpAndSettle();
     expect(retries, 1);
