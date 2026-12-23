@@ -40,11 +40,29 @@ class MainActivity : FlutterActivity() {
     private val openVpnPickRequestCode = 5521
 
     private var speechChannelRef: MethodChannel? = null
-    private var speechClient: GoogleSpeechClient? = null
     private var speechPendingPermissionResult: MethodChannel.Result? = null
-    private val speechMainHandler = Handler(Looper.getMainLooper())
-    private var speechWatchdog: Runnable? = null
-    private var speechSessionDone = true
+    private val speech by lazy {
+        val handler = Handler(Looper.getMainLooper())
+        SpeechHost(
+            main = object : MainThread {
+                override fun post(task: Runnable) {
+                    handler.post(task)
+                }
+
+                override fun postDelayed(task: Runnable, delayMs: Long) {
+                    handler.postDelayed(task, delayMs)
+                }
+
+                override fun remove(task: Runnable) = handler.removeCallbacks(task)
+            },
+            send = { method, session, value ->
+                speechChannelRef?.invokeMethod(
+                    method, mapOf("session" to session, "value" to value),
+                )
+            },
+            restoreKeyboard = ::restoreSoftInputMode,
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,6 +111,9 @@ class MainActivity : FlutterActivity() {
             VpnNotificationActions.dartChannel = null
         }
         vpnNotificationDart = null
+        // A dictation must not outlive the page that shows it.
+        speech.dispose()
+        speechChannelRef = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
@@ -188,11 +209,12 @@ class MainActivity : FlutterActivity() {
             }
 
         // Push-to-talk speech recognition, ONLINE ONLY, via Google's free
-        // speech endpoints (GoogleSpeechClient) — no dependency on the
+        // speech endpoint (GoogleSpeechApi) — no dependency on the
         // device's recognition service, so it works on any Android
         // device with internet. Dart drives the session via start/stop/
-        // done; results and errors stream back as events on the same
-        // channel (onListening/onPartial/onResult/onError).
+        // cancel/done; results and errors stream back as events on the same
+        // channel (onListening/onPartial/onResult/onError), each with the
+        // id of its session.
         speechChannelRef = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             speechChannel,
@@ -205,11 +227,18 @@ class MainActivity : FlutterActivity() {
                     // in Dart (the endpoint supports any BCP-47 tag).
                     "supportedLanguages" -> result.success(emptyMap<String, String>())
                     "start" -> startSpeech(
-                        call.argument<List<String>>("languages") ?: emptyList(),
-                        result,
+                        session = call.argument<Int>("session") ?: 0,
+                        languages = call.argument<List<String>>("languages") ?: emptyList(),
+                        preview = call.argument<Boolean>("preview") ?: true,
+                        result = result,
                     )
                     "stop" -> {
-                        stopSpeech()
+                        speech.stop(call.argument<Int>("session"))
+                        result.success(null)
+                    }
+                    // Nothing is sent and no event follows.
+                    "cancel" -> {
+                        speech.cancel(call.argument<Int>("session"))
                         result.success(null)
                     }
                     "playClick" -> {
@@ -280,6 +309,7 @@ class MainActivity : FlutterActivity() {
             result.success(true)
             return
         }
+        speechPendingPermissionResult?.success(false) // an older question
         speechPendingPermissionResult = result
         ActivityCompat.requestPermissions(
             this,
@@ -303,7 +333,9 @@ class MainActivity : FlutterActivity() {
     // ---- Speech session --------------------------------------------------
 
     private fun startSpeech(
+        session: Int,
         languages: List<String>,
+        preview: Boolean,
         result: MethodChannel.Result,
     ) {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
@@ -323,83 +355,19 @@ class MainActivity : FlutterActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.hide(WindowInsets.Type.ime())
         }
-
-        speechSessionDone = false
-        rearmSpeechWatchdog()
-
-        val client = GoogleSpeechClient(
-            emitEvent = { method, argument ->
-                // Events arrive from the client's worker threads — deliver
-                // on the main thread, like the old recognizer did.
-                speechMainHandler.post {
-                    when (method) {
-                        "onResult", "onError" -> {
-                            if (!speechSessionDone) {
-                                speechSessionDone = true
-                                speechWatchdog?.let(speechMainHandler::removeCallbacks)
-                                speechWatchdog = null
-                                speechClient = null
-                                if (method == "onResult") {
-                                    // Keyboard stays suppressed until Dart
-                                    // calls 'done' after inserting the text.
-                                    finishSpeech(restoreKeyboard = false)
-                                } else {
-                                    finishSpeech(restoreKeyboard = true)
-                                }
-                            }
-                        }
-                    }
-                    speechChannelRef?.invokeMethod(method, argument)
-                }
-            },
-            onHeartbeat = {
-                // Probe loop ticked — the user is still holding. Roll the
-                // failsafe deadline forward so long dictation is never cut
-                // off; only a stuck session (probes stopped) times out.
-                speechMainHandler.post {
-                    if (!speechSessionDone) rearmSpeechWatchdog()
-                }
-            },
-        )
-        speechClient = client
-        client.start(languages)
-        result.success(mapOf("ok" to true))
-    }
-
-    private fun stopSpeech() {
-        // The user released — the batch flow (with its own connect/read
-        // timeouts) ends the session and emits the result. The watchdog
-        // must NOT fire during the final upload: a slow response would
-        // otherwise cancel the session and drop the recognized text.
-        speechWatchdog?.let(speechMainHandler::removeCallbacks)
-        speechWatchdog = null
-        speechClient?.stop()
-    }
-
-    /**
-     * Arms the stuck-session failsafe: fires SESSION_TIMEOUT_MS after the
-     * last probe heartbeat, cancelling a session that is no longer being
-     * driven (user released without Dart stopping it, or the app hung).
-     */
-    private fun rearmSpeechWatchdog() {
-        speechWatchdog?.let(speechMainHandler::removeCallbacks)
-        speechWatchdog = Runnable {
-            if (!speechSessionDone) {
-                speechClient?.cancel()
-                speechClient = null
-                finishSpeech(restoreKeyboard = true)
-                speechChannelRef?.invokeMethod("onError", "timeout")
-            }
+        val language = languages.firstOrNull { it.isNotBlank() } ?: "en-US"
+        speech.start(session) { emit, onHeartbeat ->
+            SpeechSession(
+                recorder = FlacRecorder(),
+                api = GoogleSpeechApi(language),
+                preview = preview,
+                emit = emit,
+                onHeartbeat = onHeartbeat,
+                previewApi = GoogleSpeechApi(language),
+                previewTail = previewSilence::frames,
+            )
         }
-        speechMainHandler.postDelayed(speechWatchdog!!, SESSION_TIMEOUT_MS)
-    }
-
-    /** Destroys the session; optionally lets the keyboard behave again. */
-    private fun finishSpeech(restoreKeyboard: Boolean) {
-        speechSessionDone = true
-        speechWatchdog?.let(speechMainHandler::removeCallbacks)
-        speechWatchdog = null
-        if (restoreKeyboard) restoreSoftInputMode()
+        result.success(mapOf("ok" to true))
     }
 
     private fun restoreSoftInputMode() {
@@ -507,13 +475,8 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val REQUEST_RECORD_AUDIO = 4471
-        /**
-         * Stuck-session failsafe budget, NOT a dictation length cap. Armed
-         * at start and rolled forward on every probe heartbeat (~1s) while
-         * the user holds the button; cancelled on release. It only fires
-         * when a session stops being driven (probes stopped) — an active
-         * long dictation never times out.
-         */
-        const val SESSION_TIMEOUT_MS = 25000L
+
+        /** Made once per app run, by the first live preview. */
+        val previewSilence = FlacSilence(::MediaFlacCodec)
     }
 }

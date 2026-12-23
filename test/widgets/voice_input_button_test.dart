@@ -22,8 +22,11 @@ class _FakeService implements SpeechService {
   Future<bool> requestPermission() async => true;
 
   @override
-  Future<SpeechStartResult> start({List<String> languages = const []}) async =>
-      const SpeechStartResult.ok();
+  Future<SpeechStartResult> start({
+    required int session,
+    List<String> languages = const [],
+    bool preview = true,
+  }) async => const SpeechStartResult.ok();
 
   @override
   Future<Map<String, String>> supportedLanguages() async => const {};
@@ -32,7 +35,10 @@ class _FakeService implements SpeechService {
   Future<void> playClick(double volume) async {}
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop(int session) async {}
+
+  @override
+  Future<void> cancel(int session) async {}
 
   @override
   Future<void> done() async {}

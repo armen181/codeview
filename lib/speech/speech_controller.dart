@@ -57,12 +57,43 @@ String voiceErrorMessage(String? code) {
   }
 }
 
+/// Shown when the button is pressed while the last dictation is still being
+/// recognized or inserted.
+const String kStillWorkingMessage = 'Still working on your last dictation.';
+
+/// One press of the button, from the start to the inserted text.
+class _Session {
+  _Session(
+    this.id, {
+    required this.mode,
+    required this.autoFocus,
+    required this.autoSend,
+  });
+
+  final int id;
+  final PttMode mode;
+  final bool autoFocus;
+  final bool autoSend;
+
+  /// The native side was asked to start (so it must hear about a cancel).
+  bool requested = false;
+
+  /// Recording.
+  bool listening = false;
+
+  /// Released: the text is awaited or being inserted.
+  bool released = false;
+}
+
 /// Orchestrates the push-to-talk flow: press -> listen, release -> insert.
 ///
 /// Owns the state machine (idle -> listening -> processing -> idle/error),
 /// the permission/availability pre-checks and the insertion into the
 /// webview via the injected [evaluate] callback (which runs the script on
 /// the active server's page).
+///
+/// One dictation at a time ([_session]); events of an earlier one are
+/// ignored.
 class SpeechController extends ChangeNotifier {
   SpeechController({
     required this.service,
@@ -71,6 +102,8 @@ class SpeechController extends ChangeNotifier {
     this.processResult,
     this.onError,
     this.previewLinger = const Duration(milliseconds: 1500),
+    this.insertTimeout = const Duration(seconds: 10),
+    this.resultTimeout = const Duration(seconds: 75),
   }) {
     _subscription = service.events.listen(_onEvent);
   }
@@ -79,6 +112,13 @@ class SpeechController extends ChangeNotifier {
   /// ended (inserted, cancelled or failed) before it clears and fades out.
   final Duration previewLinger;
   Timer? _previewClearTimer;
+
+  /// A page that does not answer must not block the button.
+  final Duration insertTimeout;
+
+  /// From the release to the text. The native side gives up after a
+  /// minute; this only covers it never saying so.
+  final Duration resultTimeout;
 
   final SpeechService service;
   final Future<bool> Function(String script) evaluate;
@@ -104,12 +144,17 @@ class SpeechController extends ChangeNotifier {
   late final StreamSubscription<SpeechEvent> _subscription;
   VoiceInputState _state = VoiceInputState.idle;
   String? _previewText;
-  bool _starting = false;
-  bool _pendingStop = false;
-  bool _cancelled = false;
+  _Session? _session;
+  int _lastSessionId = 0;
+  bool _disposed = false;
   Timer? _errorResetTimer;
+  Timer? _resultTimer;
 
   VoiceInputState get state => _state;
+
+  /// Whether a press starts a dictation now (false while one is recorded,
+  /// recognized or inserted).
+  bool get canStart => _session == null;
 
   /// Live text for the preview window: the latest partial while
   /// listening, the final recognized text after the result.
@@ -117,163 +162,186 @@ class SpeechController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _errorResetTimer?.cancel();
     _previewClearTimer?.cancel();
+    _resultTimer?.cancel();
     _subscription.cancel();
+    final session = _session;
+    _session = null;
+    if (session != null && session.requested) service.cancel(session.id);
     service.done();
     super.dispose();
   }
 
-  /// Press-and-hold start. Idempotent while already listening/processing.
+  /// Press-and-hold start. Nothing happens while already listening; while
+  /// the last dictation is still being worked on, [onError] says so.
+  /// [preview]: show the text while listening (see [previewText]).
   Future<void> start({
     required bool autoFocus,
     required bool autoSend,
     List<String> languages = const [],
     PttMode mode = PttMode.smart,
+    bool preview = true,
   }) async {
-    if (_state != VoiceInputState.idle || _starting) return;
-    _starting = true;
-    _pendingStop = false;
-    _cancelled = false;
-    _mode = mode;
-    _previewText = null;
-    try {
-      if (!await service.isAvailable()) {
-        _fail('unavailable');
-        return;
-      }
-      if (!await service.requestPermission()) {
-        _fail('permission');
-        return;
-      }
-      final result = await service.start(languages: languages);
-      if (!result.ok) {
-        _fail(result.errorCode);
-        return;
-      }
-      if (_pendingStop) {
-        // Released before recognition actually started — abort silently.
-        _pendingStop = false;
-        _cancelled = true;
-        await service.stop();
-        return;
-      }
-      _autoFocus = autoFocus;
-      _autoSend = autoSend;
-      _setState(VoiceInputState.listening);
-    } finally {
-      _starting = false;
+    final running = _session;
+    if (running != null) {
+      if (running.released) onError?.call(kStillWorkingMessage);
+      return;
     }
+    final session = _session = _Session(
+      ++_lastSessionId,
+      mode: mode,
+      autoFocus: autoFocus,
+      autoSend: autoSend,
+    );
+    _errorResetTimer?.cancel();
+    _previewText = null;
+    _setState(VoiceInputState.idle);
+    // After every wait: released or cancelled meanwhile = nothing to do.
+    if (!await service.isAvailable()) {
+      if (_session == session) _fail('unavailable');
+      return;
+    }
+    if (_session != session) return;
+    if (!await service.requestPermission()) {
+      if (_session == session) _fail('permission');
+      return;
+    }
+    if (_session != session) return;
+    session.requested = true;
+    final result = await service.start(
+      session: session.id,
+      languages: languages,
+      preview: preview,
+    );
+    if (_session != session || session.released) return;
+    if (!result.ok) {
+      _fail(result.errorCode);
+      return;
+    }
+    session.listening = true;
+    _setState(VoiceInputState.listening);
   }
 
   /// Release: stop listening; the final result is inserted when it lands.
   Future<void> stop() async {
-    _pendingStop = true;
-    if (_state == VoiceInputState.listening) {
-      await service.stop();
-    }
+    final session = _session;
+    if (session == null || session.released) return;
+    // Released before the recording began (e.g. during the permission
+    // question): there is nothing to recognize.
+    if (!session.listening) return cancel();
+    session.released = true;
+    _setState(VoiceInputState.processing);
+    _resultTimer?.cancel();
+    _resultTimer = Timer(resultTimeout, () {
+      if (_session != session) return;
+      service.cancel(session.id);
+      _fail('timeout');
+    });
+    await service.stop(session.id);
   }
 
-  /// The gesture was cancelled (finger moved away, mis-tap) — discard the
-  /// result. Also aborts a start still in flight (the platform start has
-  /// not returned yet), or the session would carry on into 'listening'
-  /// with nobody holding the button.
+  /// The gesture was cancelled (a mis-tap): the dictation is thrown away
+  /// and the button is free again at once. Does nothing after the release:
+  /// a stray touch must not lose the last dictation.
   Future<void> cancel() async {
-    _cancelled = true;
-    _pendingStop = true;
-    if (_state == VoiceInputState.listening) {
-      await service.stop();
-    }
+    final session = _session;
+    if (session == null || session.released) return;
+    _session = null;
+    final cancelled = session.requested ? service.cancel(session.id) : null;
+    _setState(VoiceInputState.idle);
+    await cancelled;
   }
-
-  bool _autoFocus = true;
-  bool _autoSend = false;
-  PttMode _mode = PttMode.smart;
 
   void _onEvent(SpeechEvent event) {
+    final session = _session;
+    if (session == null) return;
+    if (event.session != null && event.session != session.id) return;
     switch (event.type) {
       case SpeechEventType.listening:
-        _setState(VoiceInputState.listening);
-        break;
       case SpeechEventType.retrying:
-        // Offline -> online fallback happened natively; stay listening.
-        _errorResetTimer?.cancel();
-        _setState(VoiceInputState.listening);
+        if (!session.released) _setState(VoiceInputState.listening);
         break;
       case SpeechEventType.partial:
         _previewText = event.text;
         notifyListeners();
         break;
       case SpeechEventType.result:
-        _handleResult(event.text ?? '');
+        _handleResult(session, event.text ?? '');
         break;
       case SpeechEventType.error:
-        _handleError(event.errorCode);
+        _resultTimer?.cancel();
+        _fail(event.errorCode);
         break;
     }
   }
 
   PageProfile get _profile => pageProfile?.call() ?? kOpencodeProfile;
 
-  Future<void> _handleResult(String text) async {
-    try {
-      if (_cancelled || text.trim().isEmpty) {
-        if (text.trim().isEmpty && !_cancelled) {
-          _fail('no-match');
-        }
-        return;
-      }
+  Future<void> _handleResult(_Session session, String text) async {
+    session.released = true;
+    _resultTimer?.cancel();
+    String? failure;
+    if (text.trim().isEmpty) {
+      failure = 'no-match';
+    } else {
       _previewText = text;
       _setState(VoiceInputState.processing);
-      bool ok;
-      try {
-        ok = processResult != null
-            ? await processResult!(text, _autoFocus, _autoSend, _mode)
-            : await evaluate(
-                buildInsertScript(
-                  text: text,
-                  keepFocus: _autoFocus,
-                  autoSend: _autoSend,
-                  composerSelector: _profile.composerSelector,
-                  editorHandlesInput: _profile.editorHandlesInput,
-                ),
-              );
-      } catch (_) {
-        // Safety net: the AI flow reports its own errors, but an
-        // unexpected exception (e.g. a disposed context while the
-        // confirmation popup is open) must not become an uncaught error.
-        ok = false;
-      }
-      if (!ok) _fail('insert-failed');
-    } finally {
-      // The keyboard may behave normally again once insertion is done.
-      await service.done();
-      if (_state != VoiceInputState.error) _setState(VoiceInputState.idle);
+      failure = await _insert(session, text);
+    }
+    if (_session != session) return; // disposed meanwhile
+    // The keyboard may behave normally again once insertion is done.
+    unawaited(service.done());
+    if (failure != null) {
+      _fail(failure);
+    } else {
+      _session = null;
+      _setState(VoiceInputState.idle);
     }
   }
 
-  void _handleError(String? code) {
-    if (_cancelled) {
-      // A cancelled session's error is expected — just reset quietly.
-      service.done();
-      _setState(VoiceInputState.idle);
-      return;
+  /// Puts [text] where it belongs; returns an error code when that failed.
+  Future<String?> _insert(_Session session, String text) async {
+    try {
+      final inserted = processResult != null
+          ? processResult!(
+              text,
+              session.autoFocus,
+              session.autoSend,
+              session.mode,
+            )
+          : evaluate(
+              buildInsertScript(
+                text: text,
+                keepFocus: session.autoFocus,
+                autoSend: session.autoSend,
+                composerSelector: _profile.composerSelector,
+                editorHandlesInput: _profile.editorHandlesInput,
+              ),
+            );
+      return await inserted.timeout(insertTimeout) ? null : 'insert-failed';
+    } catch (_) {
+      // Safety net: the AI flow reports its own errors, but an
+      // unexpected exception (e.g. a disposed context while the
+      // confirmation popup is open) must not become an uncaught error.
+      return 'insert-failed';
     }
-    _fail(code);
   }
 
   void _fail(String? code) {
+    _session = null;
     _errorResetTimer?.cancel();
     _setState(VoiceInputState.error);
     onError?.call(voiceErrorMessage(code));
-    // Drop back to idle shortly after, so the next press works.
+    // Drop back to idle shortly after (a press before that works too).
     _errorResetTimer = Timer(const Duration(milliseconds: 2500), () {
       if (_state == VoiceInputState.error) _setState(VoiceInputState.idle);
     });
   }
 
   void _setState(VoiceInputState state) {
-    if (_state == state) return;
+    if (_state == state || _disposed) return;
     _state = state;
     // The session is over (any way): let the preview show the last text
     // briefly, then clear it. A new session cancels that.

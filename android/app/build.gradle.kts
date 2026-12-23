@@ -93,3 +93,9 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // Plain JVM tests of the native side's logic (src/test), nothing in the
+    // app itself: cd android && ./gradlew :app:testDebugUnitTest
+    testImplementation("junit:junit:4.13.2")
+}

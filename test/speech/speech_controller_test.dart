@@ -10,6 +10,10 @@ class FakeSpeechService implements SpeechService {
   final _events = StreamController<SpeechEvent>.broadcast();
   final calls = <String>[];
 
+  /// The id and the preview wish of every start.
+  final sessions = <int>[];
+  final previews = <bool>[];
+
   bool available = true;
   bool permissionGranted = true;
   SpeechStartResult startResult = const SpeechStartResult.ok();
@@ -36,8 +40,14 @@ class FakeSpeechService implements SpeechService {
   }
 
   @override
-  Future<SpeechStartResult> start({List<String> languages = const []}) async {
+  Future<SpeechStartResult> start({
+    required int session,
+    List<String> languages = const [],
+    bool preview = true,
+  }) async {
     calls.add('start(${languages.join(',')})');
+    sessions.add(session);
+    previews.add(preview);
     await startGate?.future;
     return startResult;
   }
@@ -49,7 +59,10 @@ class FakeSpeechService implements SpeechService {
   Future<void> playClick(double volume) async {}
 
   @override
-  Future<void> stop() async => calls.add('stop');
+  Future<void> stop(int session) async => calls.add('stop');
+
+  @override
+  Future<void> cancel(int session) async => calls.add('cancel($session)');
 
   @override
   Future<void> done() async => calls.add('done');
@@ -80,7 +93,7 @@ void main() {
   test('a cancel while the native start is in flight never leaves the mic '
       'listening', () async {
     // A quick mis-tap cancels before the platform start has returned: the
-    // session must abort (native stop) instead of carrying on into
+    // session must abort (native cancel) instead of carrying on into
     // 'listening' with nobody holding the button.
     service.startGate = Completer<void>();
     final starting = controller.start(autoFocus: true, autoSend: false);
@@ -90,8 +103,144 @@ void main() {
     await starting;
 
     expect(controller.state, VoiceInputState.idle);
-    expect(service.calls.where((c) => c == 'stop'), hasLength(1));
+    expect(service.calls.where((c) => c == 'cancel(1)'), hasLength(1));
     expect(errorMessages, isEmpty);
+  });
+
+  group('a press right after another one', () {
+    Future<void> press({PttMode mode = PttMode.smart}) =>
+        controller.start(autoFocus: true, autoSend: false, mode: mode);
+
+    test('the button shows "working" from the release on', () async {
+      await press();
+      await controller.stop();
+      expect(controller.state, VoiceInputState.processing);
+      expect(controller.canStart, isFalse);
+    });
+
+    test('right after a mis-tap it records again', () async {
+      await press();
+      await controller.cancel();
+      expect(controller.state, VoiceInputState.idle);
+      await press();
+      expect(controller.state, VoiceInputState.listening);
+      expect(service.sessions, [1, 2]);
+      expect(service.calls, contains('cancel(1)'));
+      expect(service.calls, isNot(contains('stop')));
+    });
+
+    test('a mis-tap during a slow native start frees the button', () async {
+      service.startGate = Completer<void>();
+      final first = press();
+      await Future<void>.delayed(Duration.zero);
+      await controller.cancel();
+      expect(controller.canStart, isTrue);
+      final second = press();
+      service.startGate!.complete();
+      await Future.wait([first, second]);
+      expect(controller.state, VoiceInputState.listening);
+      expect(service.sessions, [1, 2]);
+    });
+
+    test('right after an error it records again and stays on', () async {
+      await press();
+      service.emit(const SpeechEvent.error('no-match'));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.state, VoiceInputState.error);
+      await press();
+      expect(controller.state, VoiceInputState.listening);
+      // The error's own timer must not touch the new dictation.
+      await Future<void>.delayed(const Duration(milliseconds: 2600));
+      expect(controller.state, VoiceInputState.listening);
+    });
+
+    test('while the last one is recognized it is refused, visibly', () async {
+      await press();
+      await controller.stop();
+      await press();
+      expect(errorMessages, [kStillWorkingMessage]);
+      expect(service.sessions, [1]);
+
+      // Letting go of that press (or a mis-tap) must not lose the text.
+      await controller.cancel();
+      await controller.stop();
+      service.emit(const SpeechEvent.result('still there'));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(evaluatedScripts.single, contains('still there'));
+      expect(controller.canStart, isTrue);
+    });
+
+    test('a late event of the old session does not touch the new', () async {
+      await press();
+      await controller.cancel();
+      await press();
+      service.emit(const SpeechEvent.error('no-match', session: 1));
+      service.emit(const SpeechEvent.result('old text', session: 1));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(controller.state, VoiceInputState.listening);
+      expect(evaluatedScripts, isEmpty);
+
+      await controller.stop();
+      service.emit(const SpeechEvent.listening(session: 2)); // late
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.state, VoiceInputState.processing);
+      service.emit(const SpeechEvent.result('new text', session: 2));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(evaluatedScripts.single, contains('new text'));
+    });
+  });
+
+  group('nothing blocks the button for good', () {
+    SpeechController limited({
+      Future<bool> Function(String)? evaluate,
+      Future<bool> Function(String, bool, bool, PttMode)? processResult,
+    }) => SpeechController(
+      service: service,
+      evaluate: evaluate ?? (_) async => true,
+      processResult: processResult,
+      onError: errorMessages.add,
+      insertTimeout: const Duration(milliseconds: 40),
+      resultTimeout: const Duration(milliseconds: 60),
+    );
+
+    test('a page that never answers is an insert error', () async {
+      for (final c in [
+        limited(evaluate: (_) => Completer<bool>().future),
+        limited(processResult: (_, _, _, _) => Completer<bool>().future),
+      ]) {
+        errorMessages.clear();
+        await c.start(autoFocus: true, autoSend: false);
+        await c.stop();
+        service.emit(const SpeechEvent.result('text'));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(errorMessages, ['Could not insert the recognized text.']);
+        expect(c.canStart, isTrue);
+        c.dispose();
+      }
+    });
+
+    test('no answer from the native side ends with a time-out', () async {
+      final c = limited();
+      addTearDown(c.dispose);
+      await c.start(autoFocus: true, autoSend: false);
+      await c.stop();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(errorMessages.single, contains('timed out'));
+      expect(service.calls, contains('cancel(1)'));
+      expect(c.canStart, isTrue);
+    });
+  });
+
+  test('dispose turns the microphone off', () async {
+    final c = SpeechController(service: service, evaluate: (_) async => true);
+    await c.start(autoFocus: true, autoSend: false);
+    c.dispose();
+    expect(service.calls, contains('cancel(1)'));
+  });
+
+  test('the live preview is only asked for when it is shown', () async {
+    await controller.start(autoFocus: true, autoSend: false, preview: false);
+    expect(service.previews, [false]);
   });
 
   test('press -> listening; release + result -> insert + done', () async {
@@ -223,7 +372,7 @@ void main() {
       await controller.stop(); // state still idle -> only flags the stop
       await pending;
 
-      expect(service.calls, contains('stop'));
+      expect(service.calls, isNot(contains('start()')));
       expect(evaluatedScripts, isEmpty);
       expect(controller.state, VoiceInputState.idle);
 
