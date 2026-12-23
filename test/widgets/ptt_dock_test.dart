@@ -149,6 +149,26 @@ void main() {
     expect(ends, 2);
   });
 
+  testWidgets('the app going to the background ends the recording', (
+    tester,
+  ) async {
+    await tester.pumpWidget(dock());
+    await controller.start(autoFocus: true, autoSend: false);
+    expect(controller.state, VoiceInputState.listening);
+    // A permission question or the notification shade: still recording.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(controller.state, VoiceInputState.listening);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(controller.state, VoiceInputState.processing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    // The fake never answers: let the controller give up.
+    await tester.pump(controller.resultTimeout);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   Finder thinkingIn(String key) => find.descendant(
     of: find.byKey(Key(key)),
     matching: find.byWidgetPredicate((w) => w is AiSparkles && w.animate),

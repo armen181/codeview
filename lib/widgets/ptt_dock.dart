@@ -23,6 +23,7 @@ class PttDock extends StatefulWidget {
     required this.onAiStart,
     required this.onPressEnd,
     required this.onPressCancel,
+    this.onPressInterrupted,
     this.aiThinking = false,
   });
 
@@ -43,13 +44,36 @@ class PttDock extends StatefulWidget {
   final VoidCallback onPressEnd;
   final VoidCallback onPressCancel;
 
+  /// See [VoiceInputButton.onPressInterrupted].
+  final VoidCallback? onPressInterrupted;
+
   @override
   State<PttDock> createState() => _PttDockState();
 }
 
-class _PttDockState extends State<PttDock> {
+class _PttDockState extends State<PttDock> with WidgetsBindingObserver {
   /// One finger drives the dock at a time (across all segments).
   final _lock = PttPointerLock();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// No recording in the background (the screen went off, another app).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      (widget.onPressInterrupted ?? widget.controller.interrupt)();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -83,6 +107,7 @@ class _PttDockState extends State<PttDock> {
               onPressStart: w.onAiStart,
               onPressEnd: w.onPressEnd,
               onPressCancel: w.onPressCancel,
+              onPressInterrupted: w.onPressInterrupted,
             ),
             const _DockDivider(),
           ],
@@ -93,6 +118,7 @@ class _PttDockState extends State<PttDock> {
             onPressStart: w.onMicStart,
             onPressEnd: w.onPressEnd,
             onPressCancel: w.onPressCancel,
+            onPressInterrupted: w.onPressInterrupted,
           ),
         ],
       ),

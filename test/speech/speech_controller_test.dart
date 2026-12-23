@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:codeview/speech/insert_script.dart';
+import 'package:codeview/speech/recent_dictations.dart';
 import 'package:codeview/speech/speech_controller.dart';
 import 'package:codeview/speech/speech_service.dart';
 
@@ -229,6 +231,124 @@ void main() {
       expect(service.calls, contains('cancel(1)'));
       expect(c.canStart, isTrue);
     });
+  });
+
+  group('a recognized text is never lost', () {
+    late List<DictationOffer> offers;
+    late Future<bool> Function(String script) page;
+
+    setUp(() {
+      offers = [];
+      page = (_) async => true;
+      controller.dispose();
+      controller = SpeechController(
+        service: service,
+        evaluate: (script) {
+          evaluatedScripts.add(script);
+          return page(script);
+        },
+        onError: errorMessages.add,
+        onOffer: offers.add,
+        insertTimeout: const Duration(milliseconds: 20),
+      );
+    });
+
+    Future<void> dictate(String text) async {
+      await controller.start(autoFocus: true, autoSend: true);
+      await controller.stop();
+      service.emit(SpeechEvent.result(text));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+    }
+
+    test('a failed insert offers the text, with the reason', () async {
+      page = (_) async => throw const InsertFailure('no-composer');
+      await dictate('one');
+      expect(offers.single.text, 'one');
+      expect(offers.single.message, 'Chat input not found. Open a chat first.');
+      page = (_) async => false;
+      await dictate('two');
+      expect(offers.last.text, 'two');
+      expect(offers.last.message, contains('Could not insert'));
+      page = (_) => Completer<bool>().future;
+      await dictate('three');
+      expect(offers.last.text, 'three');
+      // The offer carries the message: no second one.
+      expect(errorMessages, isEmpty);
+    });
+
+    test('the offered text goes in as it is, and is never sent', () async {
+      page = (_) async => false;
+      await dictate('one');
+      page = (_) async => true;
+      expect(await controller.insertAsText(offers.single.text), isTrue);
+      expect(evaluatedScripts, hasLength(2));
+      expect(evaluatedScripts.first, contains("key: 'Enter'"));
+      expect(evaluatedScripts.last, isNot(contains("key: 'Enter'")));
+
+      page = (_) async => false;
+      expect(await controller.insertAsText('one'), isFalse);
+      expect(offers, hasLength(2));
+    });
+
+    test('the last texts are kept, inserted or not', () async {
+      await dictate('one');
+      page = (_) async => false;
+      await dictate('two');
+      await dictate('  ');
+      expect(controller.recent.entries.map((e) => e.text), ['two', 'one']);
+    });
+
+    test('an interrupted hold is recognized, then only offered', () async {
+      await controller.start(autoFocus: true, autoSend: true);
+      await controller.interrupt();
+      expect(service.calls, contains('stop'));
+      expect(controller.state, VoiceInputState.processing);
+      service.emit(const SpeechEvent.result('half a thought'));
+      await Future<void>.delayed(Duration.zero);
+      expect(evaluatedScripts, isEmpty);
+      expect(offers.single.text, 'half a thought');
+      expect(offers.single.message, kInterruptedMessage);
+      expect(controller.state, VoiceInputState.idle);
+    });
+
+    test('an interruption after the release changes nothing', () async {
+      await controller.start(autoFocus: true, autoSend: true);
+      await controller.stop();
+      await controller.interrupt();
+      service.emit(const SpeechEvent.result('done'));
+      await Future<void>.delayed(Duration.zero);
+      expect(evaluatedScripts, hasLength(1));
+      expect(offers, isEmpty);
+    });
+
+    test('an interruption before the recording records nothing', () async {
+      service.startGate = Completer<void>();
+      final starting = controller.start(autoFocus: true, autoSend: true);
+      await Future<void>.delayed(Duration.zero);
+      await controller.interrupt();
+      service.startGate!.complete();
+      await starting;
+      expect(controller.state, VoiceInputState.idle);
+      expect(service.calls, contains('cancel(1)'));
+    });
+
+    test('at most ten texts are kept, newest first', () {
+      final recent = RecentDictations();
+      for (var i = 1; i <= 12; i++) {
+        recent.add('text $i');
+      }
+      expect(recent.entries, hasLength(RecentDictations.limit));
+      expect(recent.entries.first.text, 'text 12');
+      expect(recent.entries.last.text, 'text 3');
+      recent.clear();
+      expect(recent.entries, isEmpty);
+    });
+  });
+
+  test('the messages name only what exists', () {
+    expect(voiceErrorMessage('network'), isNot(contains('Settings')));
+    expect(voiceErrorMessage('network'), contains('internet'));
+    expect(voiceErrorMessage('no-composer'), isNot(contains('OpenCode')));
   });
 
   test('dispose turns the microphone off', () async {

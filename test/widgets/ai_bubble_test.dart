@@ -152,6 +152,25 @@ void main() {
     expect(((await decision) as AiEditClarifyAnswer).answer, 'device');
   });
 
+  testWidgets('a cancelled request offers what was said as plain text', (
+    tester,
+  ) async {
+    await pump(tester);
+    var inserted = 0;
+    final flow = controller.beginFlow(insertAsText: () => inserted++);
+    controller.startThinking(flow);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byKey(const Key('ai-thinking')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull); // fits in one line
+    await tester.tap(find.byKey(const Key('ai-toast-insert')));
+    await tester.pumpAndSettle();
+    expect(inserted, 1);
+    expect(find.text('Cancelled'), findsNothing);
+  });
+
   testWidgets('toast: Undo is offered and the bubble collapses later', (
     tester,
   ) async {

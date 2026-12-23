@@ -13,6 +13,8 @@ class _FakeService implements SpeechService {
   @override
   Stream<SpeechEvent> get events => _events.stream;
 
+  final calls = <String>[];
+
   void emit(SpeechEvent event) => _events.add(event);
 
   @override
@@ -35,10 +37,10 @@ class _FakeService implements SpeechService {
   Future<void> playClick(double volume) async {}
 
   @override
-  Future<void> stop(int session) async {}
+  Future<void> stop(int session) async => calls.add('stop');
 
   @override
-  Future<void> cancel(int session) async {}
+  Future<void> cancel(int session) async => calls.add('cancel');
 
   @override
   Future<void> done() async {}
@@ -76,6 +78,13 @@ void main() {
       ),
     ),
   );
+
+  /// The fake never answers: let the controller give up.
+  Future<void> endUnanswered(WidgetTester tester) async {
+    await tester.pump(controller.resultTimeout);
+    await tester.pump(const Duration(seconds: 3));
+    expect(controller.state, VoiceInputState.idle);
+  }
 
   Future<void> startListening() async {
     await controller.start(autoFocus: true, autoSend: false);
@@ -177,6 +186,85 @@ void main() {
     await tester.pump();
     expect(cancels, 1);
     expect(ends, 0);
+  });
+
+  testWidgets('a long hold taken away by the system keeps what was said', (
+    tester,
+  ) async {
+    var interrupts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VoiceInputButton(
+            controller: controller,
+            onPressStart: () => starts++,
+            onPressEnd: () => ends++,
+            onPressCancel: () => cancels++,
+            onPressInterrupted: () => interrupts++,
+          ),
+        ),
+      ),
+    );
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('voice-input-button'))),
+    );
+    await tester.pump(kPttQuickTapGuard + const Duration(milliseconds: 50));
+    await gesture.cancel();
+    await tester.pump();
+    expect(interrupts, 1);
+    expect([ends, cancels], [0, 0]);
+  });
+
+  testWidgets('without a callback the controller is interrupted', (
+    tester,
+  ) async {
+    await pumpButton(tester);
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('voice-input-button'))),
+    );
+    await startListening();
+    await tester.pump(kPttQuickTapGuard + const Duration(milliseconds: 50));
+    await gesture.cancel();
+    await tester.pump();
+    expect(controller.state, VoiceInputState.processing);
+    expect(service.calls, ['stop']);
+    await endUnanswered(tester);
+  });
+
+  testWidgets('disposed after a long hold keeps what was said', (tester) async {
+    // The rest of the screen listens too: it must not be told while the
+    // tree is being taken down.
+    Widget host({required bool button}) => MaterialApp(
+      home: Scaffold(
+        body: Column(
+          children: [
+            ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => Text(controller.state.name),
+            ),
+            if (button)
+              VoiceInputButton(
+                controller: controller,
+                onPressStart: () => starts++,
+                onPressEnd: () => ends++,
+                onPressCancel: () => cancels++,
+              ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(button: true));
+    await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('voice-input-button'))),
+    );
+    await startListening();
+    await tester.pump(kPttQuickTapGuard + const Duration(milliseconds: 50));
+    await tester.pumpWidget(host(button: false));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('processing'), findsOneWidget);
+    expect([ends, cancels], [0, 0]);
+    await endUnanswered(tester);
   });
 
   testWidgets('listening shows the mic with a pulsing glow, no spinner', (

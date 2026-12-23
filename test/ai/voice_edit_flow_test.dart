@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:codeview/ai/ai_edit_controller.dart';
@@ -62,12 +64,17 @@ class _Harness {
   /// Cancel the flow when the composer is read this many times.
   int? cancelOnRead;
   bool readFails = false;
+  bool readHangs = false;
   bool applySucceeds = true;
+  bool applyHangs = false;
   bool analyzeFails = false;
   bool cancelled = false;
   final outcomes = <AiEditOutcome Function()>[];
   final applied = <String>[];
   final errors = <String>[];
+
+  /// The dictations given back with a failure.
+  final lost = <String>[];
   final noChanges = <String>[];
   final previews = <AiEditPreview>[];
   final decisions = <AiEditPopupResult>[];
@@ -79,6 +86,7 @@ class _Harness {
     readComposer: () async {
       if (++readCount == cancelOnRead) cancelled = true;
       if (readFails) return null;
+      if (readHangs) return Completer<String?>().future;
       return reads.isNotEmpty ? reads.removeAt(0) : composerText;
     },
     analyze:
@@ -95,6 +103,7 @@ class _Harness {
         },
     apply: (text) async {
       applied.add(text);
+      if (applyHangs) return Completer<bool>().future;
       return applySucceeds;
     },
     present: (preview) async {
@@ -103,7 +112,11 @@ class _Harness {
     },
     settings: settings,
     previousInstruction: previousInstruction,
-    onError: errors.add,
+    onFailure: (message, dictation) {
+      errors.add(message);
+      lost.add(dictation);
+    },
+    pageTimeout: const Duration(milliseconds: 20),
     onApplied: appliedEdits.add,
     onNoChange: noChanges.add,
     onThinking: thinking.add,
@@ -112,6 +125,57 @@ class _Harness {
 }
 
 void main() {
+  group('the dictation comes back when the flow gives up', () {
+    test('no answer from the AI, no composer, no insert', () async {
+      final failed = _Harness()..analyzeFails = true;
+      await failed.flow.process('fix it');
+      expect(failed.lost, ['fix it']);
+      expect(failed.errors.single, contains('provider exploded'));
+
+      final unreadable = _Harness()..readFails = true;
+      await unreadable.flow.process('fix it');
+      expect(unreadable.lost, ['fix it']);
+
+      final refused = _Harness()
+        ..outcomes.add(_light)
+        ..applySucceeds = false;
+      await refused.flow.process('fix it');
+      expect(refused.lost, ['fix it']);
+    });
+
+    test('a page that never answers is a failure, not a hang', () async {
+      final read = _Harness()..readHangs = true;
+      expect(await read.flow.process('fix it'), VoiceEditOutcome.notApplied);
+      expect(read.lost, ['fix it']);
+
+      final apply = _Harness()
+        ..outcomes.add(_light)
+        ..applyHangs = true;
+      expect(await apply.flow.process('fix it'), VoiceEditOutcome.notApplied);
+      expect(apply.lost, ['fix it']);
+    });
+
+    test('after an answer, the user gets their own words back', () async {
+      final h = _Harness()
+        ..outcomes.addAll([
+          _clarify,
+          () => throw const LlmFailure('provider exploded'),
+        ])
+        ..decisions.add(const AiEditClarifyAnswer('the unit test'));
+      await h.flow.process('fix it');
+      expect(h.lost, ['fix it']);
+    });
+
+    test('a cancelled flow reports nothing', () async {
+      final h = _Harness()
+        ..analyzeFails = true
+        ..cancelled = true;
+      await h.flow.process('fix it');
+      expect(h.lost, isEmpty);
+      expect(h.errors, isEmpty);
+    });
+  });
+
   test('empty composer falls through to the direct insert path', () async {
     final h = _Harness()..composerText = '  ';
     expect(await h.flow.process('fix it'), VoiceEditOutcome.empty);

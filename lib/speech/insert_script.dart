@@ -192,6 +192,14 @@ String _editorInsertScript({
 ''';
 }
 
+/// Thrown by a page callback that knows WHY an insert failed (the script's
+/// `reason`), so that the message can say it.
+class InsertFailure implements Exception {
+  const InsertFailure(this.reason);
+
+  final String reason;
+}
+
 /// Outcome of running an insertion script in the webview.
 class InsertResult {
   const InsertResult.ok() : ok = true, reason = 'ok';

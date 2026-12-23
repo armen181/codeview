@@ -556,6 +556,17 @@ class _ToastBody extends StatelessWidget {
                   child: const Text('Undo'),
                 ),
               ],
+              if (toast.onInsert != null) ...[
+                const SizedBox(width: 6),
+                TextButton(
+                  key: const Key('ai-toast-insert'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: toast.onInsert,
+                  child: const Text('Insert as text'),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 6),

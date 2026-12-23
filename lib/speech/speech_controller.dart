@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/speech/insert_script.dart';
+import 'package:codeview/speech/recent_dictations.dart';
 import 'package:codeview/speech/speech_service.dart';
 
 /// Push-to-talk button states.
@@ -36,8 +37,7 @@ String voiceErrorMessage(String? code) {
     case 'unavailable':
       return 'Speech recognition is not available on this device.';
     case 'network':
-      return 'Speech service unreachable — check the connection or enable '
-          'offline recognition in Settings.';
+      return 'Speech service not reachable. Check the internet connection.';
     case 'no-match':
       return 'No speech detected. Try again.';
     case 'timeout':
@@ -45,7 +45,7 @@ String voiceErrorMessage(String? code) {
     case 'busy':
       return 'Speech recognizer is busy. Try again.';
     case 'no-composer':
-      return 'OpenCode chat input not found — open a chat session first.';
+      return 'Chat input not found. Open a chat first.';
     case 'insert-failed':
       return 'Could not insert the recognized text.';
     case 'language-not-supported':
@@ -60,6 +60,10 @@ String voiceErrorMessage(String? code) {
 /// Shown when the button is pressed while the last dictation is still being
 /// recognized or inserted.
 const String kStillWorkingMessage = 'Still working on your last dictation.';
+
+/// Shown with the text of a dictation that ended without a release.
+const String kInterruptedMessage =
+    'Dictation interrupted. The text was not inserted.';
 
 /// One press of the button, from the start to the inserted text.
 class _Session {
@@ -83,6 +87,9 @@ class _Session {
 
   /// Released: the text is awaited or being inserted.
   bool released = false;
+
+  /// Ended by the system, not by the user: the text is only offered.
+  bool interrupted = false;
 }
 
 /// Orchestrates the push-to-talk flow: press -> listen, release -> insert.
@@ -101,10 +108,12 @@ class SpeechController extends ChangeNotifier {
     this.pageProfile,
     this.processResult,
     this.onError,
+    this.onOffer,
     this.previewLinger = const Duration(milliseconds: 1500),
     this.insertTimeout = const Duration(seconds: 10),
     this.resultTimeout = const Duration(seconds: 75),
-  }) {
+    RecentDictations? recent,
+  }) : recent = recent ?? RecentDictations() {
     _subscription = service.events.listen(_onEvent);
   }
 
@@ -140,6 +149,14 @@ class SpeechController extends ChangeNotifier {
   )?
   processResult;
   final void Function(String message)? onError;
+
+  /// A recognized text did not reach the chat input: show the message and
+  /// let the user insert ([insertAsText]) or copy the text. Without this
+  /// callback [onError] gets the message alone.
+  final void Function(DictationOffer offer)? onOffer;
+
+  /// The last recognized texts, whatever became of them.
+  final RecentDictations recent;
 
   late final StreamSubscription<SpeechEvent> _subscription;
   VoiceInputState _state = VoiceInputState.idle;
@@ -254,6 +271,37 @@ class SpeechController extends ChangeNotifier {
     await cancelled;
   }
 
+  /// The hold ended without a release: the system took the touch away, or
+  /// the app went to the background. What was said is recognized and then
+  /// offered ([onOffer]), not inserted or sent.
+  Future<void> interrupt() async {
+    final session = _session;
+    if (session == null || session.released) return;
+    session.interrupted = true;
+    await stop();
+  }
+
+  /// Hands [text] back to the user with [message] (see [onOffer]).
+  void offer(String text, String message) {
+    if (_disposed) return;
+    final onOffer = this.onOffer;
+    if (onOffer != null) {
+      onOffer(DictationOffer(text: text, message: message));
+    } else {
+      onError?.call(message);
+    }
+  }
+
+  /// Inserts a text the user picked (an [offer] or a [recent] one) as it
+  /// is: no AI, and never sent by itself. Says so when it did not work.
+  Future<bool> insertAsText(String text, {bool autoFocus = false}) async {
+    final failure = await _guarded(
+      () => _insertPlain(text, autoFocus: autoFocus, autoSend: false),
+    );
+    if (failure != null) offer(text, voiceErrorMessage(failure));
+    return failure == null;
+  }
+
   void _onEvent(SpeechEvent event) {
     final session = _session;
     if (session == null) return;
@@ -286,41 +334,57 @@ class SpeechController extends ChangeNotifier {
     if (text.trim().isEmpty) {
       failure = 'no-match';
     } else {
+      recent.add(text);
       _previewText = text;
       _setState(VoiceInputState.processing);
-      failure = await _insert(session, text);
+      if (!session.interrupted) {
+        failure = await _guarded(() => _insert(session, text));
+      }
     }
     if (_session != session) return; // disposed meanwhile
     // The keyboard may behave normally again once insertion is done.
     unawaited(service.done());
     if (failure != null) {
-      _fail(failure);
+      _fail(failure, text: text);
     } else {
       _session = null;
       _setState(VoiceInputState.idle);
+      if (session.interrupted) offer(text, kInterruptedMessage);
     }
   }
 
-  /// Puts [text] where it belongs; returns an error code when that failed.
-  Future<String?> _insert(_Session session, String text) async {
+  /// Puts [text] where it belongs.
+  Future<bool> _insert(_Session session, String text) {
+    final processResult = this.processResult;
+    return processResult != null
+        ? processResult(text, session.autoFocus, session.autoSend, session.mode)
+        : _insertPlain(
+            text,
+            autoFocus: session.autoFocus,
+            autoSend: session.autoSend,
+          );
+  }
+
+  Future<bool> _insertPlain(
+    String text, {
+    required bool autoFocus,
+    required bool autoSend,
+  }) => evaluate(
+    buildInsertScript(
+      text: text,
+      keepFocus: autoFocus,
+      autoSend: autoSend,
+      composerSelector: _profile.composerSelector,
+      editorHandlesInput: _profile.editorHandlesInput,
+    ),
+  );
+
+  /// Runs an insert, with a limit; returns an error code when it failed.
+  Future<String?> _guarded(Future<bool> Function() insert) async {
     try {
-      final inserted = processResult != null
-          ? processResult!(
-              text,
-              session.autoFocus,
-              session.autoSend,
-              session.mode,
-            )
-          : evaluate(
-              buildInsertScript(
-                text: text,
-                keepFocus: session.autoFocus,
-                autoSend: session.autoSend,
-                composerSelector: _profile.composerSelector,
-                editorHandlesInput: _profile.editorHandlesInput,
-              ),
-            );
-      return await inserted.timeout(insertTimeout) ? null : 'insert-failed';
+      return await insert().timeout(insertTimeout) ? null : 'insert-failed';
+    } on InsertFailure catch (e) {
+      return e.reason == 'no-composer' ? 'no-composer' : 'insert-failed';
     } catch (_) {
       // Safety net: the AI flow reports its own errors, but an
       // unexpected exception (e.g. a disposed context while the
@@ -329,11 +393,13 @@ class SpeechController extends ChangeNotifier {
     }
   }
 
-  void _fail(String? code) {
+  /// Ends the session with an error; a recognized [text] is offered.
+  void _fail(String? code, {String text = ''}) {
     _session = null;
     _errorResetTimer?.cancel();
     _setState(VoiceInputState.error);
-    onError?.call(voiceErrorMessage(code));
+    final message = voiceErrorMessage(code);
+    text.trim().isEmpty ? onError?.call(message) : offer(text, message);
     // Drop back to idle shortly after (a press before that works too).
     _errorResetTimer = Timer(const Duration(milliseconds: 2500), () {
       if (_state == VoiceInputState.error) _setState(VoiceInputState.idle);

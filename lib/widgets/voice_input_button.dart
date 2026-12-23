@@ -31,10 +31,11 @@ class PttPointerLock {
 /// Push-to-talk microphone segment of the PTT dock.
 ///
 /// Press-and-hold to dictate: [onPressStart] fires on touch-down,
-/// [onPressEnd] on release, [onPressCancel] when the SYSTEM cancels the
-/// pointer (e.g. another window steals the touch) — or when the press was
-/// a mis-tap shorter than [kPttQuickTapGuard], so a stray touch never ends
-/// in "No speech detected". The hold is tracked by pointer id — finger
+/// [onPressEnd] on release, [onPressCancel] when the press was a mis-tap
+/// shorter than [kPttQuickTapGuard], so a stray touch never ends in "No
+/// speech detected". When the SYSTEM takes a longer hold away (e.g. another
+/// window steals the touch) it is [onPressInterrupted]: what was said is
+/// kept, not thrown away. The hold is tracked by pointer id — finger
 /// drift or a slow slide never aborts it (a tap recognizer would cancel
 /// once the pointer moves past touch slop).
 ///
@@ -58,6 +59,7 @@ class VoiceInputButton extends StatefulWidget {
     required this.onPressStart,
     required this.onPressEnd,
     required this.onPressCancel,
+    this.onPressInterrupted,
     this.ai = false,
     this.height = 64,
     this.pointerLock,
@@ -68,6 +70,9 @@ class VoiceInputButton extends StatefulWidget {
   final VoidCallback onPressStart;
   final VoidCallback onPressEnd;
   final VoidCallback onPressCancel;
+
+  /// [SpeechController.interrupt] when not given.
+  final VoidCallback? onPressInterrupted;
 
   /// Renders the AI-edit variant (sparkles icon, tertiary accent).
   final bool ai;
@@ -162,17 +167,23 @@ class _VoiceInputButtonState extends State<VoiceInputButton>
     _pointer = null;
     widget.pointerLock?.release(event.pointer);
     _guard?.cancel();
-    widget.onPressCancel();
+    _givenUp()();
   }
+
+  /// What a hold that ended without a release calls.
+  VoidCallback _givenUp() => _pastGuard
+      ? widget.onPressInterrupted ?? widget.controller.interrupt
+      : widget.onPressCancel;
 
   @override
   void dispose() {
     _guard?.cancel();
     // Disposed mid-hold (e.g. voice input toggled off during dictation):
     // end the session explicitly — the pointer up/cancel will never come.
+    // After this frame: the listeners cannot rebuild during a dispose.
     if (_pointer != null) {
       widget.pointerLock?.release(_pointer!);
-      widget.onPressCancel();
+      scheduleMicrotask(_givenUp());
     }
     widget.controller.removeListener(_syncPulse);
     _pulse.dispose();
