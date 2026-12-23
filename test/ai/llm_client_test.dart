@@ -38,19 +38,22 @@ void main() {
       expect(body.containsKey('chat_template_kwargs'), isFalse);
     });
 
-    test('sends enable_thinking for DeepSeek-style providers', () {
-      final body = buildOpenAiChatBody(
-        LlmRequest(
-          endpoint: 'https://example.test',
-          model: 'm',
-          apiKey: '',
-          temperature: 0.2,
-          thinkingStyle: AiThinkingStyle.enableThinking,
-          thinking: false,
-          messages: const [LlmMessage('user', 'hi')],
-        ),
-      );
-      expect(body['enable_thinking'], isFalse);
+    test('switches thinking off the way DeepSeek documents it', () {
+      Map<String, Object?> body({required bool thinking}) =>
+          buildOpenAiChatBody(
+            LlmRequest(
+              endpoint: 'https://example.test',
+              model: 'm',
+              apiKey: '',
+              temperature: 0.2,
+              thinkingStyle: aiProviderById('deepseek').thinkingStyle,
+              thinking: thinking,
+              messages: const [LlmMessage('user', 'hi')],
+            ),
+          );
+      // Left out, or unknown to it: DeepSeek thinks.
+      expect(body(thinking: false)['thinking'], {'type': 'disabled'});
+      expect(body(thinking: true)['thinking'], {'type': 'enabled'});
     });
 
     test('sends chat_template_kwargs for vLLM-style providers', () {

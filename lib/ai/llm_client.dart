@@ -134,7 +134,9 @@ Map<String, Object?> buildOpenAiChatBody(
   // Thinking-mode control, only for providers with a knob for it.
   ...switch (request.thinkingStyle) {
     AiThinkingStyle.none => const <String, Object?>{},
-    AiThinkingStyle.enableThinking => {'enable_thinking': request.thinking},
+    AiThinkingStyle.deepSeek => {
+      'thinking': {'type': request.thinking ? 'enabled' : 'disabled'},
+    },
     AiThinkingStyle.chatTemplateKwargs => {
       'chat_template_kwargs': {'enable_thinking': request.thinking},
     },

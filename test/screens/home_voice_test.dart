@@ -61,7 +61,11 @@ void main() {
   late FakePages pages;
   late FakeLlm llm;
 
-  Future<void> home(WidgetTester tester, {bool ai = false}) async {
+  Future<void> home(
+    WidgetTester tester, {
+    bool ai = false,
+    String feedback = 'none',
+  }) async {
     SharedPreferences.setMockInitialValues({});
     speech = FakeSpeechService();
     pages = FakePages();
@@ -72,6 +76,7 @@ void main() {
     ]);
     const settings = SettingsStore();
     await settings.setVoiceEnabled(true);
+    await settings.setPttFeedback(feedback);
     if (ai) {
       await settings.setAiEnabled(true);
       await settings.setAiProvider('ollama');
@@ -159,6 +164,78 @@ void main() {
     await tester.tap(find.byKey(const Key('dictation-offer-insert')));
     await tester.pump(const Duration(milliseconds: 500));
     expect(pages.boxes['a'], 'fix the bug');
+    await finish(tester);
+  });
+
+  testWidgets('recent dictations open from the menu, once there are some', (
+    tester,
+  ) async {
+    await home(tester);
+    Future<void> openMenu() async {
+      await tester.timedDragFrom(
+        const Offset(180, 100),
+        const Offset(130, 0),
+        const Duration(milliseconds: 300),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    await openMenu();
+    expect(find.byKey(const Key('recent-dictations')), findsNothing);
+    await tester.tapAt(const Offset(780, 300));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    await say(tester, 'fix the bug');
+    pages.boxes['a'] = '';
+    await openMenu();
+    await tester.tap(find.byKey(const Key('recent-dictations')));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('fix the bug'));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(pages.boxes['a'], 'fix the bug');
+    await finish(tester);
+  });
+
+  testWidgets('hands-free: a slide up keeps it running, a tap ends it', (
+    tester,
+  ) async {
+    await home(tester);
+    final button = tester.getCenter(
+      find.byKey(const Key('voice-input-button')),
+    );
+    final finger = await tester.startGesture(button);
+    await tester.pump(const Duration(milliseconds: 400));
+    speech.emit(SpeechEvent.listening(session: speech.sessions.last));
+    await tester.pump(const Duration(milliseconds: 100));
+    await finger.moveBy(const Offset(0, -90));
+    await finger.up();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(speech.calls, isNot(contains('stop')));
+    await tester.tapAt(button);
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(speech.calls, contains('stop'));
+    await recognized(tester, 'a long text');
+    expect(pages.boxes['a'], 'a long text');
+    await finish(tester);
+  });
+
+  testWidgets('a press while the last text is awaited does not click', (
+    tester,
+  ) async {
+    await home(tester, feedback: 'sound');
+    await hold(tester);
+    expect(speech.clicks, 2); // press and release
+    final again = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('voice-input-button'))),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    await again.up();
+    await tester.pump();
+    expect(speech.clicks, 2);
+    await recognized(tester, 'hello');
     await finish(tester);
   });
 

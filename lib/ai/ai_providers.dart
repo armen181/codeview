@@ -11,9 +11,9 @@ enum AiThinkingStyle {
   /// No supported knob — the setting is hidden for this provider.
   none,
 
-  /// DeepSeek-style `enable_thinking` top-level parameter (official
-  /// api.deepseek.com and DeepSeek-compatible gateways).
-  enableThinking,
+  /// DeepSeek's `thinking: {type: enabled|disabled}`. It thinks when this
+  /// is left out.
+  deepSeek,
 
   /// vLLM-style `chat_template_kwargs: {enable_thinking: ...}` (vLLM
   /// servers and OpenAI-compatible proxies in front of vLLM, e.g. the
@@ -112,7 +112,7 @@ const List<AiProviderDef> kAiProviders = [
     defaultEndpoint: 'https://api.deepseek.com/v1/chat/completions',
     defaultModel: 'deepseek-flash',
     needsKey: true,
-    thinkingStyle: AiThinkingStyle.enableThinking,
+    thinkingStyle: AiThinkingStyle.deepSeek,
   ),
   AiProviderDef(
     id: 'openrouter',
@@ -290,3 +290,17 @@ class AiSettings {
     );
   }
 }
+
+/// [model], or what replaced it: DeepSeek announced the end of these names
+/// for July 2026. Only for DeepSeek itself; another server (an [endpoint] of
+/// the user's) may still call its models so.
+String currentAiModel({
+  required String providerId,
+  required String endpoint,
+  required String model,
+}) =>
+    providerId == 'deepseek' &&
+        endpoint.trim().isEmpty &&
+        const {'deepseek-chat', 'deepseek-reasoner'}.contains(model.trim())
+    ? aiProviderById(providerId).defaultModel
+    : model;

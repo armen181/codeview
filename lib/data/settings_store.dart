@@ -270,7 +270,11 @@ class SettingsStore {
 
   /// Model name sent to the provider ('' = the provider default or a
   /// user entry).
-  Future<String> loadAiModel() => _loadString(_aiModelKey, '');
+  Future<String> loadAiModel() async => currentAiModel(
+    providerId: await loadAiProvider(),
+    endpoint: await loadAiEndpoint(),
+    model: await _loadString(_aiModelKey, ''),
+  );
 
   Future<void> setAiModel(String value) => _saveString(_aiModelKey, value);
 
@@ -306,7 +310,11 @@ class SettingsStore {
         await _loadString('$_aiSetupPrefix$providerId', ''),
       );
       return (
-        model: json['model'] as String,
+        model: currentAiModel(
+          providerId: providerId,
+          endpoint: json['endpoint'] as String,
+          model: json['model'] as String,
+        ),
         endpoint: json['endpoint'] as String,
         apiKey: json['apiKey'] as String,
       );

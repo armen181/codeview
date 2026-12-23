@@ -52,6 +52,7 @@ import 'package:codeview/widgets/server_switch_controller.dart';
 import 'package:codeview/widgets/server_switch_transition.dart';
 import 'package:codeview/widgets/server_webview.dart';
 import 'package:codeview/widgets/ptt_dock.dart';
+import 'package:codeview/widgets/recent_dictations_sheet.dart';
 import 'package:codeview/widgets/webview_controls.dart';
 
 /// Test seam: lets widget tests substitute the real webview. The active
@@ -169,6 +170,9 @@ class _HomeScreenState extends State<HomeScreen>
   /// The server the running dictation was started on: its text belongs
   /// there, also when another page is shown by the time it is recognized.
   String? _voiceServerId;
+
+  /// The current press on the mic started a dictation.
+  bool _pressTaken = false;
   int _drawerZoneTop = 0;
   int _drawerZoneHeight = 30;
   int _drawerSwipe = 10;
@@ -693,6 +697,16 @@ class _HomeScreenState extends State<HomeScreen>
           VpnConnectionState.disconnected => 'Disconnected',
         };
 
+  /// The menu's "Dictated": the last texts, to insert one again.
+  Future<void> _openRecentDictations() async {
+    _scaffoldKey.currentState?.closeDrawer();
+    await showRecentDictations(
+      context,
+      recent: _speech.recent,
+      onInsert: _speech.insertAsText,
+    );
+  }
+
   /// A page's profile: where dictation and AI editing type, or null for
   /// pages without a chat composer (VS Code, plain pages).
   PageProfile? _profileOf(Server? server) =>
@@ -723,8 +737,12 @@ class _HomeScreenState extends State<HomeScreen>
       _voiceEnabled && _profileOf(_activeServer) != null;
 
   void _voiceStart([PttMode mode = PttMode.smart]) {
-    _pressFeedback();
-    if (_speech.canStart) _voiceServerId = _activeServerId;
+    // Feedback says "it listens": not while the last text is awaited.
+    _pressTaken = _speech.canStart;
+    if (_pressTaken) {
+      _pressFeedback();
+      _voiceServerId = _activeServerId;
+    }
     _speech.start(
       autoFocus: _voiceAutoFocus,
       autoSend: _voiceAutoSend,
@@ -735,7 +753,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _voiceEnd() {
-    _releaseFeedback();
+    if (_pressTaken) _releaseFeedback();
     _speech.stop();
   }
 
@@ -1028,7 +1046,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// The press/release click, at the configured volume.
   void _playClick() {
-    NativeSpeechService().playClick(_pttSoundVolume / 100.0);
+    _speechService.playClick(_pttSoundVolume / 100.0);
   }
 
   // ---- VPN -----------------------------------------------------------------
@@ -1851,6 +1869,8 @@ class _HomeScreenState extends State<HomeScreen>
             onGoProxy: _openGoProxy,
             browserOpen: _browserOpen,
             onBrowser: () => setState(() => _browserOpen = !_browserOpen),
+            dictations: _speech.recent,
+            onDictations: _voiceButtonVisible ? _openRecentDictations : null,
             onSettings: () => _openSettings(),
           ),
         ],
@@ -2428,6 +2448,8 @@ class _HomeScreenState extends State<HomeScreen>
                   // The AI assistant bubble, born from the dock (left of it).
                   Positioned(
                     right: 12 + 60 + 2,
+                    // Limits a tall card, also above the keyboard.
+                    top: MediaQuery.paddingOf(context).top + 8,
                     bottom: MediaQuery.sizeOf(context).height * 0.20,
                     child: DockAutoHide(
                       hidden: _bottomSheetOpen,
@@ -2912,6 +2934,8 @@ class _DrawerStrip extends StatelessWidget {
     required this.onGoProxy,
     required this.browserOpen,
     required this.onBrowser,
+    required this.dictations,
+    required this.onDictations,
     required this.onSettings,
   });
 
@@ -2925,6 +2949,11 @@ class _DrawerStrip extends StatelessWidget {
   final VoidCallback onGoProxy;
   final bool browserOpen;
   final VoidCallback onBrowser;
+
+  /// The entry shows once something was dictated, on pages that take text
+  /// ([onDictations] not null).
+  final RecentDictations dictations;
+  final VoidCallback? onDictations;
   final VoidCallback onSettings;
 
   @override
@@ -3032,6 +3061,14 @@ class _DrawerStrip extends StatelessWidget {
             active: browserOpen,
             onTap: onBrowser,
           ),
+          if (onDictations != null && dictations.entries.isNotEmpty)
+            action(
+              key: const Key('recent-dictations'),
+              icon: Icons.history_rounded,
+              label: 'Dictated',
+              tooltip: 'Recent dictations',
+              onTap: onDictations!,
+            ),
           action(
             key: const Key('settings-button'),
             icon: Icons.settings_outlined,

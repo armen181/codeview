@@ -66,6 +66,10 @@ phone (allow installing from your browser or file manager when Android asks).
 
 - Hold the mic button on the right edge to dictate into the opencode or DSH
   message box; release to insert. A live preview shows what was heard.
+- Slide up while holding to let go and speak hands-free; a touch ends it.
+- The text goes to the server it was spoken to, also when you switched
+  meanwhile. When it cannot be inserted it is shown with "Insert as text" and
+  "Copy"; **Dictated** in the menu has the last ten (until the app closes).
 - Recognition is online (Google's speech service), works on any Android
   device, with your chosen languages. Long dictations are fine.
 

@@ -563,7 +563,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final store = SettingsStore();
     await store.setAiEnabled(true);
-    await store.setAiModel('deepseek-chat');
+    await store.setAiModel('deepseek-flash');
     await store.setAiApiKey('sk-test');
     AiSettings? checked;
     _useTallViewport(tester);
@@ -589,7 +589,7 @@ void main() {
     await tester.tap(button);
     await tester.pumpAndSettle();
 
-    expect(checked!.model, 'deepseek-chat');
+    expect(checked!.model, 'deepseek-flash');
     expect(checked!.apiKey, 'sk-test');
     expect(find.textContaining('Works · 1.2s'), findsOneWidget);
   });

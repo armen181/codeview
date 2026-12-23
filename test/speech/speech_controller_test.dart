@@ -12,6 +12,7 @@ import 'package:codeview/speech/speech_service.dart';
 class FakeSpeechService implements SpeechService {
   final _events = StreamController<SpeechEvent>.broadcast();
   final calls = <String>[];
+  int clicks = 0;
 
   /// The id and the preview wish of every start.
   final sessions = <int>[];
@@ -59,7 +60,7 @@ class FakeSpeechService implements SpeechService {
   Future<Map<String, String>> supportedLanguages() async => const {};
 
   @override
-  Future<void> playClick(double volume) async {}
+  Future<void> playClick(double volume) async => clicks++;
 
   @override
   Future<void> stop(int session) async => calls.add('stop');

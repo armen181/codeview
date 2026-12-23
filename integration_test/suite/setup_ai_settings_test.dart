@@ -19,7 +19,7 @@ const String _endpoint = String.fromEnvironment(
 );
 const String _model = String.fromEnvironment(
   'AI_MODEL',
-  defaultValue: 'deepseek-chat',
+  defaultValue: 'deepseek-flash',
 );
 
 /// "When AI changes your text": ask | smart | always (default smart).

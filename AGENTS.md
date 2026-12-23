@@ -59,19 +59,25 @@ flutter build apk --debug
   per-server data stores). Known limitation: two cookie-auth servers on the
   same host share cookies; revisit when inappwebview 7.x ships.
 - PTT (push-to-talk voice input) is ONLINE ONLY and device-independent:
-  `GoogleSpeechClient.kt` records 16 kHz PCM, FLAC-encodes via MediaCodec
-  and POSTs to Google's free speech endpoint (`speech-api/v2/recognize`,
-  the public Chromium key). No `SpeechRecognizer`, no local models, no
-  device recognition service — works on any Android device with internet.
-  The first selected recognition language is used per session. The
-  full-duplex streaming variant was ruled out: it needs HTTP/2 and the
-  platform's HttpURLConnection negotiates HTTP/1.1 (downstream stalls).
-  The native session watchdog is a STUCK-session failsafe, NOT a
-  dictation-length cap: armed at start, rolled forward by the probe
-  heartbeat (~1s) while the user holds the button, cancelled on release —
-  an active long dictation never times out, only a session that stops
-  being driven. The PTT button tracks the pointer by id (Listener), so
-  finger drift never aborts a hold.
+  `FlacRecorder.kt` records 16 kHz PCM and FLAC-encodes it (`FlacEncoder`),
+  `GoogleSpeechApi.kt` POSTs it to Google's free speech endpoint
+  (`speech-api/v2/recognize`, the public Chromium key). No
+  `SpeechRecognizer`, no local models, no device recognition service —
+  works on any Android device with internet. The full-duplex streaming
+  variant was ruled out: it needs HTTP/2 and the platform's
+  HttpURLConnection negotiates HTTP/1.1 (downstream stalls).
+- One dictation at a time (`SpeechHost.kt`, `SpeechSession.kt`): every event
+  carries its session id, a session ends with ONE final event, and a cancel
+  sends nothing. The watchdog is a failsafe for a STUCK session, not a
+  length cap: 25 s, pushed forward by a heartbeat (~1 s) while audio is
+  recorded; 60 s after the release. The live preview uploads the clip again
+  and again, so it is asked for only when the preview is shown.
+- Dictated text stays in memory (`RecentDictations`): never on disk, never
+  in a log.
+- The PTT button tracks the pointer by id (Listener), so finger drift never
+  aborts a hold. Sliding up locks it (hands-free); that ends when the dock
+  hides, in the background, or after 2 minutes, and the text is then only
+  offered.
 - URL edits RECREATE the server's webview (home_screen keys children by
   id|url): inappwebview 6.1.5 silently drops loadUrl on live views;
   recreation routes through the reliable first-load path. Cookies
@@ -91,8 +97,8 @@ flutter build apk --debug
   pages. Never set `_servers`/`_activeIndex` apart from it. Everything that
   follows the shown page is in `_activeChanged`.
 - Pages are created one by one (`_live`, `_schedulePreload`): the shown one,
-  then the two a swipe leads to; the others and saved tabs when opened. Taking pages away
-  (VPN) resets this, so they come back the same way.
+  then the two a swipe leads to; the others and saved tabs when opened.
+  Taking pages away (VPN) resets this, so they come back the same way.
 - Switching pages (`lib/widgets/server_switch_controller.dart`): the next
   page is a PICTURE that slides over the live one and fades out over the
   real page. Pictures are taken only while nothing moves and no finger is
@@ -128,7 +134,8 @@ flutter build apk --debug
   injectable decision loop; the app-side wiring lives in
   `HomeScreen._processVoiceResult`.
 - Thinking mode (Settings > AI Editing, default ON): wired to the
-  provider's own knob — `enable_thinking` for the DeepSeek provider,
+  provider's own knob — `thinking: {type: …}` for the DeepSeek provider
+  (it thinks when nothing is sent),
   `chat_template_kwargs.enable_thinking` (vLLM-style) for Custom
   Endpoint; hidden for other providers. On the OFFICIAL DeepSeek API
   thinking is fast (~1s) and REQUIRED for open-ended edits ("improve
@@ -355,7 +362,7 @@ export PATH="$HOME/Documents/flutter/bin:$PATH"
 tool/run_device_suite.sh [device_id]   # all tests + clean APK reinstall
 REAL_SERVER_PASSWORD=... tool/setup_device.sh [device_id]  # write the real opencode server into prefs + clean reinstall (password never in the repo)
 tool/install_clean.sh [device_id]      # just reinstall a launchable debug APK
-AI_API_KEY=sk-... tool/setup_ai.sh [device_id]  # write AI editing settings into prefs (defaults: official DeepSeek, deepseek-chat; override with AI_PROVIDER/AI_MODEL/AI_ENDPOINT)
+AI_API_KEY=sk-... tool/setup_ai.sh [device_id]  # write AI editing settings into prefs (defaults: official DeepSeek, deepseek-flash; override with AI_PROVIDER/AI_MODEL/AI_ENDPOINT)
 ```
 
 > The instrumented-APK trap: `flutter test -d` installs a test-instrumented
@@ -398,7 +405,7 @@ the PTT button for 35 real seconds and asserts the session stays listening
 permission, since every bare `flutter test -d` run reinstalls fresh.
 
 `ai_editing_live_test.dart` is the LIVE LLM test: real device + real LLM
-endpoint. Defaults to the official DeepSeek API (`deepseek-chat`,
+endpoint. Defaults to the official DeepSeek API (`deepseek-flash`,
 https://api.deepseek.com/v1/chat/completions — fast, ~1s, no thinking);
 overridable via AI_TEST_PROVIDER/AI_TEST_ENDPOINT/AI_TEST_MODEL (the
 opencode.ai gateway is ~6-42s and ignores the thinking knobs). The API
