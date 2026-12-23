@@ -46,6 +46,10 @@ class GoogleSpeechApiTest {
         "HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
 
     @Test
+    fun `what was said leaves the phone encrypted`() =
+        assertEquals("https", java.net.URI(GoogleSpeechApi.BATCH_URL).scheme)
+
+    @Test
     fun `posts the clip and reads the answer`() {
         val head = serve(ok("answer"))
         val api = GoogleSpeechApi("hy-AM", address) { "parsed $it" }

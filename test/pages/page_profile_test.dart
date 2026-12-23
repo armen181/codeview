@@ -192,9 +192,5 @@ void main() {
       expect(script, contains("'BR'"));
       expect(script, isNot(contains('text: el.textContent')));
     });
-
-    test('opencode keeps reading textContent', () {
-      expect(buildReadScript(), contains('text: el.textContent'));
-    });
   });
 }

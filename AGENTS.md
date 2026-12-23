@@ -23,6 +23,8 @@ flutter analyze
 dart format --output=none --set-exit-if-changed .
 flutter test
 flutter build apk --debug
+# Android's own unit tests (Kotlin; after a build). CI does not run them.
+(cd android && JAVA_HOME=/opt/android-studio/jbr ./gradlew :app:testDebugUnitTest)
 ```
 
 ## Rules
@@ -61,7 +63,8 @@ flutter build apk --debug
 - PTT (push-to-talk voice input) is ONLINE ONLY and device-independent:
   `FlacRecorder.kt` records 16 kHz PCM and FLAC-encodes it (`FlacEncoder`),
   `GoogleSpeechApi.kt` POSTs it to Google's free speech endpoint
-  (`speech-api/v2/recognize`, the public Chromium key). No
+  (`speech-api/v2/recognize`, the public Chromium key), over https only:
+  it is what the user said. No
   `SpeechRecognizer`, no local models, no device recognition service —
   works on any Android device with internet. The full-duplex streaming
   variant was ruled out: it needs HTTP/2 and the platform's

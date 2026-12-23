@@ -23,7 +23,7 @@ class GoogleSpeechApi(
 ) : SpeechApi {
     companion object {
         private const val API_KEY = "AIzaSyBOti4mM-6x9WDnZIjIeyEU21OpBXqWBgw"
-        private const val BATCH_URL = "http://www.google.com/speech-api/v2/recognize"
+        const val BATCH_URL = "https://www.google.com/speech-api/v2/recognize"
         const val SAMPLE_RATE = 16000
     }
 
