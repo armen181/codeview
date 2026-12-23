@@ -1064,6 +1064,7 @@ class GpFailedItem {
     this.time,
     this.provider = '',
     this.sessionId = '',
+    this.latencyMs = 0,
     this.cleared = false,
   });
 
@@ -1077,8 +1078,38 @@ class GpFailedItem {
   final int status;
   final String error;
 
+  /// How long it took to fail (0 = an older GoProxy does not say).
+  final int latencyMs;
+
   /// Before the clear mark (listed only with `cleared=1`).
   final bool cleared;
+}
+
+/// One entry of `GET /api/events/history`: what GoProxy tells the user.
+class GpNotification {
+  const GpNotification({
+    required this.title,
+    required this.message,
+    this.severity = 'info',
+    this.time,
+  });
+
+  factory GpNotification.fromJson(Object? json) {
+    final m = _map(json);
+    return GpNotification(
+      title: _str(m['title']),
+      message: _str(m['message']),
+      severity: _str(m['severity']),
+      time: _time(m['time']),
+    );
+  }
+
+  final String title;
+  final String message;
+
+  /// info, warn or error.
+  final String severity;
+  final DateTime? time;
 }
 
 class GpFailedGroup {
@@ -1116,6 +1147,7 @@ class GpFailed {
             sessionId: _str(_map(f)['sessionId']),
             status: _int(_map(f)['status']),
             error: _str(_map(f)['error']),
+            latencyMs: _int(_map(f)['latencyMs']),
             cleared: _bool(_map(f)['cleared']),
           ),
       ],

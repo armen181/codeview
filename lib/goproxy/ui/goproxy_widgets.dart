@@ -431,11 +431,13 @@ class GpRequestRow extends StatelessWidget {
     required this.request,
     required this.accountName,
     this.trailing,
+    this.onTap,
   });
 
   final GpRequest request;
   final String accountName;
   final Widget? trailing;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -449,6 +451,7 @@ class GpRequestRow extends StatelessWidget {
         : scheme.error;
     final speed = r.speedTps;
     return ListTile(
+      onTap: onTap,
       dense: true,
       contentPadding: const EdgeInsets.symmetric(horizontal: 4),
       leading: gpChip(r.cancelled ? 'cancelled' : '${r.status}', color),

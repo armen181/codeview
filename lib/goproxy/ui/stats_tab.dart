@@ -7,6 +7,7 @@ import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
+import 'package:codeview/goproxy/ui/request_details.dart';
 import 'package:codeview/goproxy/ui/stats_chart.dart';
 
 String _pct(double? v) => v == null ? '—' : '${v.round()}%';
@@ -916,6 +917,7 @@ class _FailedPageState extends State<FailedPage> with GpPageLoad<FailedPage> {
                     Opacity(
                       opacity: i.cleared ? 0.45 : 1,
                       child: ListTile(
+                        onTap: () => gpShowFailed(context, i),
                         dense: true,
                         contentPadding: EdgeInsets.zero,
                         title: Text('${i.model} · ${i.account}'),
