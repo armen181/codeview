@@ -378,20 +378,26 @@ Run (device id defaults to 20d3e710):
 
 ```bash
 export PATH="$HOME/Documents/flutter/bin:$PATH"
-tool/run_device_suite.sh [device_id]   # all tests + clean APK reinstall
+tool/run_device_suite.sh [device_id]   # all tests, in a copy next to the app
+tool/device_test.sh <device_id> <file> # one test file, in that copy too
 REAL_SERVER_PASSWORD=... tool/setup_device.sh [device_id]  # write the real opencode server into prefs + clean reinstall (password never in the repo)
 tool/install_clean.sh [device_id]      # just reinstall a launchable debug APK
 AI_API_KEY=sk-... tool/setup_ai.sh [device_id]  # write AI editing settings into prefs (defaults: official DeepSeek, deepseek-flash; override with AI_PROVIDER/AI_MODEL/AI_ENDPOINT)
 ```
 
-> The instrumented-APK trap: `flutter test -d` installs a test-instrumented
-> APK whose launcher shows a black screen. Every script ends with
-> `install_clean.sh`; run it manually after any bare `flutter test -d`.
+> NEVER run `flutter test -d` by hand, also not with
+> `CODEVIEW_APP_ID_SUFFIX=.test`. At its end it uninstalls the package of the
+> APK that lay in `build/` before its own build; after a normal build that is
+> the REAL app with everything saved in it (it happened, Dec 2026).
+> `tool/device_test.sh` runs the tests in `com.codeview.codeview.test` next to
+> the app, passes `--no-uninstall` and removes only that copy. The harness
+> refuses to run anywhere else, because it clears the settings.
 
-To leave the installed app and its settings alone, run in a copy next to it:
-`CODEVIEW_APP_ID_SUFFIX=.test flutter test <file> -d <device>` builds
-`com.codeview.codeview.test`, which is removed again at the end. No
-`install_clean.sh` is needed then.
+The two setup scripts (`setup_device.sh`, `setup_ai.sh`) do write into the real
+app, on purpose; they end with `install_clean.sh`.
+
+A release build after device tests: without `--no-pub`, or Android's plugin
+list still holds the test plugin and javac fails.
 
 Frame times (`switch_frames_test.dart`, standalone; ten swipes over three
 pages, needs a profile build):
@@ -434,8 +440,8 @@ pasted login link must sign in and render the page.
 
 `ptt_long_hold_test.dart` is standalone (not in `all_tests.dart`): holds
 the PTT button for 35 real seconds and asserts the session stays listening
-(no watchdog timeout) — run with `--no-uninstall` after granting the mic
-permission, since every bare `flutter test -d` run reinstalls fresh.
+(no watchdog timeout). It needs the mic permission of the copy it runs in
+(`tool/device_test.sh` removes the copy at the end: allow it while it runs).
 
 `ai_editing_live_test.dart` is the LIVE LLM test: real device + real LLM
 endpoint. Defaults to the official DeepSeek API (`deepseek-flash`,

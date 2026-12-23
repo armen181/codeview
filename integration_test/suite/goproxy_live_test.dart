@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,8 +16,7 @@ import 'steps/server_steps.dart';
 /// answers only on the PC itself. Never the GoProxy in use: the test pins a
 /// model, changes the order and opens DSH.
 ///
-///   CODEVIEW_APP_ID_SUFFIX=.test flutter test \
-///     integration_test/suite/goproxy_live_test.dart -d DEVICE \
+///   tool/device_test.sh DEVICE integration_test/suite/goproxy_live_test.dart \
 ///     --dart-define=GP_TEST_ADDRESS=http://127.0.0.1:PORT \
 ///     --dart-define=GP_TEST_PASSWORD=…
 const _address = String.fromEnvironment('GP_TEST_ADDRESS');
@@ -33,11 +30,6 @@ void main() {
     skip: _address.isEmpty,
     timeout: const Timeout(Duration(minutes: 6)),
     (tester) async {
-      // Booting clears the app's settings: only ever in the test copy.
-      final app = File('/proc/self/cmdline').readAsStringSync();
-      if (!app.startsWith('com.codeview.codeview.test')) {
-        fail('Run it with CODEVIEW_APP_ID_SUFFIX=.test');
-      }
       final h = await DeviceHarness.boot(
         tester,
         seedServers: (mock) => [

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +50,11 @@ class DeviceHarness {
     Future<void> Function()? seedSettings,
   }) async {
     IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+    // The tests clear and fill the app's settings: never in the app in use.
+    final app = File('/proc/self/cmdline').readAsStringSync();
+    if (!app.startsWith('com.codeview.codeview.test')) {
+      fail('Device tests run only in the copy: tool/device_test.sh');
+    }
     if (clearPrefs) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.clear();

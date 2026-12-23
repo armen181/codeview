@@ -1,5 +1,5 @@
 // Single entry point for the on-device suite — one APK build for all
-// tests. Run via: flutter test integration_test/suite/all_tests.dart -d <id>
+// tests. Run via: tool/run_device_suite.sh <id>
 //
 // setup_real_servers_test.dart is deliberately NOT included: it writes
 // the user's real servers into device prefs and must run standalone via
