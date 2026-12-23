@@ -77,6 +77,14 @@ void main() {
           ]),
           'one\ntwo\n\nfour',
         );
+        // Text right behind a block begins its own line.
+        expect(
+          _read([
+            ['P', 'one'],
+            'two',
+          ]),
+          'one\ntwo',
+        );
       });
 
       test('a mention is part of its line, and an empty box is empty', () {
