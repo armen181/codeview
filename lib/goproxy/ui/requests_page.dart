@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
+import 'package:codeview/goproxy/ui/goproxy_long_text.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 
@@ -34,33 +34,12 @@ class _RequestLogPageState extends State<RequestLogPage>
   Future<void> _load() =>
       loadPage(_api.requests, (rows) => _rows = rows, empty: _rows == null);
 
-  Future<void> _inspect(GpRequest r) async {
-    String body;
-    try {
-      body = await _api.requestBody(r.id);
-    } on GoProxyException catch (e) {
-      body = e.message;
-    }
-    String response;
-    try {
-      final resp = await _api.requestResponse(r.id);
-      response =
-          'HTTP ${resp.status} · ${resp.contentType}'
-          '${resp.truncated ? ' · truncated' : ''}\n\n${resp.body}';
-    } on GoProxyException catch (e) {
-      response = e.message;
-    }
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => _InspectPage(
-          title: '${r.model} · ${r.status}',
-          request: body,
-          response: response,
-        ),
-      ),
-    );
-  }
+  Future<void> _inspect(GpRequest r) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) =>
+          GpInspectPage(api: _api, id: r.id, title: '${r.model} · ${r.status}'),
+    ),
+  );
 
   Future<void> _replay(GpRequest r) async {
     final ok = await gpConfirm(
@@ -111,13 +90,15 @@ class _RequestLogPageState extends State<RequestLogPage>
               child: ListView(
                 padding: const EdgeInsets.all(8),
                 children: [
-                  TextField(
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      hintText: 'Filter by model, error or status',
-                      isDense: true,
+                  GpKeepAlive(
+                    child: TextField(
+                      decoration: const InputDecoration(
+                        prefixIcon: Icon(Icons.search),
+                        hintText: 'Filter by model, error or status',
+                        isDense: true,
+                      ),
+                      onChanged: (v) => setState(() => _filter = v.trim()),
                     ),
-                    onChanged: (v) => setState(() => _filter = v.trim()),
                   ),
                   if (rows.isEmpty)
                     const Padding(
@@ -153,64 +134,4 @@ class _RequestLogPageState extends State<RequestLogPage>
             ),
     );
   }
-}
-
-class _InspectPage extends StatelessWidget {
-  const _InspectPage({
-    required this.title,
-    required this.request,
-    required this.response,
-  });
-
-  final String title;
-  final String request;
-  final String response;
-
-  @override
-  Widget build(BuildContext context) => DefaultTabController(
-    length: 2,
-    child: Scaffold(
-      appBar: AppBar(
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-        bottom: const TabBar(
-          tabs: [
-            Tab(text: 'Request'),
-            Tab(text: 'Response'),
-          ],
-        ),
-      ),
-      body: TabBarView(
-        children: [
-          for (final text in [request, response])
-            Stack(
-              children: [
-                SingleChildScrollView(
-                  padding: const EdgeInsets.all(12),
-                  child: SelectableText(
-                    text,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 11.5,
-                    ),
-                  ),
-                ),
-                Positioned(
-                  right: 12,
-                  bottom: 12,
-                  child: FloatingActionButton.small(
-                    heroTag: null,
-                    tooltip: 'Copy',
-                    onPressed: () {
-                      Clipboard.setData(ClipboardData(text: text));
-                      gpSnack(context, 'Copied');
-                    },
-                    child: const Icon(Icons.copy_rounded),
-                  ),
-                ),
-              ],
-            ),
-        ],
-      ),
-    ),
-  );
 }

@@ -836,18 +836,16 @@ class GoProxyClient {
 
   String _req(String id) => '/api/requests/${Uri.encodeComponent(id)}';
 
-  /// The captured request body (pretty JSON when it parses).
+  /// The captured request body as it was sent (JSON, up to many MB).
   Future<String> requestBody(String id) async {
-    final text = await getText('${_req(id)}/body');
-    try {
-      return const JsonEncoder.withIndent('  ').convert(jsonDecode(text));
-    } on FormatException {
-      return text;
-    }
+    final text = await sendJson('GET', '${_req(id)}/body', null, true, _slow);
+    return text is String ? text : '';
   }
 
   Future<GpCapturedResponse> requestResponse(String id) async =>
-      GpCapturedResponse.fromJson(await getJson('${_req(id)}/response'));
+      GpCapturedResponse.fromJson(
+        await sendJson('GET', '${_req(id)}/response', null, false, _slow),
+      );
 
   Future<Map<String, Object?>> replay(String id) async =>
       _asMap(await sendJson('POST', '${_req(id)}/replay', null, false, _slow));

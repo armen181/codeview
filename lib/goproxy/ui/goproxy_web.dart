@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
@@ -8,6 +9,21 @@ void gpSnack(BuildContext context, String message) {
   ScaffoldMessenger.of(context)
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(message)));
+}
+
+/// Puts [text] on the clipboard and says so. Android refuses very long ones.
+Future<void> gpCopy(
+  BuildContext context,
+  String text, {
+  String done = 'Copied',
+}) async {
+  var said = done;
+  try {
+    await Clipboard.setData(ClipboardData(text: text));
+  } on PlatformException {
+    said = 'Too long to copy';
+  }
+  if (context.mounted) gpSnack(context, said);
 }
 
 /// What to do when GoProxy does not know a route: it is older than codeview.
@@ -24,11 +40,12 @@ mixin GpPageLoad<W extends StatefulWidget> on State<W> {
 
   /// Hands what [read] gives to [show], inside setState. [read] gives null
   /// when the password prompt was cancelled. [empty] = the page has nothing
-  /// to show yet.
+  /// to show yet. [routeKnown]: 404 does not mean an older GoProxy.
   Future<void> loadPage<T>(
     Future<T?> Function() read,
     void Function(T value) show, {
     required bool empty,
+    bool routeKnown = false,
   }) async {
     if (loadProblem != null) setState(() => loadProblem = null);
     T? value;
@@ -36,7 +53,7 @@ mixin GpPageLoad<W extends StatefulWidget> on State<W> {
     try {
       value = await read();
     } on GoProxyException catch (e) {
-      problem = gpOlder(e) ?? e.message;
+      problem = (routeKnown ? null : gpOlder(e)) ?? e.message;
     }
     if (!mounted) return;
     if (value != null) {
