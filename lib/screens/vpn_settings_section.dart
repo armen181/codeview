@@ -226,6 +226,10 @@ class _VpnSettingsSectionState extends State<VpnSettingsSection> {
         'Waiting for your OK…',
         Colors.amber,
       ),
+      VpnConnectionState.connecting when vpn.reconnecting => (
+        'Reconnecting…',
+        Colors.amber,
+      ),
       VpnConnectionState.connecting => ('Connecting…', Colors.amber),
       VpnConnectionState.disconnecting => ('Disconnecting…', Colors.amber),
       VpnConnectionState.error => (vpn.error ?? 'Error', scheme.error),

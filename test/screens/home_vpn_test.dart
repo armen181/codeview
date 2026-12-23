@@ -22,6 +22,7 @@ void main() {
     bool vpnOn = true,
     String config = 'client\nremote 1.2.3.4',
     VPNStage stageAtStart = VPNStage.disconnected,
+    Set<String> Function()? tunnel,
   }) async {
     stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
@@ -30,14 +31,17 @@ void main() {
     await store.save([Server(id: 'a', name: 'OpenCode', url: 'http://a:1')]);
     await settings.setVpnConfig(config);
     await settings.setVpnEnabled(vpnOn);
-    final vpn = VpnController(vpn: FakeVpnEngine(stageAtStart: stageAtStart));
+    final vpn = VpnController(
+      vpn: FakeVpnEngine(stageAtStart: stageAtStart),
+      readTunnel: () async => tunnel?.call() ?? {},
+    );
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
           store: store,
           settingsStore: settings,
           webViewBuilder: (server, _) =>
-              Container(key: ValueKey('webview-${server.id}')),
+              _Page(key: ValueKey('webview-${server.id}')),
           vpnController: vpn,
           serverProbe: (_) async => true,
           restartApp: () async {},
@@ -310,4 +314,147 @@ void main() {
     expect(anywhere, findsNothing);
     await close(tester);
   });
+
+  group('a short break of the connection (a phone call, another cell)', () {
+    var tunnel = <String>{};
+
+    /// The tunnel is up and the page is shown.
+    Future<VpnController> shown(WidgetTester tester) async {
+      tunnel = {'tun0 10.8.0.6'};
+      final (_, vpn) = await home(tester, tunnel: () => tunnel);
+      vpn.engineConnected();
+      await tester.pump(const Duration(seconds: 5));
+      expect(page, findsOneWidget);
+      return vpn;
+    }
+
+    testWidgets('the page stays as it is, with a note about the VPN', (
+      tester,
+    ) async {
+      final vpn = await shown(tester);
+      final before = tester.state(page);
+      vpn.engineLosesConnection();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 3));
+      expect(tester.state(page), same(before));
+      expect(find.text('VPN reconnects…'), findsOneWidget);
+
+      vpn.engineReconnects();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.state(page), same(before));
+      expect(find.text('VPN on'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(find.byKey(const Key('vpn-indicator')), findsNothing);
+      expect(tester.state(page), same(before));
+      expect(vpn.fake.calls, ['connect']);
+      await close(tester);
+    });
+
+    testWidgets('the tunnel went away in it: the page gives way and comes '
+        'fresh', (tester) async {
+      final vpn = await shown(tester);
+      final before = tester.state(page);
+      tunnel = {};
+      vpn.engineLosesConnection();
+      await tester.pump();
+      await tester.pump();
+      expect(page, findsNothing);
+      tunnel = {'tun0 10.8.0.6'};
+      vpn.engineReconnects();
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.state(page), isNot(same(before)));
+      await close(tester);
+    });
+
+    testWidgets('another address after it: the page comes fresh', (
+      tester,
+    ) async {
+      final vpn = await shown(tester);
+      final before = tester.state(page);
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 1));
+      tunnel = {'tun0 10.8.0.10'};
+      vpn.engineReconnects();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(page, findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.state(page), isNot(same(before)));
+      await close(tester);
+    });
+
+    testWidgets('it breaks before the page was shown: the page waits', (
+      tester,
+    ) async {
+      tunnel = {'tun0 10.8.0.6'};
+      final (_, vpn) = await home(tester, tunnel: () => tunnel);
+      vpn.engineConnected();
+      await tester.pump(const Duration(seconds: 1)); // shown after 2 s
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 3));
+      expect(page, findsNothing);
+      vpn.engineReconnects();
+      await tester.pump(const Duration(seconds: 1));
+      expect(page, findsNothing);
+      await tester.pump(const Duration(seconds: 2));
+      expect(page, findsOneWidget);
+      await close(tester);
+    });
+
+    testWidgets('the server stays silent: dialed anew after 45 s (its address '
+        'may have changed), but not without a network', (tester) async {
+      final vpn = await shown(tester);
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 20));
+      vpn.emitStage(VPNStage.unknown, 'nonetwork');
+      await tester.pump(const Duration(minutes: 5));
+      expect(vpn.fake.calls, ['connect']);
+      expect(page, findsOneWidget);
+
+      vpn.emitStage(VPNStage.tcp_connect, 'tcp_connect');
+      await tester.pump(const Duration(seconds: 40));
+      expect(vpn.fake.calls, ['connect']);
+      await tester.pump(const Duration(seconds: 10));
+      expect(vpn.fake.calls, ['connect', 'disconnect', 'connect']);
+      await close(tester);
+    });
+
+    testWidgets('dialed anew only in the foreground: Android refuses it from '
+        'the background', (tester) async {
+      final vpn = await shown(tester);
+      for (final s in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(s);
+      }
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(minutes: 5));
+      expect(vpn.fake.calls, ['connect']);
+      for (final s in [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(s);
+      }
+      await tester.pump(const Duration(seconds: 50));
+      expect(vpn.fake.calls, ['connect', 'disconnect', 'connect']);
+      await close(tester);
+    });
+  });
+}
+
+/// A page with a state: the same state means the page was not loaded anew.
+class _Page extends StatefulWidget {
+  const _Page({super.key});
+
+  @override
+  State<_Page> createState() => _PageState();
+}
+
+class _PageState extends State<_Page> {
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
 }

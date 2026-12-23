@@ -317,6 +317,142 @@ void main() {
       expect(vpn.configs.length, 1);
     });
   });
+
+  group('a break the engine mends by itself', () {
+    late Set<String> interface;
+    late VpnController c;
+    late List<(VpnConnectionState, bool)> seen;
+
+    Future<void> up() async {
+      interface = {'tun0 10.8.0.6'};
+      c = VpnController(
+        vpn: FakeVpnEngine(),
+        readTunnel: () async => interface,
+      );
+      await c.connect('client', 'x');
+      c.engineConnected();
+      await pumpEventQueue();
+      expect(c.tunnelUp, isTrue);
+      seen = [];
+      c.addListener(() => seen.add((c.state, c.tunnelUp)));
+    }
+
+    test(
+      'the tunnel stays up through it, and it says "reconnecting"',
+      () async {
+        await up();
+        c.engineLosesConnection();
+        await pumpEventQueue();
+        expect(c.state, VpnConnectionState.connecting);
+        expect(c.reconnecting, isTrue);
+        c.engineReconnects();
+        await pumpEventQueue();
+        expect(c.state, VpnConnectionState.connected);
+        expect(c.reconnecting, isFalse);
+        expect(seen, [
+          (VpnConnectionState.connecting, true),
+          (VpnConnectionState.connected, true),
+        ]);
+      },
+    );
+
+    test('the engine closed the tunnel: it is down, as before', () async {
+      await up();
+      interface = {};
+      c.engineLosesConnection();
+      await pumpEventQueue();
+      expect(c.tunnelUp, isFalse);
+      expect(c.reconnecting, isFalse);
+      interface = {'tun0 10.8.0.6'};
+      c.engineReconnects();
+      await pumpEventQueue();
+      expect(c.isConnected, isTrue);
+      expect(seen.last, (VpnConnectionState.connected, true));
+    });
+
+    test(
+      'another tunnel after it: the old one is reported down first',
+      () async {
+        await up();
+        c.engineLosesConnection();
+        await pumpEventQueue();
+        interface = {'tun1 10.8.0.10'};
+        c.engineReconnects();
+        await pumpEventQueue();
+        expect(seen, [
+          (VpnConnectionState.connecting, true),
+          (VpnConnectionState.connecting, false),
+          (VpnConnectionState.connected, true),
+        ]);
+        // The new one is what the next break is compared with.
+        c.engineLosesConnection();
+        await pumpEventQueue();
+        expect(c.tunnelUp, isTrue);
+      },
+    );
+
+    test(
+      'it breaks again while the tunnel is looked at: not connected',
+      () async {
+        await up();
+        c.engineLosesConnection();
+        await pumpEventQueue();
+        c.engineReconnects();
+        c.engineLosesConnection();
+        await pumpEventQueue();
+        expect(c.state, VpnConnectionState.connecting);
+        expect(c.tunnelUp, isTrue);
+      },
+    );
+
+    for (final (what, end) in <(String, void Function(VpnController))>[
+      ('the engine gives up', (c) => c.engineEnds()),
+      ('its process ends', (c) => c.emitStage(VPNStage.unknown, 'noprocess')),
+      ('it is switched off', (c) => c.disconnect()),
+      ('it takes too long', (c) => c.abortConnect()),
+      (
+        'the login is refused',
+        (c) => c.emitStage(VPNStage.unknown, 'auth_failed'),
+      ),
+      ('it fails', (c) => c.emitStage(VPNStage.error, 'error')),
+      ('it is dialed anew', (c) => c.connect('client', 'x')),
+    ]) {
+      test('$what: the tunnel is down', () async {
+        await up();
+        c.engineLosesConnection();
+        await pumpEventQueue();
+        end(c);
+        expect(c.tunnelUp, isFalse);
+        expect(c.reconnecting, isFalse);
+        await pumpEventQueue();
+        expect(c.tunnelUp, isFalse);
+      });
+    }
+
+    test(
+      'no network at all is told apart from a server that is silent',
+      () async {
+        await up();
+        c.engineLosesConnection();
+        await pumpEventQueue();
+        expect(c.waitsForNetwork, isFalse);
+        c.emitStage(VPNStage.unknown, 'nonetwork');
+        expect(c.waitsForNetwork, isTrue);
+        expect(c.tunnelUp, isTrue);
+        c.emitStage(VPNStage.tcp_connect, 'tcp_connect');
+        expect(c.waitsForNetwork, isFalse);
+      },
+    );
+  });
+
+  test('the engine is asked to keep the tunnel through a break', () {
+    expect(
+      sanitizeVpnConfig('client\n# persist-tun\n;persist-tun'),
+      contains('\npersist-tun\n'),
+    );
+    final own = sanitizeVpnConfig('client\n  persist-tun\ndev tun');
+    expect('persist-tun'.allMatches(own), hasLength(1));
+  });
 }
 
 class _SilentVpn extends FakeVpnEngine {

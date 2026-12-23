@@ -185,7 +185,18 @@ flutter build apk --debug
   refused VPN permission (MainActivity reports it): both are `VpnFailure`s,
   never dialed again by themselves. Other failures are retried for ever
   (1, 2, 5, 15, 30, then every 60 s) and at once when the app comes back.
-  A tunnel that is up when the app opens is kept. Every connect/disconnect
+  A tunnel that is up when the app opens is kept.
+- Short breaks (`VpnController.tunnelUp`/`reconnecting`): the VPN runs over
+  TCP, so a phone call (4G to 3G) or a change of cell breaks its connection;
+  the engine reports `reconnect` and is back in 3-4 s. `sanitizeVpnConfig`
+  adds `persist-tun`, so the tunnel stays open meanwhile, what is sent waits
+  in it, and the pages STAY (pill "VPN reconnects…"). That is never assumed:
+  the tunnel's interface is read at the break and after it (`tunnelInterface`);
+  gone or another address → the pages are held and come fresh, as after any
+  drop. `persist-tun` also makes the engine keep the server's address it once
+  looked up, so after 45 s without an answer codeview dials anew (not while
+  the phone has no network, and only in the foreground).
+- Every connect/disconnect
   in the UI goes through home_screen `_onVpnEnabledChanged` (the drawer
   switch, Settings > VPN, the notification).
 - Pages and the tunnel (home_screen `_vpnPauseServerLoading`,
@@ -198,7 +209,8 @@ flutter build apk --debug
   ~2 min, then "connection timed out"; only a new process drops them
   (proven with /proc/net/tcp on device). So: (1) pages are held (VPN
   waiting view) whenever the VPN is on but its tunnel is not up and
-  settled — launch, switch-on, reconnect after a drop — and always come
+  settled — launch, switch-on, reconnect after a drop (not a short break,
+  see above) — and always come
   fresh after a connect (no reload of live pages); (2) switching the VPN
   off removes the pages FIRST, disconnects ~300 ms later, and checks the
   PCs directly (dart:io, 3 s) only once the tunnel is gone; (3) without

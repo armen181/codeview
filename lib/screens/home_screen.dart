@@ -191,6 +191,9 @@ class _HomeScreenState extends State<HomeScreen>
   int _switchZoneHeight = 15;
   late final SpeechController _speech;
   late final VpnController _vpn;
+
+  /// The pages had a tunnel at the last [_onVpnChanged].
+  bool _lastTunnelUp = false;
   bool _lastVpnConnected = false;
 
   // Persistent LLM clients (one per wire format): the shared HttpClient
@@ -705,7 +708,7 @@ class _HomeScreenState extends State<HomeScreen>
   /// The VPN indicator only shows once a profile has been imported.
   bool get _vpnProfileConfigured => _vpnConfig.isNotEmpty;
 
-  String get _vpnStateLabel => _vpnReconnecting
+  String get _vpnStateLabel => _vpnReconnecting || _vpn.reconnecting
       ? 'Reconnecting…'
       : switch (_vpn.state) {
           VpnConnectionState.connected => 'Connected',
@@ -1194,31 +1197,34 @@ class _HomeScreenState extends State<HomeScreen>
       _awaitingTunnelDown = false;
       _tunnelDownFallback?.cancel();
     }
-    final connected = _vpn.state == VpnConnectionState.connected;
+    // The engine mends a short break by itself, and the tunnel keeps what
+    // the pages send: they stay as they are. Not yet shown, they wait.
+    final up = _vpn.isConnected || (_vpn.tunnelUp && _vpnLoadReady);
     if (_vpn.state == VpnConnectionState.error) _vpnConnectFailed = true;
     if (_vpn.state == VpnConnectionState.connecting) {
       // An attempt runs: a planned one would cut it.
       _vpnReconnectTimer?.cancel();
       _vpnReconnectTimer = null;
+      if (_vpn.waitsForNetwork) {
+        _vpnConnectTimer?.cancel();
+        _vpnConnectTimer = null;
+      } else if (_vpn.reconnecting) {
+        _vpnConnectTimer ??= Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
+      }
     } else {
       // The attempt is over: its timeout must not replace the reason.
       _vpnConnectTimer?.cancel();
       _vpnConnectTimer = null;
     }
-    if (!connected) _stuckCheckTimer?.cancel();
-    if (connected && !_lastVpnConnected) {
+    if (!up) _stuckCheckTimer?.cancel();
+    if (up && !_lastTunnelUp) {
       _vpnConnectFailed = false;
       _vpnReconnectAttempts = 0;
       _vpnReconnectTimer?.cancel();
       _vpnReconnectTimer = null;
       _vpnConnectTimer?.cancel();
       _vpnConnectTimer = null;
-      // Tunnel up: flash the status pill for 3 seconds, then hide it.
-      _vpnHintTimer?.cancel();
-      _vpnConnectedHint = true;
-      _vpnHintTimer = Timer(const Duration(seconds: 3), () {
-        if (mounted) setState(() => _vpnConnectedHint = false);
-      });
+      _flashConnected();
       // Hold the pages for the configured delay so the network settles,
       // then reveal (and reload) the servers.
       _vpnLoadTimer?.cancel();
@@ -1231,7 +1237,9 @@ class _HomeScreenState extends State<HomeScreen>
           _releasePagesAfterConnect,
         );
       }
-    } else if (!connected) {
+    } else if (up) {
+      if (_vpn.isConnected && !_lastVpnConnected) _flashConnected();
+    } else {
       // Left the connected state (drop/interruption/failure) — the pill
       // returns and the reconnect cycle may start.
       _vpnHintTimer?.cancel();
@@ -1240,11 +1248,21 @@ class _HomeScreenState extends State<HomeScreen>
       _vpnLoadReady = false;
       _scheduleVpnReconnect();
     }
-    _lastVpnConnected = connected;
+    _lastTunnelUp = up;
+    _lastVpnConnected = _vpn.isConnected;
     _syncDirectProbing();
     _syncPreload();
     // The body swaps between the webviews and the VPN-waiting view.
     if (mounted) setState(() {});
+  }
+
+  /// Connected: the status pill shows it for 3 seconds, then hides.
+  void _flashConnected() {
+    _vpnHintTimer?.cancel();
+    _vpnConnectedHint = true;
+    _vpnHintTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _vpnConnectedHint = false);
+    });
   }
 
   /// The tunnel is up and settled: the pages are created (they were held
@@ -1271,11 +1289,10 @@ class _HomeScreenState extends State<HomeScreen>
   bool get _directOnly =>
       _vpnProfileConfigured &&
       !_vpnPauseServerLoading &&
-      !(_vpnEnabled && _vpn.state == VpnConnectionState.connected);
+      !(_vpnEnabled && _vpn.tunnelUp);
 
   /// No tunnel to pass through: a direct check now tells the truth.
-  bool get _tunnelGone =>
-      !_awaitingTunnelDown && _vpn.state != VpnConnectionState.connected;
+  bool get _tunnelGone => !_awaitingTunnelDown && !_vpn.tunnelUp;
 
   /// Starts or stops the direct checks to match [_directOnly].
   void _syncDirectProbing() {
@@ -1327,10 +1344,7 @@ class _HomeScreenState extends State<HomeScreen>
   /// The tunnel dropped under live pages (not switched off: then the pages
   /// go first): their requests may now be stuck, see [_checkStuckPages].
   void _notePagesWithoutTunnel() {
-    if (_vpnEnabled &&
-        _lastVpnConnected &&
-        _vpnLoadReady &&
-        _vpn.state != VpnConnectionState.connected) {
+    if (_vpnEnabled && _lastTunnelUp && _vpnLoadReady && !_vpn.tunnelUp) {
       _stuckPages.pagesRanWithoutTunnel();
     }
   }
@@ -1423,6 +1437,18 @@ class _HomeScreenState extends State<HomeScreen>
     // long that takes.
     if (_vpn.waitingForPermission) {
       _vpnConnectTimer = Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
+      return;
+    }
+    // The engine still tries the address it once looked up. A new session
+    // looks it up again (it changes at home connections), but Android
+    // often refuses to start one from the background.
+    if (_vpn.reconnecting) {
+      final app = WidgetsBinding.instance.lifecycleState;
+      if (app == null || app == AppLifecycleState.resumed) {
+        _connectConfiguredVpn();
+      } else {
+        _vpnConnectTimer = Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
+      }
       return;
     }
     // Sets the error state; _onVpnChanged then starts the retry cycle.

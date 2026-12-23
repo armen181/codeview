@@ -320,6 +320,7 @@ class VpnPill extends StatelessWidget {
       builder: (context, _) {
         final (label, color) = switch (vpn.state) {
           VpnConnectionState.connected => ('VPN on', Colors.green),
+          _ when vpn.reconnecting => ('VPN reconnects…', Colors.amber),
           VpnConnectionState.connecting ||
           VpnConnectionState.disconnecting => ('VPN…', Colors.amber),
           _ when retrying => ('VPN retry…', Colors.amber),

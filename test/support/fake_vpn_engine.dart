@@ -77,6 +77,19 @@ extension EngineStages on VpnController {
     emitStage(VPNStage.connected, 'connected');
   }
 
+  /// The connection under the tunnel breaks (the phone changes from 4G to
+  /// 3G for a call): the engine dials again by itself, 3 s later.
+  void engineLosesConnection() => emitStage(VPNStage.unknown, 'reconnect');
+
+  void engineReconnects() {
+    emitStage(VPNStage.tcp_connect, 'tcp_connect');
+    emitStage(VPNStage.wait_connection, 'wait_connection');
+    emitStage(VPNStage.authenticating, 'authenticating');
+    emitStage(VPNStage.assign_ip, 'assign_ip');
+    emitStage(VPNStage.unknown, 'add_routes');
+    emitStage(VPNStage.connected, 'connected');
+  }
+
   /// The engine's process ends, then its service.
   void engineEnds() {
     emitStage(VPNStage.unknown, 'noprocess');

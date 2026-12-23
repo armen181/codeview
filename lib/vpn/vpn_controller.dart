@@ -37,10 +37,16 @@ enum VpnFailure {
 /// * A connect over a live session stops that one first and waits
 ///   [redialGap]: the old session's thread, when it ends, stops whatever
 ///   session the engine has by then.
+/// * The connection under the tunnel breaks often (a phone call moves the
+///   phone from 4G to 3G) and the engine dials again by itself, in 3-4 s.
+///   The tunnel stays meanwhile (`persist-tun`): what is sent waits in it
+///   and nothing leaves by the phone's other network. [tunnelUp] says so,
+///   after a look at the tunnel itself ([readTunnel]).
 class VpnController extends ChangeNotifier {
   VpnController({
     OpenVPN? vpn,
     this.redialGap = const Duration(milliseconds: 1500),
+    this.readTunnel = tunnelInterface,
   }) {
     _vpn =
         vpn ?? OpenVPN(onVpnStageChanged: (stage, raw) => _onStage(stage, raw));
@@ -50,6 +56,20 @@ class VpnController extends ChangeNotifier {
 
   /// The time a stopped session gets to end before the next one starts.
   final Duration redialGap;
+
+  /// The tunnel's network interface: name and addresses, empty without one.
+  final Future<Set<String>> Function() readTunnel;
+
+  /// [readTunnel] after the last connect.
+  Set<String> _tunnel = const {};
+
+  /// The engine lost its connection and dials again, over the same tunnel.
+  bool _reconnecting = false;
+  bool _waitsForNetwork = false;
+
+  /// Counts the engine's stages: an answer of [readTunnel] is out of date
+  /// when another stage came meanwhile.
+  int _stages = 0;
 
   VpnConnectionState _state = VpnConnectionState.disconnected;
   String? _error;
@@ -85,6 +105,14 @@ class VpnController extends ChangeNotifier {
   bool get isConnected => _state == VpnConnectionState.connected;
   bool get userDisconnected => _userDisconnected;
 
+  /// Pages can live: the tunnel carries what they send, or keeps it while
+  /// the engine is [reconnecting].
+  bool get tunnelUp => isConnected || _reconnecting;
+  bool get reconnecting => _reconnecting;
+
+  /// [reconnecting], but the phone has no network to do it with.
+  bool get waitsForNetwork => _reconnecting && _waitsForNetwork;
+
   /// Set while [state] is error and dialing again cannot help.
   VpnFailure? get failure => _failure;
 
@@ -102,6 +130,7 @@ class VpnController extends ChangeNotifier {
 
   void _onStage(VPNStage stage, String rawStage) {
     debugPrint('[vpn] stage=$stage raw=$rawStage');
+    _stages++;
     // The plugin knows no stage for a refused login ("unknown"): without
     // this it looked like "connecting", then like a drop, and was dialed
     // again and again with the same wrong password.
@@ -127,13 +156,24 @@ class VpnController extends ChangeNotifier {
       _waitingForPermission = false;
     }
     if (stage == VPNStage.disconnected) _engineRunning = false;
+    final noNetwork = rawStage.toLowerCase() == 'nonetwork';
+    if (noNetwork != _waitsForNetwork) {
+      _waitsForNetwork = noNetwork;
+      if (_reconnecting) notifyListeners();
+    }
+    if (_endsTunnel(stage, rawStage)) {
+      _reconnecting = false;
+    } else if (isConnected && stage != VPNStage.connected) {
+      _reconnecting = _tunnel.isNotEmpty;
+      if (_reconnecting) _checkKeptTunnel();
+    }
     // A failure stays on the screen: the engine's own end follows it.
     if (ending && _state == VpnConnectionState.error) return;
     if (!ending) _engineRunning = true;
     switch (stage) {
       case VPNStage.connected:
         _wasUp = true;
-        _set(VpnConnectionState.connected);
+        _onTunnelUp();
       case VPNStage.disconnected:
         _set(VpnConnectionState.disconnected);
       case VPNStage.disconnecting:
@@ -150,6 +190,58 @@ class VpnController extends ChangeNotifier {
         );
       default:
         _set(VpnConnectionState.connecting);
+    }
+  }
+
+  /// The stages after which there is no tunnel. The plugin knows none for
+  /// the end of the engine's process ("unknown").
+  static bool _endsTunnel(VPNStage stage, String rawStage) =>
+      const {
+        VPNStage.disconnected,
+        VPNStage.disconnecting,
+        VPNStage.exiting,
+        VPNStage.error,
+        VPNStage.denied,
+      }.contains(stage) ||
+      const {'noprocess', 'exiting'}.contains(rawStage.toLowerCase());
+
+  /// Connected. After a break only over the same tunnel: connections made
+  /// over another one are dead, so that one is reported down first.
+  Future<void> _onTunnelUp() async {
+    final stage = _stages;
+    if (!_reconnecting) {
+      _set(VpnConnectionState.connected);
+      final now = await _readTunnel();
+      if (stage == _stages) _tunnel = now;
+      return;
+    }
+    final now = await _readTunnel();
+    if (_disposed || stage != _stages || !_reconnecting) return;
+    _reconnecting = false;
+    final same = setEquals(now, _tunnel);
+    debugPrint('[vpn] connected again, same tunnel: $same');
+    _tunnel = now;
+    if (!same) notifyListeners();
+    _set(VpnConnectionState.connected);
+  }
+
+  /// The break has begun: an engine that closed its tunnel has done so by
+  /// now, and then the pages must not go on.
+  Future<void> _checkKeptTunnel() async {
+    final attempt = _attempt;
+    final now = await _readTunnel();
+    if (_disposed || attempt != _attempt || !_reconnecting) return;
+    if (setEquals(now, _tunnel)) return;
+    debugPrint('[vpn] the tunnel went with the connection');
+    _reconnecting = false;
+    notifyListeners();
+  }
+
+  Future<Set<String>> _readTunnel() async {
+    try {
+      return await readTunnel();
+    } catch (_) {
+      return const {}; // not known: handled as gone
     }
   }
 
@@ -183,6 +275,8 @@ class VpnController extends ChangeNotifier {
     _waitingForPermission = false;
     _dialing = true;
     _wasUp = false;
+    _reconnecting = false;
+    _tunnel = const {};
     _set(VpnConnectionState.connecting);
     final wait = redialGap - DateTime.now().difference(_engineStoppedAt);
     if (wait > Duration.zero) {
@@ -254,6 +348,9 @@ class VpnController extends ChangeNotifier {
     _dialing = false;
     _waitingForPermission = false;
     _engineRunning = false;
+    _reconnecting = false;
+    _tunnel = const {};
+    _stages++;
     _engineStoppedAt = DateTime.now();
     _vpn.disconnect();
   }
@@ -272,6 +369,13 @@ class VpnController extends ChangeNotifier {
   OpenVPN get engine => _vpn;
 }
 
+/// Name and addresses of the tunnel's interface (`tun0 10.8.0.6`).
+Future<Set<String>> tunnelInterface() async => {
+  for (final i in await NetworkInterface.list())
+    if (i.name.startsWith('tun'))
+      for (final a in i.addresses) '${i.name} ${a.address}',
+};
+
 /// The engine's OpenVPN 2.5+ disables compression by default: a profile
 /// with `compress`/`comp-lzo` but no `allow-compression` exits at startup
 /// ("Cannot set compress ... allow-compression is set to 'no'").
@@ -281,6 +385,9 @@ class VpnController extends ChangeNotifier {
 /// an options error ("Temporary directory (--tmp-dir) fails with '/tmp'")
 /// — point it at the app cache dir instead (on Android,
 /// [Directory.systemTemp] IS the app's cache dir).
+///
+/// `persist-tun` keeps the tunnel open while the engine dials again after a
+/// break ([VpnController.tunnelUp]).
 String sanitizeVpnConfig(String config) {
   final lower = config.toLowerCase();
   final buffer = StringBuffer(config);
@@ -290,6 +397,9 @@ String sanitizeVpnConfig(String config) {
   }
   if (!lower.contains('tmp-dir')) {
     buffer.write('\ntmp-dir ${Directory.systemTemp.path}\n');
+  }
+  if (!RegExp(r'^\s*persist-tun\b', multiLine: true).hasMatch(lower)) {
+    buffer.write('\npersist-tun\n');
   }
   return buffer.toString();
 }
