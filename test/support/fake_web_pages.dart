@@ -101,6 +101,28 @@ class FakeWebPage extends PlatformInAppWebViewController {
     _view.params.onLoadStop?.call(controller, at);
   }
 
+  /// How often codeview asked for it again.
+  int reloads = 0;
+
+  @override
+  Future<void> reload() async => reloads++;
+
+  /// The connection broke off before the page came (Android shows its own
+  /// error page then: a start and a stop).
+  void breaksOff() {
+    final at = WebUri(url);
+    _view.params.onLoadStart?.call(controller, at);
+    _view.params.onReceivedError?.call(
+      controller,
+      WebResourceRequest(url: at, isForMainFrame: true),
+      WebResourceError(
+        type: WebResourceErrorType.CANNOT_CONNECT_TO_HOST,
+        description: 'net::ERR_CONNECTION_ABORTED',
+      ),
+    );
+    _view.params.onLoadStop?.call(controller, at);
+  }
+
   /// The page (or something in it, from [host]) asks for a login.
   Future<HttpAuthResponse?> asksForLogin({required String host}) =>
       _view.params.onReceivedHttpAuthRequest!(

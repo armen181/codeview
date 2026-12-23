@@ -118,17 +118,24 @@ void main() {
       expect(await count('pages'), before, reason: 'not loaded anew');
       expect(await count('ticks'), greaterThan(ticks + 2), reason: 'it works');
 
-      // It breaks while the page loads: the page comes all the same.
-      await ask('/drop');
-      await tester.pump(const Duration(milliseconds: 500));
+      // It breaks while the page loads: the page comes all the same. On
+      // Wi-Fi the engine replaces the tunnel after a break; depending on the
+      // moment, the page's connection ends with it or is made beside it.
       final page = tester.state<ServerWebViewState>(find.byType(ServerWebView));
-      page.reload();
-      await until(
-        () async => await count('pages') > before && !page.isFailed,
-        const Duration(seconds: 15),
-      );
-      await tester.pump(const Duration(seconds: 3));
-      expect(page.isFailed, isFalse);
+      for (final ms in [200, 500, 750, 900, 1050]) {
+        final had = await count('pages');
+        await ask('/drop');
+        await tester.pump(Duration(milliseconds: ms));
+        page.reload();
+        final loading = Stopwatch()..start();
+        await until(
+          () async => await count('pages') > had && !page.isFailed,
+          const Duration(seconds: 12),
+        );
+        debugPrint('ASKED ${ms}ms INTO A BREAK, loaded ${loading.elapsed}');
+        await tester.pump(const Duration(seconds: 4));
+        expect(page.isFailed, isFalse);
+      }
       final now = await count('pages');
 
       // A longer one, like a phone call without mobile data: the page asks

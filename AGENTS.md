@@ -209,7 +209,13 @@ flutter build apk --debug
   the phone has no network, which Android is asked for: a call can suspend
   mobile data; and only in the foreground, else once codeview is back); a
   tap on the pill does it at once. The engine opens a SECOND interface with the same address
-  after the break (tun0, tun1): only the address counts. The plugin passes on
+  after the break (tun0, tun1): only the address counts. It does so on Wi-Fi
+  (it compares its settings without the local networks it added itself, so
+  they always differ) and when the network changed. The connections of the
+  old one end then (`ERR_CONNECTION_ABORTED`), and one made in that moment
+  goes out beside the VPN and hangs ~20 s: 1 s after the break
+  `ServerWebViewState.vpnMended` asks once more for a page that failed or
+  was loading. A page that is there stays. The plugin passes on
   a stage only when it differs from the last one, so two "unknown" ones in a
   row (`reconnect`, `no_connection`, `noprocess`) reach the app as one.
   `tool/vpn_test/run.sh <device_id>` tests all this on a phone with a

@@ -7,9 +7,12 @@ import 'package:codeview/data/server_store.dart';
 import 'package:codeview/data/settings_store.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/screens/home_screen.dart';
+import 'package:codeview/vpn/vpn_controller.dart';
 import 'package:codeview/widgets/http_auth_dialog.dart';
+import 'package:codeview/widgets/server_webview.dart';
 import 'package:codeview/screens/server_form_sheet.dart';
 
+import '../support/fake_vpn_engine.dart';
 import '../support/fake_web_pages.dart';
 import '../support/still_screen.dart';
 
@@ -26,11 +29,20 @@ void main() {
   const a = Server(id: 'a', name: 'Alpha', url: 'http://192.0.2.1:4096');
   const b = Server(id: 'b', name: 'Beta', url: 'http://192.0.2.2:4096');
 
-  Future<void> home(WidgetTester tester, List<Server> servers) async {
+  Future<void> home(
+    WidgetTester tester,
+    List<Server> servers, {
+    VpnController? vpn,
+  }) async {
     stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     store = ServerStore();
     await store.save(servers);
+    if (vpn != null) {
+      await const SettingsStore().setVpnConfig('client\nremote 1.2.3.4');
+      await const SettingsStore().setVpnEnabled(true);
+      await const SettingsStore().setVpnReloadDelay(0);
+    }
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
@@ -38,6 +50,7 @@ void main() {
           settingsStore: SettingsStore(),
           serverProbe: (_) async => true,
           restartApp: () async {},
+          vpnController: vpn,
         ),
       ),
     );
@@ -217,6 +230,112 @@ void main() {
         web.live(url).single.scripts.any((s) => s.contains('subtle'));
     expect(crypto(a.url), isTrue);
     expect(crypto('http://site.example/'), isFalse);
+  });
+
+  group('after a break the VPN mended', () {
+    late VpnController vpn;
+
+    /// Both pages are there; then the connection under the tunnel breaks.
+    Future<void> connected(WidgetTester tester) async {
+      vpn = VpnController(
+        vpn: FakeVpnEngine(),
+        readTunnel: () async => {'10.8.0.2'},
+        isOnline: () async => true,
+      );
+      await home(tester, [a, b], vpn: vpn);
+      vpn.engineConnected();
+      await tester.pump(const Duration(seconds: 1));
+      await preload(tester);
+    }
+
+    Future<void> mended(WidgetTester tester) async {
+      vpn.engineReconnects();
+      await tester.pump(const Duration(seconds: 5));
+    }
+
+    Future<void> close(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(minutes: 3));
+    }
+
+    testWidgets(
+      'a page that broke off is loaded again, also behind the shown one; '
+      'the others stay',
+      (tester) async {
+        await connected(tester);
+        final (first, second) = (
+          web.live(a.url).single,
+          web.live(b.url).single,
+        );
+        vpn.engineLosesConnection();
+        await tester.pump(const Duration(seconds: 1));
+        // The tunnel is replaced: its connections end.
+        second.breaksOff();
+        await tester.pump();
+        expect(second.reloads, 0, reason: 'there is no VPN yet');
+        await mended(tester);
+        expect((first.reloads, second.reloads), (0, 1));
+        expect(web.live(a.url).single, first);
+        await close(tester);
+      },
+    );
+
+    testWidgets('one that was asked for in it, too: its connection may have '
+        'gone out beside the VPN', (tester) async {
+      await connected(tester);
+      final (first, second) = (web.live(a.url).single, web.live(b.url).single);
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 1));
+      tester
+          .stateList<ServerWebViewState>(find.byType(ServerWebView))
+          .first
+          .reload();
+      expect(first.reloads, 1);
+      await mended(tester);
+      expect((first.reloads, second.reloads), (2, 0));
+
+      // It has come: the next break leaves it alone.
+      first.loads();
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 1));
+      await mended(tester);
+      expect(first.reloads, 2);
+      await close(tester);
+    });
+
+    testWidgets('one that never had an answer starts anew', (tester) async {
+      await connected(tester);
+      final silent = web.live(b.url).single;
+      await edit(tester, () async {
+        await tester.enterText(find.byKey(serverPasswordFieldKey), 'new');
+      });
+      final first = web.live(a.url).single; // not answered yet
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 1));
+      await mended(tester);
+      expect(first.gone, isTrue);
+      expect(web.live(a.url), hasLength(1));
+      expect(silent.gone, isFalse);
+      await close(tester);
+    });
+
+    testWidgets('nothing is asked when it breaks again at once', (
+      tester,
+    ) async {
+      await connected(tester);
+      final first = web.live(a.url).single;
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 1));
+      first.breaksOff();
+      vpn.engineReconnects();
+      await tester.pump(const Duration(milliseconds: 300));
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 5));
+      expect(first.reloads, 0);
+      await mended(tester);
+      expect(first.reloads, 1);
+      await close(tester);
+    });
   });
 
   // A finger catches the closing menu again, which makes its second tap

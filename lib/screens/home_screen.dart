@@ -358,6 +358,7 @@ class _HomeScreenState extends State<HomeScreen>
     _vpnReconnectTimer?.cancel();
     _vpnConnectTimer?.cancel();
     _stuckCheckTimer?.cancel();
+    _vpnMendedTimer?.cancel();
     _directProbeTimer?.cancel();
     _tunnelDownFallback?.cancel();
     _loadProgress.dispose();
@@ -1214,6 +1215,11 @@ class _HomeScreenState extends State<HomeScreen>
   static const Duration _vpnMendLimit = Duration(minutes: 2);
   Timer? _vpnConnectTimer;
 
+  /// How long after a mended break the pages are looked at: one that was
+  /// loading comes by itself then, or not ([ServerWebViewState.vpnMended]).
+  static const Duration _vpnMendedDelay = Duration(seconds: 1);
+  Timer? _vpnMendedTimer;
+
   /// That time is over, in the background: dial when codeview is back.
   bool _mendOverdue = false;
 
@@ -1259,6 +1265,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
     if (_vpn.isConnected) _mendOverdue = false;
     if (!up) _stuckCheckTimer?.cancel();
+    if (!_vpn.isConnected) _vpnMendedTimer?.cancel();
     if (up != _lastTunnelUp) {
       if (up) _noteDirectPages();
       _newPages(_servers);
@@ -1284,7 +1291,15 @@ class _HomeScreenState extends State<HomeScreen>
         );
       }
     } else if (up) {
-      if (_vpn.isConnected && !_lastVpnConnected) _flashConnected();
+      if (_vpn.isConnected && !_lastVpnConnected) {
+        _flashConnected();
+        _vpnMendedTimer?.cancel();
+        _vpnMendedTimer = Timer(_vpnMendedDelay, () {
+          for (final server in _servers) {
+            _pageOf(server)?.vpnMended();
+          }
+        });
+      }
     } else {
       // Left the connected state (drop/interruption/failure) — the pill
       // returns and the reconnect cycle may start.

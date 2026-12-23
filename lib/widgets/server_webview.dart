@@ -595,9 +595,31 @@ class ServerWebViewState extends State<ServerWebView> {
 
   /// Reloads the current page (no-op when the webview isn't ready).
   Future<void> reload() async {
+    final controller = _controller;
+    if (controller == null) return;
+    _reloading = true;
     try {
-      await _controller?.reload();
+      await controller.reload();
     } catch (_) {}
+  }
+
+  /// The page was asked for again, and its server has not answered yet.
+  bool _reloading = false;
+
+  /// The VPN mended a break. A page that is there stays as it is. One that
+  /// was loading may have lost its connection when the tunnel was replaced,
+  /// or have made it just then, beside the VPN, where nobody answers: it is
+  /// asked for once more.
+  void vpnMended() {
+    if (_loadFailed || _reloading) {
+      reload();
+    } else if (waitingForServer) {
+      // It never had an answer: there is nothing to reload yet.
+      setState(() {
+        _controller = null;
+        _generation++;
+      });
+    }
   }
 
   /// Applies the text-size percentage natively via `textZoom` — the
@@ -752,6 +774,7 @@ class ServerWebViewState extends State<ServerWebView> {
           onLoadStart: (controller, url) {
             _currentUrl = url;
             _shownUrl = url;
+            _reloading = false;
             _setFailed(false);
             // A new page has no sheet open.
             if (_watchesSheets) {
