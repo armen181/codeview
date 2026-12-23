@@ -1,9 +1,10 @@
 import 'dart:async';
+import 'dart:ui' show Locale, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 
-import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/speech/insert_script.dart';
+import 'package:codeview/speech/recent_dictations.dart';
 import 'package:codeview/speech/speech_service.dart';
 
 /// Push-to-talk button states.
@@ -36,8 +37,7 @@ String voiceErrorMessage(String? code) {
     case 'unavailable':
       return 'Speech recognition is not available on this device.';
     case 'network':
-      return 'Speech service unreachable — check the connection or enable '
-          'offline recognition in Settings.';
+      return 'Speech service not reachable. Check the internet connection.';
     case 'no-match':
       return 'No speech detected. Try again.';
     case 'timeout':
@@ -45,7 +45,9 @@ String voiceErrorMessage(String? code) {
     case 'busy':
       return 'Speech recognizer is busy. Try again.';
     case 'no-composer':
-      return 'OpenCode chat input not found — open a chat session first.';
+      return 'Chat input not found. Open a chat first.';
+    case 'no-terminal':
+      return 'The terminal is not connected.';
     case 'insert-failed':
       return 'Could not insert the recognized text.';
     case 'language-not-supported':
@@ -57,35 +59,126 @@ String voiceErrorMessage(String? code) {
   }
 }
 
+/// The language tag the speech service gets for [locale] ("uk-UA"). A
+/// script ("zh-Hans-CN") is left out: the service does not know it.
+String speechLanguageTag(Locale locale) {
+  if (locale.languageCode == 'und') return 'en-US';
+  final country = locale.countryCode ?? '';
+  return country.isEmpty
+      ? locale.languageCode
+      : '${locale.languageCode}-$country';
+}
+
+/// Shown when the button is pressed while the last dictation is still being
+/// recognized or inserted.
+const String kStillWorkingMessage = 'Still working on your last dictation.';
+
+/// Shown with the text of a dictation that ended without a release.
+const String kInterruptedMessage =
+    'Dictation interrupted. The text was not inserted.';
+
+/// The same, for a hands-free dictation nobody ended.
+const String kHandsFreeLimitMessage =
+    'Hands-free dictation stopped by itself. The text was not inserted.';
+
+/// The recording stopped by itself while the button was held.
+const String kMicStoppedMessage =
+    'The microphone stopped. The text was not inserted.';
+
+/// The recording did not reach the speech service; it is still there.
+const String kUnsentMessage =
+    'No connection to the speech service. Your recording is kept.';
+
+/// [DictationOffer.onRetry] after the recording was dropped.
+const String kClipGoneMessage = 'The recording is no longer there.';
+
+/// One press of the button, from the start to the inserted text.
+class _Session {
+  _Session(
+    this.id, {
+    required this.mode,
+    required this.autoFocus,
+    required this.autoSend,
+  });
+
+  final int id;
+  final PttMode mode;
+  final bool autoFocus;
+  final bool autoSend;
+
+  /// The native side was asked to start (so it must hear about a cancel).
+  bool requested = false;
+
+  /// Recording.
+  bool listening = false;
+
+  /// Released: the text is awaited or being inserted.
+  bool released = false;
+
+  /// Goes on without a finger on the button.
+  bool handsFree = false;
+
+  /// The languages it is recognized in.
+  List<String> languages = const [];
+
+  /// Ended by the system, not by the user: the text is only offered, with
+  /// this message.
+  String? interruptedMessage;
+}
+
 /// Orchestrates the push-to-talk flow: press -> listen, release -> insert.
 ///
 /// Owns the state machine (idle -> listening -> processing -> idle/error),
 /// the permission/availability pre-checks and the insertion into the
-/// webview via the injected [evaluate] callback (which runs the script on
-/// the active server's page).
+/// active server's page via the injected [insert] callback.
+///
+/// One dictation at a time ([_session]); events of an earlier one are
+/// ignored.
 class SpeechController extends ChangeNotifier {
   SpeechController({
     required this.service,
-    required this.evaluate,
-    this.pageProfile,
+    required this.insert,
     this.processResult,
     this.onError,
+    this.onOffer,
     this.previewLinger = const Duration(milliseconds: 1500),
-  }) {
+    this.insertTimeout = const Duration(seconds: 10),
+    this.resultTimeout = const Duration(seconds: 75),
+    this.handsFreeLimit = const Duration(minutes: 2),
+    RecentDictations? recent,
+    this.systemLocale,
+  }) : recent = recent ?? RecentDictations() {
     _subscription = service.events.listen(_onEvent);
   }
+
+  /// The phone's language (tests); the real one when not given.
+  final Locale Function()? systemLocale;
 
   /// How long the live preview keeps the final text once a session has
   /// ended (inserted, cancelled or failed) before it clears and fades out.
   final Duration previewLinger;
   Timer? _previewClearTimer;
 
-  final SpeechService service;
-  final Future<bool> Function(String script) evaluate;
+  /// A page that does not answer must not block the button.
+  final Duration insertTimeout;
 
-  /// The active page's profile (where its chat composer is and how it
-  /// takes text), for the plain insert; opencode's when not given.
-  final PageProfile? Function()? pageProfile;
+  /// From the release to the text. The native side gives up after a
+  /// minute; this only covers it never saying so.
+  final Duration resultTimeout;
+
+  /// A forgotten hands-free dictation ends by itself.
+  final Duration handsFreeLimit;
+
+  final SpeechService service;
+
+  /// Puts a text into the active page; throws an [InsertFailure] that says
+  /// why it did not work.
+  final Future<bool> Function(
+    String text, {
+    required bool autoFocus,
+    required bool autoSend,
+  })
+  insert;
 
   /// Optional override for the default insert behavior: when set, the
   /// recognized text is handed to this callback instead of being inserted
@@ -101,15 +194,44 @@ class SpeechController extends ChangeNotifier {
   processResult;
   final void Function(String message)? onError;
 
+  /// A recognized text did not reach the chat input: show the message and
+  /// let the user insert ([insertAsText]) or copy the text. Without this
+  /// callback [onError] gets the message alone.
+  final void Function(DictationOffer offer)? onOffer;
+
+  /// The last recognized texts, whatever became of them.
+  final RecentDictations recent;
+
   late final StreamSubscription<SpeechEvent> _subscription;
   VoiceInputState _state = VoiceInputState.idle;
   String? _previewText;
-  bool _starting = false;
-  bool _pendingStop = false;
-  bool _cancelled = false;
+  _Session? _session;
+  PttMode? _mode;
+  int _lastSessionId = 0;
+  bool _disposed = false;
   Timer? _errorResetTimer;
+  Timer? _resultTimer;
+  Timer? _handsFreeTimer;
 
   VoiceInputState get state => _state;
+
+  /// Which button [state] is about; null when idle.
+  PttMode? get activeMode => _state == VoiceInputState.idle ? null : _mode;
+
+  /// How loud it is right now, 0 to 1 (0 when not listening). Apart from
+  /// the controller's own listeners: it changes ten times a second.
+  ValueListenable<double> get level => _level;
+  final ValueNotifier<double> _level = ValueNotifier(0);
+
+  /// The dictation goes on without a finger on the button, until [stop].
+  bool get handsFree {
+    final session = _session;
+    return session != null && session.handsFree && !session.released;
+  }
+
+  /// Whether a press starts a dictation now (false while one is recorded,
+  /// recognized or inserted).
+  bool get canStart => _session == null;
 
   /// Live text for the preview window: the latest partial while
   /// listening, the final recognized text after the result.
@@ -117,163 +239,324 @@ class SpeechController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _errorResetTimer?.cancel();
     _previewClearTimer?.cancel();
+    _resultTimer?.cancel();
+    _handsFreeTimer?.cancel();
+    _level.dispose();
     _subscription.cancel();
+    final session = _session;
+    _session = null;
+    if (session != null && session.requested) service.cancel(session.id);
     service.done();
     super.dispose();
   }
 
-  /// Press-and-hold start. Idempotent while already listening/processing.
+  /// Press-and-hold start. Nothing happens while already listening; while
+  /// the last dictation is still being worked on, [onError] says so.
+  /// [languages]: the first one counts; none = the phone's language.
+  /// [preview]: show the text while listening (see [previewText]).
   Future<void> start({
     required bool autoFocus,
     required bool autoSend,
     List<String> languages = const [],
     PttMode mode = PttMode.smart,
+    bool preview = true,
   }) async {
-    if (_state != VoiceInputState.idle || _starting) return;
-    _starting = true;
-    _pendingStop = false;
-    _cancelled = false;
-    _mode = mode;
-    _previewText = null;
-    try {
-      if (!await service.isAvailable()) {
-        _fail('unavailable');
-        return;
-      }
-      if (!await service.requestPermission()) {
-        _fail('permission');
-        return;
-      }
-      final result = await service.start(languages: languages);
-      if (!result.ok) {
-        _fail(result.errorCode);
-        return;
-      }
-      if (_pendingStop) {
-        // Released before recognition actually started — abort silently.
-        _pendingStop = false;
-        _cancelled = true;
-        await service.stop();
-        return;
-      }
-      _autoFocus = autoFocus;
-      _autoSend = autoSend;
-      _setState(VoiceInputState.listening);
-    } finally {
-      _starting = false;
+    final running = _session;
+    if (running != null) {
+      if (running.released) onError?.call(kStillWorkingMessage);
+      return;
     }
+    final session = _session = _Session(
+      ++_lastSessionId,
+      mode: mode,
+      autoFocus: autoFocus,
+      autoSend: autoSend,
+    );
+    _mode = mode;
+    _errorResetTimer?.cancel();
+    _previewText = null;
+    _setState(VoiceInputState.idle);
+    // After every wait: released or cancelled meanwhile = nothing to do.
+    if (!await service.isAvailable()) {
+      if (_session == session) _fail('unavailable');
+      return;
+    }
+    if (_session != session) return;
+    if (!await service.requestPermission()) {
+      if (_session == session) _fail('permission');
+      return;
+    }
+    if (_session != session) return;
+    session.requested = true;
+    session.languages = languages.isNotEmpty
+        ? languages
+        : [
+            speechLanguageTag(
+              systemLocale?.call() ?? PlatformDispatcher.instance.locale,
+            ),
+          ];
+    final result = await service.start(
+      session: session.id,
+      languages: session.languages,
+      preview: preview,
+    );
+    if (_session != session || session.released) return;
+    if (!result.ok) {
+      _fail(result.errorCode);
+      return;
+    }
+    session.listening = true;
+    _setState(VoiceInputState.listening);
+  }
+
+  /// Keeps the running dictation going when the finger is lifted; [stop]
+  /// ends it, [interrupt] or [handsFreeLimit] at the latest.
+  void lockHandsFree() {
+    final session = _session;
+    if (session == null || session.released || session.handsFree) return;
+    session.handsFree = true;
+    _handsFreeTimer = Timer(
+      handsFreeLimit,
+      () => interrupt(kHandsFreeLimitMessage),
+    );
+    notifyListeners();
+  }
+
+  /// The recording is over (any way).
+  void _endRecording() {
+    _handsFreeTimer?.cancel();
+    if (!_disposed) _level.value = 0;
   }
 
   /// Release: stop listening; the final result is inserted when it lands.
   Future<void> stop() async {
-    _pendingStop = true;
-    if (_state == VoiceInputState.listening) {
-      await service.stop();
-    }
+    final session = _session;
+    if (session == null || session.released) return;
+    // Released before the recording began (e.g. during the permission
+    // question): there is nothing to recognize.
+    if (!session.listening) return cancel();
+    session.released = true;
+    _endRecording();
+    _awaitResult(session);
+    await service.stop(session.id);
   }
 
-  /// The gesture was cancelled (finger moved away, mis-tap) — discard the
-  /// result. Also aborts a start still in flight (the platform start has
-  /// not returned yet), or the session would carry on into 'listening'
-  /// with nobody holding the button.
+  void _awaitResult(_Session session) {
+    _setState(VoiceInputState.processing);
+    _resultTimer?.cancel();
+    _resultTimer = Timer(resultTimeout, () {
+      if (_session != session) return;
+      service.cancel(session.id);
+      _fail('timeout');
+    });
+  }
+
+  /// The recording of [lost] did not get through. What the preview knew of
+  /// it is offered, and to send it again.
+  void _offerRetry(_Session lost) {
+    final soFar = _previewText ?? '';
+    recent.add(soFar);
+    _fail(
+      'network',
+      text: soFar,
+      message: kUnsentMessage,
+      onRetry: () => _retry(lost),
+    );
+  }
+
+  Future<void> _retry(_Session lost) async {
+    if (_disposed) return;
+    final running = _session;
+    if (running != null) {
+      if (running.released) onError?.call(kStillWorkingMessage);
+      return;
+    }
+    final session = _session =
+        _Session(
+            ++_lastSessionId,
+            mode: lost.mode,
+            autoFocus: lost.autoFocus,
+            autoSend: lost.autoSend,
+          )
+          ..requested = true
+          ..released = true
+          ..languages = lost.languages
+          ..interruptedMessage = lost.interruptedMessage;
+    _mode = session.mode;
+    _errorResetTimer?.cancel();
+    _previewText = null;
+    _awaitResult(session);
+    if (await service.retry(session.id, session.languages)) return;
+    if (_session != session) return;
+    _resultTimer?.cancel();
+    _session = null;
+    _setState(VoiceInputState.idle);
+    onError?.call(kClipGoneMessage);
+  }
+
+  /// The gesture was cancelled (a mis-tap): the dictation is thrown away
+  /// and the button is free again at once. Does nothing after the release:
+  /// a stray touch must not lose the last dictation.
   Future<void> cancel() async {
-    _cancelled = true;
-    _pendingStop = true;
-    if (_state == VoiceInputState.listening) {
-      await service.stop();
+    final session = _session;
+    if (session == null || session.released) return;
+    _session = null;
+    _endRecording();
+    final cancelled = session.requested ? service.cancel(session.id) : null;
+    _setState(VoiceInputState.idle);
+    await cancelled;
+  }
+
+  /// The hold ended without a release: the system took the touch away, or
+  /// the app went to the background. What was said is recognized and then
+  /// offered ([onOffer]) with [message], not inserted or sent.
+  Future<void> interrupt([String message = kInterruptedMessage]) async {
+    final session = _session;
+    if (session == null || session.released) return;
+    session.interruptedMessage = message;
+    await stop();
+  }
+
+  /// Hands [text] back to the user with [message] (see [onOffer]).
+  void offer(String text, String message, {void Function()? onRetry}) {
+    if (_disposed) return;
+    final onOffer = this.onOffer;
+    if (onOffer != null) {
+      onOffer(DictationOffer(text: text, message: message, onRetry: onRetry));
+    } else {
+      onError?.call(message);
     }
   }
 
-  bool _autoFocus = true;
-  bool _autoSend = false;
-  PttMode _mode = PttMode.smart;
+  /// Inserts a text the user picked (an [offer] or a [recent] one) as it
+  /// is: no AI, and never sent by itself. Says so when it did not work.
+  Future<bool> insertAsText(String text, {bool autoFocus = false}) async {
+    final failure = await _guarded(
+      () => insert(text, autoFocus: autoFocus, autoSend: false),
+    );
+    if (failure != null) offer(text, voiceErrorMessage(failure));
+    return failure == null;
+  }
 
   void _onEvent(SpeechEvent event) {
+    final session = _session;
+    if (session == null) return;
+    if (event.session != null && event.session != session.id) return;
     switch (event.type) {
       case SpeechEventType.listening:
-        _setState(VoiceInputState.listening);
-        break;
       case SpeechEventType.retrying:
-        // Offline -> online fallback happened natively; stay listening.
-        _errorResetTimer?.cancel();
-        _setState(VoiceInputState.listening);
+        if (!session.released) _setState(VoiceInputState.listening);
+        break;
+      case SpeechEventType.level:
+        if (!session.released) _level.value = event.level!.clamp(0, 1);
         break;
       case SpeechEventType.partial:
         _previewText = event.text;
         notifyListeners();
         break;
       case SpeechEventType.result:
-        _handleResult(event.text ?? '');
+        _handleResult(session, event.text ?? '');
         break;
       case SpeechEventType.error:
-        _handleError(event.errorCode);
+        _resultTimer?.cancel();
+        // Recorded, but not recognized: the native side has the recording.
+        final unsent =
+            event.errorCode == 'network' || event.errorCode == 'timeout';
+        if (session.released && unsent) {
+          _offerRetry(session);
+        } else {
+          _fail(event.errorCode);
+        }
         break;
     }
   }
 
-  PageProfile get _profile => pageProfile?.call() ?? kOpencodeProfile;
-
-  Future<void> _handleResult(String text) async {
-    try {
-      if (_cancelled || text.trim().isEmpty) {
-        if (text.trim().isEmpty && !_cancelled) {
-          _fail('no-match');
-        }
-        return;
-      }
+  Future<void> _handleResult(_Session session, String text) async {
+    // Nobody ended it: nothing goes into the page under a held finger.
+    if (!session.released) session.interruptedMessage ??= kMicStoppedMessage;
+    session.released = true;
+    _endRecording();
+    _resultTimer?.cancel();
+    String? failure;
+    if (text.trim().isEmpty) {
+      failure = 'no-match';
+    } else {
+      recent.add(text);
       _previewText = text;
       _setState(VoiceInputState.processing);
-      bool ok;
-      try {
-        ok = processResult != null
-            ? await processResult!(text, _autoFocus, _autoSend, _mode)
-            : await evaluate(
-                buildInsertScript(
-                  text: text,
-                  keepFocus: _autoFocus,
-                  autoSend: _autoSend,
-                  composerSelector: _profile.composerSelector,
-                  editorHandlesInput: _profile.editorHandlesInput,
-                ),
-              );
-      } catch (_) {
-        // Safety net: the AI flow reports its own errors, but an
-        // unexpected exception (e.g. a disposed context while the
-        // confirmation popup is open) must not become an uncaught error.
-        ok = false;
+      if (session.interruptedMessage == null) {
+        failure = await _guarded(() => _insert(session, text));
       }
-      if (!ok) _fail('insert-failed');
-    } finally {
-      // The keyboard may behave normally again once insertion is done.
-      await service.done();
-      if (_state != VoiceInputState.error) _setState(VoiceInputState.idle);
     }
-  }
-
-  void _handleError(String? code) {
-    if (_cancelled) {
-      // A cancelled session's error is expected — just reset quietly.
-      service.done();
+    if (_session != session) return; // disposed meanwhile
+    // The keyboard may behave normally again once insertion is done.
+    unawaited(service.done());
+    if (failure != null) {
+      _fail(failure, text: text);
+    } else {
+      _session = null;
       _setState(VoiceInputState.idle);
-      return;
+      final message = session.interruptedMessage;
+      if (message != null) offer(text, message);
     }
-    _fail(code);
   }
 
-  void _fail(String? code) {
+  /// Puts [text] where it belongs.
+  Future<bool> _insert(_Session session, String text) {
+    final processResult = this.processResult;
+    return processResult != null
+        ? processResult(text, session.autoFocus, session.autoSend, session.mode)
+        : insert(
+            text,
+            autoFocus: session.autoFocus,
+            autoSend: session.autoSend,
+          );
+  }
+
+  /// Runs an insert, with a limit; returns an error code when it failed.
+  Future<String?> _guarded(Future<bool> Function() insert) async {
+    try {
+      return await insert().timeout(insertTimeout) ? null : 'insert-failed';
+    } on InsertFailure catch (e) {
+      return switch (e.reason) {
+        'no-composer' || 'no-terminal' => e.reason,
+        _ => 'insert-failed',
+      };
+    } catch (_) {
+      // Safety net: the AI flow reports its own errors, but an
+      // unexpected exception (e.g. a disposed context while the
+      // confirmation popup is open) must not become an uncaught error.
+      return 'insert-failed';
+    }
+  }
+
+  /// Ends the session with an error; a recognized [text] is offered, and
+  /// [onRetry].
+  void _fail(
+    String? code, {
+    String text = '',
+    String? message,
+    void Function()? onRetry,
+  }) {
+    _session = null;
+    _endRecording();
     _errorResetTimer?.cancel();
     _setState(VoiceInputState.error);
-    onError?.call(voiceErrorMessage(code));
-    // Drop back to idle shortly after, so the next press works.
+    final says = message ?? voiceErrorMessage(code);
+    text.trim().isEmpty && onRetry == null
+        ? onError?.call(says)
+        : offer(text, says, onRetry: onRetry);
+    // Drop back to idle shortly after (a press before that works too).
     _errorResetTimer = Timer(const Duration(milliseconds: 2500), () {
       if (_state == VoiceInputState.error) _setState(VoiceInputState.idle);
     });
   }
 
   void _setState(VoiceInputState state) {
-    if (_state == state) return;
+    if (_state == state || _disposed) return;
     _state = state;
     // The session is over (any way): let the preview show the last text
     // briefly, then clear it. A new session cancels that.

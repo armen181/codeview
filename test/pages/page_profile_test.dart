@@ -122,9 +122,10 @@ void main() {
           script,
           contains("document.dispatchEvent(new Event('selectionchange'))"),
         );
+        expect(script, contains('+ "hi";'));
         expect(
           script,
-          contains("document.execCommand('insertText', false, \"hi\")"),
+          contains("document.execCommand('insertText', false, text)"),
         );
         expect(script, isNot(contains("new InputEvent('input'")));
         // opencode keeps its input event and never fakes a selectionchange.
@@ -141,10 +142,8 @@ void main() {
         editorHandlesInput: true,
       );
       expect(script, contains("new ClipboardEvent('paste'"));
-      expect(
-        script,
-        contains("setData('text/plain', \"line one\\nline two\")"),
-      );
+      expect(script, contains('const text = "line one\\nline two";'));
+      expect(script, contains("setData('text/plain', text)"));
       expect(script, isNot(contains("execCommand('insertText'")));
       // One line keeps execCommand.
       expect(
@@ -192,10 +191,6 @@ void main() {
       expect(script, contains("join('\\n')"));
       expect(script, contains("'BR'"));
       expect(script, isNot(contains('text: el.textContent')));
-    });
-
-    test('opencode keeps reading textContent', () {
-      expect(buildReadScript(), contains('text: el.textContent'));
     });
   });
 }

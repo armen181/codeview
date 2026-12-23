@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:codeview/ai/ai_providers.dart';
@@ -11,6 +13,8 @@ class SettingsStore {
   const SettingsStore();
 
   static const String _debugOverlayKey = 'debugOverlay';
+  static const String _gestureHintSeenKey = 'gestureHintSeen';
+  static const String _themeModeKey = 'themeMode';
   static const String _voiceEnabledKey = 'voiceInputEnabled';
   static const String _voiceAutoFocusKey = 'voiceInputAutoFocus';
   static const String _voiceAutoSendKey = 'voiceInputAutoSend';
@@ -33,6 +37,7 @@ class SettingsStore {
   static const String _switchSwipeKey = 'gestureSwitchSwipe';
   static const String _aiEnabledKey = 'aiAssistantEnabled';
   static const String _aiProviderKey = 'aiProvider';
+  static const String _aiSetupPrefix = 'aiSetup.';
   static const String _aiModelKey = 'aiModel';
   static const String _aiEndpointKey = 'aiEndpoint';
   static const String _aiApiKeyKey = 'aiApiKey';
@@ -43,6 +48,7 @@ class SettingsStore {
   static const String _aiThinkingKey = 'aiThinking';
   static const String _aiSecondButtonKey = 'aiSecondButton';
   static const String _keepScreenOnKey = 'keepScreenOn';
+  static const String _notificationsAskedKey = 'notificationsAsked';
   static const String _goProxyAdminUrlKey = 'goproxyAdminUrl';
   static const String _goProxyProxyUrlKey = 'goproxyProxyUrl';
   static const String _goProxyDeviceTokenKey = 'goproxyDeviceToken';
@@ -231,6 +237,23 @@ class SettingsStore {
   Future<void> setSwitchSwipe(int value) =>
       _saveInt(_switchSwipeKey, value.clamp(10, 60));
 
+  /// Forgets all gesture settings: their defaults apply again.
+  Future<void> resetGestures() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in const [
+        _drawerZoneTopKey,
+        _drawerZoneHeightKey,
+        _drawerSwipeKey,
+        _switchZoneBottomKey,
+        _switchZoneHeightKey,
+        _switchSwipeKey,
+      ]) {
+        await prefs.remove(key);
+      }
+    } catch (_) {}
+  }
+
   // ---- AI editing assistant ---------------------------------------------
 
   /// Master switch: routes dictated text through the LLM when the
@@ -248,7 +271,11 @@ class SettingsStore {
 
   /// Model name sent to the provider ('' = the provider default or a
   /// user entry).
-  Future<String> loadAiModel() => _loadString(_aiModelKey, '');
+  Future<String> loadAiModel() async => currentAiModel(
+    providerId: await loadAiProvider(),
+    endpoint: await loadAiEndpoint(),
+    model: await _loadString(_aiModelKey, ''),
+  );
 
   Future<void> setAiModel(String value) => _saveString(_aiModelKey, value);
 
@@ -262,6 +289,40 @@ class SettingsStore {
   Future<String> loadAiApiKey() => _loadString(_aiApiKeyKey, '');
 
   Future<void> setAiApiKey(String value) => _saveString(_aiApiKeyKey, value);
+
+  /// Puts the provider in use aside with its model, endpoint and key, for
+  /// [loadAiSetup]. Called before another provider takes the fields: a key
+  /// must never be sent to a provider it does not belong to.
+  Future<void> rememberAiSetup() async => _saveString(
+    '$_aiSetupPrefix${await loadAiProvider()}',
+    jsonEncode({
+      'model': await loadAiModel(),
+      'endpoint': await loadAiEndpoint(),
+      'apiKey': await loadAiApiKey(),
+    }),
+  );
+
+  /// What was set the last time [providerId] was in use; null: never.
+  Future<({String model, String endpoint, String apiKey})?> loadAiSetup(
+    String providerId,
+  ) async {
+    try {
+      final json = jsonDecode(
+        await _loadString('$_aiSetupPrefix$providerId', ''),
+      );
+      return (
+        model: currentAiModel(
+          providerId: providerId,
+          endpoint: json['endpoint'] as String,
+          model: json['model'] as String,
+        ),
+        endpoint: json['endpoint'] as String,
+        apiKey: json['apiKey'] as String,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Sampling temperature, 0.0-1.0. Default 0.2.
   Future<double> loadAiTemperature() => _loadDouble(_aiTemperatureKey, 0.2);
@@ -323,6 +384,22 @@ class SettingsStore {
   Future<void> setKeepScreenOn(bool value) =>
       _saveBool(_keepScreenOnKey, value);
 
+  /// 'system', 'light' or 'dark' (see platform/app_theme.dart).
+  Future<String> loadThemeMode() => _loadString(_themeModeKey, 'system');
+
+  Future<void> setThemeMode(String value) => _saveString(_themeModeKey, value);
+
+  /// The swipes were explained once (after the first server).
+  Future<bool> loadGestureHintSeen() => _loadBool(_gestureHintSeenKey);
+
+  Future<void> setGestureHintSeen() => _saveBool(_gestureHintSeenKey, true);
+
+  /// Android's question about notifications was put (whatever the answer).
+  Future<bool> loadNotificationsAsked() => _loadBool(_notificationsAskedKey);
+
+  Future<void> setNotificationsAsked() =>
+      _saveBool(_notificationsAskedKey, true);
+
   /// The GoProxy connection (Settings > GoProxy). The device token is
   /// stored in plaintext like the AI key and VPN credentials — never log it.
   Future<GoProxyConnection> loadGoProxy() async => GoProxyConnection(
@@ -340,6 +417,27 @@ class SettingsStore {
     await _saveString(_goProxyDeviceTokenIdKey, connection.deviceTokenId);
     await _saveString(_goProxyUsernameKey, connection.username);
   }
+
+  static String _terminalShellKey(String pc) => 'goproxyTerminalShell.$pc';
+
+  /// The shell the terminal of GoProxy's PC [pc] in the server list had last
+  /// ('' = none).
+  Future<String> loadTerminalShell(String pc) =>
+      _loadString(_terminalShellKey(pc), '');
+
+  Future<void> setTerminalShell(String pc, String shell) =>
+      _saveString(_terminalShellKey(pc), shell);
+
+  static const String _goProxyStatsOpenKey = 'goproxyStatsOpen';
+
+  /// The Statistics sections the user opened.
+  Future<Set<String>> loadGoProxyStatsOpen() async => (await _loadString(
+    _goProxyStatsOpenKey,
+    '',
+  )).split(',').where((k) => k.isNotEmpty).toSet();
+
+  Future<void> setGoProxyStatsOpen(Set<String> keys) =>
+      _saveString(_goProxyStatsOpenKey, keys.join(','));
 
   /// GoProxy's admin password ENCRYPTED with the Android Keystore (see
   /// `goproxy_password_vault.dart`) — this store never sees it in clear.

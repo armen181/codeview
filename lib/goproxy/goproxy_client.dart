@@ -61,10 +61,17 @@ class GoProxyClient {
   /// `{ok, session, expiresIn, mustChangePassword?}`. GoProxy's first-start
   /// username is `admin`.
   Future<GoProxyLogin> login(String username, String password) async {
-    final json = await sendJson('POST', '/api/auth/login', {
-      'username': username,
-      'password': password,
-    });
+    final Object? json;
+    try {
+      json = await sendJson('POST', '/api/auth/login', {
+        'username': username,
+        'password': password,
+      });
+    } on GoProxyException catch (e) {
+      // GoProxy says "Invalid token." here too.
+      if (!e.isUnauthorized) rethrow;
+      throw const GoProxyException(401, 'Wrong user name or password.');
+    }
     final map = json is Map ? json : const {};
     final session = map['session'];
     if (session is! String || session.isEmpty) {
@@ -230,6 +237,27 @@ class GoProxyClient {
   Future<void> undoClearErrors(String previous) =>
       sendJson('POST', '/api/actions/clear-errors', {'until': previous});
 
+  // ---- what is open now -------------------------------------------------------
+
+  /// Requests that are still open: held, waiting, uploading or streaming.
+  Future<List<GpActive>> activeRequests() async {
+    final json = _asMap(await getJson('/api/requests/active'));
+    return [
+      if (json['requests'] is List)
+        for (final a in json['requests'] as List) GpActive.fromJson(a),
+    ];
+  }
+
+  String _active(String id) =>
+      '/api/requests/active/${Uri.encodeComponent(id)}';
+
+  /// Lets a request held for peak hours go on now.
+  Future<void> resumeActive(String id) =>
+      sendJson('POST', '${_active(id)}/resume');
+
+  Future<void> cancelActive(String id) =>
+      sendJson('POST', '${_active(id)}/cancel');
+
   /// Re-poll every account's quota now.
   Future<void> recheckQuotas() => sendJson('POST', '/api/actions/recheck');
 
@@ -276,6 +304,10 @@ class GoProxyClient {
 
   // ---- web login only ------------------------------------------------------
 
+  /// Calls GoProxy answers only after it talked to the PC: 10 s to connect,
+  /// 15 s for a check, 30 s for its key. Hanging up earlier cancels the work.
+  static const Duration _pcWork = Duration(seconds: 60);
+
   /// The opencode web UI password GoProxy set on Remote PC [id] (web
   /// session only). A session whose password entry is older than 10
   /// minutes gets "password required": then it is retried once with
@@ -301,6 +333,24 @@ class GoProxyClient {
     return password is String && password.isNotEmpty ? password : null;
   }
 
+  /// A one-time link that opens the PC's DSH web UI through GoProxy, also
+  /// when it answers only on the PC itself. Same password rule and care as
+  /// [dshLogin].
+  Future<String> dshOpen(String id, {String? password}) async {
+    final json = await sendJson(
+      'POST',
+      '${_pc(id)}/dsh/open',
+      {'password': ?password},
+      false,
+      _pcWork,
+    );
+    final url = json is Map ? json['url'] : null;
+    if (url is! String || url.isEmpty) {
+      throw const GoProxyException(502, 'GoProxy sent no DSH link');
+    }
+    return url;
+  }
+
   /// Whether this GoProxy can make MCP keys for all PCs (PCs added later
   /// included): its API description names `mcpAllMachines`. The PC JSON
   /// cannot tell (GoProxy sends the field only when true). Errors = no.
@@ -324,6 +374,8 @@ class GoProxyClient {
       'POST',
       '/api/machines/${Uri.encodeComponent(id)}/dsh/login',
       {'password': ?password},
+      false,
+      _pcWork,
     );
     final url = json is Map ? json['url'] : null;
     if (url is! String || url.isEmpty) {
@@ -340,9 +392,13 @@ class GoProxyClient {
   /// Runs the status check now; returns the fresh status. [auto] = the
   /// periodic check (stored without an activity entry).
   Future<GpMachine> checkMachine(String id, {bool auto = false}) async {
-    final json = await sendJson('POST', '${_pc(id)}/check', {
-      if (auto) 'auto': true,
-    });
+    final json = await sendJson(
+      'POST',
+      '${_pc(id)}/check',
+      {if (auto) 'auto': true},
+      false,
+      _pcWork,
+    );
     return GpMachine.fromJson({
       'id': id,
       'status': json is Map ? json['status'] : null,
@@ -360,12 +416,13 @@ class GoProxyClient {
     required int port,
     required String user,
   }) async => _machineOf(
-    await sendJson('POST', '/api/machines', {
-      'name': name,
-      'host': host,
-      'port': port,
-      'user': user,
-    }),
+    await sendJson(
+      'POST',
+      '/api/machines',
+      {'name': name, 'host': host, 'port': port, 'user': user},
+      false,
+      _pcWork,
+    ),
   );
 
   /// Pins the host key the user compared (also re-confirms a changed key).
@@ -379,7 +436,13 @@ class GoProxyClient {
   /// Logs in ONCE with the PC's SSH [password] to install GoProxy's key
   /// (never stored by GoProxy or codeview).
   Future<GpMachine> installKey(String id, String password) async => _machineOf(
-    await sendJson('POST', '${_pc(id)}/install-key', {'password': password}),
+    await sendJson(
+      'POST',
+      '${_pc(id)}/install-key',
+      {'password': password},
+      false,
+      _pcWork,
+    ),
   );
 
   /// GoProxy's authorized_keys line and the command to add it by hand.
@@ -393,16 +456,20 @@ class GoProxyClient {
   }
 
   /// A one-time (60 s) terminal ticket for [cols]×[rows]; needs the admin
-  /// [password] when the last entry is over 10 minutes old.
+  /// [password] when the last entry is over 10 minutes old. GoProxy keeps the
+  /// shell when the phone goes away; [terminal] is a kept one to go back to.
   Future<String> terminalTicket(
     String id, {
     required int cols,
     required int rows,
+    String terminal = '',
     String? password,
   }) async {
     final json = await sendJson('POST', '${_pc(id)}/terminal-ticket', {
       'cols': cols,
       'rows': rows,
+      'keep': true,
+      if (terminal.isNotEmpty) 'terminal': terminal,
       'password': ?password,
     });
     final ticket = json is Map ? json['ticket'] : null;
@@ -412,13 +479,30 @@ class GoProxyClient {
     return ticket;
   }
 
+  /// Ends a kept terminal and what runs in it (it may have ended already).
+  Future<void> endTerminal(String id, String terminal) async {
+    try {
+      await sendJson(
+        'DELETE',
+        '${_pc(id)}/terminals/${Uri.encodeComponent(terminal)}',
+      );
+    } on GoProxyException catch (e) {
+      if (e.status != 404) rethrow;
+    }
+  }
+
   Future<void> renameMachine(String id, String name) =>
       sendJson('PATCH', _pc(id), {'name': name});
 
   /// Forgets the PC; [removeKey] first removes GoProxy's line from its
   /// authorized_keys.
-  Future<void> deleteMachine(String id, {bool removeKey = false}) =>
-      sendJson('DELETE', '${_pc(id)}${removeKey ? '?removeKey=1' : ''}');
+  Future<void> deleteMachine(String id, {bool removeKey = false}) => sendJson(
+    'DELETE',
+    '${_pc(id)}${removeKey ? '?removeKey=1' : ''}',
+    null,
+    false,
+    removeKey ? _pcWork : null,
+  );
 
   String _jobId(Object? json) {
     final id = json is Map ? json['jobId'] : null;
@@ -446,6 +530,30 @@ class GoProxyClient {
     await getJson('${_pc(id)}/jobs/${Uri.encodeComponent(jobId)}'),
   );
 
+  /// Ends the wait of a job that waits for an idle PC: [now] runs it at
+  /// once, else it is cancelled.
+  Future<void> endJobWait(String id, String jobId, {required bool now}) =>
+      sendJson('POST', '${_pc(id)}/jobs/${Uri.encodeComponent(jobId)}', {
+        'do': now ? 'now' : 'cancel',
+      });
+
+  /// Updates opencode and DSH on every PC that is online.
+  Future<List<GpUpdateStart>> updateAllMachines({bool whenIdle = false}) async {
+    final json = await sendJson('POST', '/api/machines/update-all', {
+      if (whenIdle) 'whenIdle': true,
+    });
+    final rows = json is Map ? json['machines'] : null;
+    return [
+      for (final r in rows is List ? rows : const [])
+        if (r is Map)
+          GpUpdateStart(
+            name: '${r['name'] ?? ''}',
+            jobId: '${r['jobId'] ?? ''}',
+            skipped: '${r['skipped'] ?? ''}',
+          ),
+    ];
+  }
+
   /// Turns the PC's opencode web UI on the LAN on/off (job id).
   Future<String> setMachineWebUi(
     String id, {
@@ -453,12 +561,14 @@ class GoProxyClient {
     int? port,
     bool rotatePassword = false,
     String? password,
+    bool whenIdle = false,
   }) async => _jobId(
     await sendJson('POST', '${_pc(id)}/webui', {
       'lan': lan,
       'port': ?port,
       'rotatePassword': rotatePassword,
       'password': ?password,
+      if (whenIdle) 'whenIdle': true,
     }),
   );
 
@@ -469,20 +579,26 @@ class GoProxyClient {
     String id,
     List<String> models, {
     required String defaultModel,
+    bool whenIdle = false,
   }) async => _jobId(
     await sendJson('PUT', '${_pc(id)}/models', {
       'models': models,
       'default': defaultModel,
+      if (whenIdle) 'whenIdle': true,
     }),
   );
 
   /// 0 = the general value, else 60..3600 s (job id).
-  Future<String> setMachineHeaderTimeout(String id, int seconds) async =>
-      _jobId(
-        await sendJson('PUT', '${_pc(id)}/header-timeout', {
-          'headerTimeoutSec': seconds,
-        }),
-      );
+  Future<String> setMachineHeaderTimeout(
+    String id,
+    int seconds, {
+    bool whenIdle = false,
+  }) async => _jobId(
+    await sendJson('PUT', '${_pc(id)}/header-timeout', {
+      'headerTimeoutSec': seconds,
+      if (whenIdle) 'whenIdle': true,
+    }),
+  );
 
   // ---- accounts --------------------------------------------------------------
 
@@ -546,8 +662,16 @@ class GoProxyClient {
 
   Future<void> deleteAccount(String id) => sendJson('DELETE', _acct(id));
 
-  /// The raw keys (account id → key), for "reveal key".
-  Future<Map<String, String>> accountKeys() async {
+  /// Raw keys are given only to a web login whose password was entered in
+  /// the last 10 minutes: enters it again when there is one to enter.
+  Future<void> _confirmPassword(String? password) async {
+    if (password == null) return;
+    await sendJson('POST', '/api/auth/verify-password', {'password': password});
+  }
+
+  /// The raw keys (account id → key), for "reveal key" (web login).
+  Future<Map<String, String>> accountKeys({String? password}) async {
+    await _confirmPassword(password);
     final json = _asMap(await getJson('/api/state?showKeys=1'));
     final list = json['accounts'] is List ? json['accounts'] as List : const [];
     return {
@@ -604,6 +728,21 @@ class GoProxyClient {
 
   Future<void> deleteGroup(String id) =>
       sendJson('DELETE', '/api/groups/${Uri.encodeComponent(id)}');
+
+  /// Who serves [model] now, and why (nothing is sent to a provider).
+  Future<GpPreview> routingPreview(String model) async => GpPreview.fromJson(
+    await getJson(
+      '/api/routing/preview?model=${Uri.encodeQueryComponent(model)}',
+    ),
+  );
+
+  /// Every model with prices, limits and the account that is next.
+  Future<GpCatalog> models() async =>
+      GpCatalog.fromJson(await getJson('/api/models'));
+
+  /// Keeps [model] on top of the list, or no longer.
+  Future<void> pinModel(String model, {required bool pinned}) =>
+      sendJson('PUT', '/api/models/pin', {'model': model, 'pinned': pinned});
 
   /// Replaces ALL routing rules and the preferred account ('' = auto).
   Future<void> setRouting({
@@ -704,21 +843,28 @@ class GoProxyClient {
 
   String _req(String id) => '/api/requests/${Uri.encodeComponent(id)}';
 
-  /// The captured request body (pretty JSON when it parses).
+  /// The captured request body as it was sent (JSON, up to many MB).
   Future<String> requestBody(String id) async {
-    final text = await getText('${_req(id)}/body');
-    try {
-      return const JsonEncoder.withIndent('  ').convert(jsonDecode(text));
-    } on FormatException {
-      return text;
-    }
+    final text = await sendJson('GET', '${_req(id)}/body', null, true, _slow);
+    return text is String ? text : '';
   }
 
   Future<GpCapturedResponse> requestResponse(String id) async =>
-      GpCapturedResponse.fromJson(await getJson('${_req(id)}/response'));
+      GpCapturedResponse.fromJson(
+        await sendJson('GET', '${_req(id)}/response', null, false, _slow),
+      );
 
   Future<Map<String, Object?>> replay(String id) async =>
       _asMap(await sendJson('POST', '${_req(id)}/replay', null, false, _slow));
+
+  /// What GoProxy reported since it started, the newest first (at most 50).
+  Future<List<GpNotification>> notifications() async {
+    final json = _asMap(await getJson('/api/events/history'));
+    return [
+      if (json['events'] is List)
+        for (final e in json['events'] as List) GpNotification.fromJson(e),
+    ];
+  }
 
   /// The newest daemon log lines, oldest first (web login).
   Future<List<String>> logs({int n = 500}) async {
@@ -730,8 +876,13 @@ class GoProxyClient {
     ];
   }
 
-  Future<String> exportConfig({bool keys = false}) =>
-      getText('/api/export/config?keys=${keys ? 1 : 0}');
+  Future<String> exportConfig() => getText('/api/export/config?keys=0');
+
+  /// With the raw keys (web login).
+  Future<String> exportConfigWithKeys({String? password}) async {
+    await _confirmPassword(password);
+    return getText('/api/export/config?keys=1');
+  }
 
   Future<String> exportRequests() => getText('/api/export/requests?n=0');
 
@@ -793,12 +944,14 @@ class GoProxyClient {
   Future<String> createMcpKey({
     required String name,
     required List<String> machines,
+    bool allMachines = false,
     String? password,
   }) async {
     final json = _asMap(
       await sendJson('POST', '/api/mcp/keys', {
         'name': name,
         'machines': machines,
+        if (allMachines) 'allMachines': true,
         'password': ?password,
       }),
     );
@@ -809,10 +962,12 @@ class GoProxyClient {
     String id, {
     String? name,
     List<String>? machines,
+    bool? allMachines,
     String? password,
   }) => sendJson('PATCH', '/api/mcp/keys/${Uri.encodeComponent(id)}', {
     'name': ?name,
     'machines': ?machines,
+    'allMachines': ?allMachines,
     'password': ?password,
   });
 

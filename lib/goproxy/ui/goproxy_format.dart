@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'package:codeview/goproxy/goproxy_controller.dart';
 
+export 'package:codeview/goproxy/goproxy_models.dart' show fmtCount, fmtUsd;
+
 String _span(Duration d) {
   if (d.inDays >= 1) return '${d.inDays}d';
   if (d.inHours >= 1) {
@@ -26,13 +28,17 @@ String fmtAgo(DateTime t, [DateTime? now]) {
   return '${d.inDays} d ago';
 }
 
-String fmtCount(num n) {
-  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
-  if (n >= 10000) return '${(n / 1000).toStringAsFixed(1)}k';
-  return n.round().toString();
+/// An amount as people type it, "10.50" or "10,50"; null when it is none.
+/// "1,000" is refused: it can mean one or a thousand.
+double? readAmount(String text) {
+  final m = RegExp(r'^(\d+)(?:\.(\d+)|,(\d{1,2}))?$').firstMatch(text.trim());
+  if (m == null) return null;
+  return double.parse('${m[1]}.${m[2] ?? m[3] ?? '0'}');
 }
 
-String fmtUsd(double v) => '\$${v.toStringAsFixed(2)}';
+/// A whole number as people type it; null when it is none.
+int? readCount(String text) =>
+    RegExp(r'^\d{1,15}$').hasMatch(text.trim()) ? int.parse(text.trim()) : null;
 
 /// Green → amber → red as a quota fills up.
 Color quotaColor(double percent, ColorScheme scheme) {
@@ -105,4 +111,19 @@ Future<GoProxyPassword?> askGoProxyAdminPassword(
   );
   // Not disposed: the dialog's exit animation still shows the field.
   return result;
+}
+
+/// The months for the eye.
+const gpMonths = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// The time today ("09:05"), else the day ("Dec 18").
+String fmtSince(DateTime t, [DateTime? now]) {
+  final l = t.toLocal(), n = (now ?? DateTime.now()).toLocal();
+  return l.year == n.year && l.month == n.month && l.day == n.day
+      ? '${l.hour.toString().padLeft(2, '0')}:'
+            '${l.minute.toString().padLeft(2, '0')}'
+      : '${gpMonths[l.month - 1]} ${l.day}';
 }

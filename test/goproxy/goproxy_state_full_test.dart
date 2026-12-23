@@ -65,6 +65,7 @@ void main() {
           'status': 200,
           'latencyMs': 1200,
           'firstTokenMs': 200,
+          'speedTps': 500,
           'tokens': {'output': 500},
         },
       ],
@@ -129,7 +130,7 @@ void main() {
     expect(a1.noApiAccess, isTrue);
     expect(a1.quotaAdvisory, isTrue);
     expect(a1.vpnEnabled, isTrue);
-    expect(a1.windows.first.allowance, 12.0);
+    expect(a1.windows.first.limit, 12.0);
     expect(a1.tracked5h, (requests: 3, tokens: 900));
     expect(s.groupOf('a1')?.id, 'g1');
     expect(s.groupOf('a2'), isNull);

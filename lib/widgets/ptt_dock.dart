@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'package:codeview/speech/speech_controller.dart';
+import 'package:codeview/widgets/motion.dart';
 import 'package:codeview/widgets/voice_input_button.dart';
 
 /// The push-to-talk dock on the right edge of OpenCode pages: one rounded
@@ -23,6 +26,7 @@ class PttDock extends StatefulWidget {
     required this.onAiStart,
     required this.onPressEnd,
     required this.onPressCancel,
+    this.onPressInterrupted,
     this.aiThinking = false,
   });
 
@@ -43,13 +47,51 @@ class PttDock extends StatefulWidget {
   final VoidCallback onPressEnd;
   final VoidCallback onPressCancel;
 
+  /// See [VoiceInputButton.onPressInterrupted].
+  final VoidCallback? onPressInterrupted;
+
   @override
   State<PttDock> createState() => _PttDockState();
 }
 
-class _PttDockState extends State<PttDock> {
+class _PttDockState extends State<PttDock> with WidgetsBindingObserver {
   /// One finger drives the dock at a time (across all segments).
   final _lock = PttPointerLock();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  /// No recording out of sight: a hands-free dictation ends when the dock
+  /// hides ([DockAutoHide]), another page covers it, or it goes away.
+  void _endHandsFree() {
+    if (!widget.controller.handsFree) return;
+    // After this frame: the listeners cannot rebuild during a build.
+    scheduleMicrotask(widget.onPressInterrupted ?? widget.controller.interrupt);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!TickerMode.valuesOf(context).enabled) _endHandsFree();
+  }
+
+  @override
+  void dispose() {
+    _endHandsFree();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// No recording in the background (the screen went off, another app).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      (widget.onPressInterrupted ?? widget.controller.interrupt)();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -83,6 +125,7 @@ class _PttDockState extends State<PttDock> {
               onPressStart: w.onAiStart,
               onPressEnd: w.onPressEnd,
               onPressCancel: w.onPressCancel,
+              onPressInterrupted: w.onPressInterrupted,
             ),
             const _DockDivider(),
           ],
@@ -93,6 +136,7 @@ class _PttDockState extends State<PttDock> {
             onPressStart: w.onMicStart,
             onPressEnd: w.onPressEnd,
             onPressCancel: w.onPressCancel,
+            onPressInterrupted: w.onPressInterrupted,
           ),
         ],
       ),
@@ -113,7 +157,8 @@ class _DockDivider extends StatelessWidget {
 
 /// Slides the PTT dock (and what belongs to it) off to the right and fades
 /// it out while [hidden] — e.g. an opencode bottom sheet is open — and
-/// brings it back after. Touches pass through while it is hidden.
+/// brings it back after. While it is hidden, touches pass through and the
+/// animations inside stand still (they would cost battery for nothing).
 class DockAutoHide extends StatelessWidget {
   const DockAutoHide({super.key, required this.hidden, required this.child});
 
@@ -125,12 +170,12 @@ class DockAutoHide extends StatelessWidget {
     ignoring: hidden,
     child: AnimatedSlide(
       offset: hidden ? const Offset(1.3, 0) : Offset.zero,
-      duration: const Duration(milliseconds: 240),
+      duration: motion(context, const Duration(milliseconds: 240)),
       curve: hidden ? Curves.easeInCubic : Curves.easeOutBack,
       child: AnimatedOpacity(
         opacity: hidden ? 0 : 1,
-        duration: const Duration(milliseconds: 200),
-        child: child,
+        duration: motion(context, const Duration(milliseconds: 200)),
+        child: TickerMode(enabled: !hidden, child: child),
       ),
     ),
   );

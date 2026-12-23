@@ -79,9 +79,9 @@ const PageProfile kDshProfile = PageProfile(
 );
 
 /// The page features of a server [type], or null: VS Code and plain pages
-/// get no scripts at all.
+/// get no scripts at all, and a terminal is no web page.
 PageProfile? pageProfileFor(ServerType type) => switch (type) {
   ServerType.opencode => kOpencodeProfile,
   ServerType.dsh => kDshProfile,
-  ServerType.vscode || ServerType.web => null,
+  ServerType.vscode || ServerType.web || ServerType.terminal => null,
 };

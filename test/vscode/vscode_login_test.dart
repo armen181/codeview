@@ -92,6 +92,13 @@ class FakeSink implements VscodeCookieSink {
 
 void main() {
   group('vscodeLoginUrl', () {
+    test('a path without the last slash is kept', () {
+      expect(
+        vscodeLoginUrl(Uri.parse('http://h:8080/code')),
+        Uri.parse('http://h:8080/code/login'),
+      );
+    });
+
     test('appends login to a bare server URL', () {
       expect(
         vscodeLoginUrl(Uri.parse('https://192.168.5.100:8080/')),

@@ -82,6 +82,8 @@ void main() {
     );
     await api.deleteAccount('a1');
     expect(await api.accountKeys(), {'a1': 'sk-live-1'});
+    // GoProxy asked for the password again: entered first.
+    expect(await api.accountKeys(password: 'pw'), {'a1': 'sk-live-1'});
     final test = await api.testAccount('a1');
     expect(test['ok'], true);
     await api.clearCooldown('a1');
@@ -101,6 +103,8 @@ void main() {
       'PUT /api/accounts {"id":"a1","vpn":{"enabled":true,'
           '"ovpn":"remote x 1194","authUser":"u"}}',
       'DELETE /api/accounts/a1',
+      'GET /api/state?showKeys=1',
+      'POST /api/auth/verify-password {"password":"pw"}',
       'GET /api/state?showKeys=1',
       'POST /api/accounts/a1/test',
       'POST /api/accounts/a1/clear-cooldown',
@@ -339,6 +343,62 @@ void main() {
       'POST /api/mcp/keys {"name":"new","machines":["m1"],"password":"pw"}',
       'PATCH /api/mcp/keys/k2 {"name":"renamed","machines":["m1","m2"]}',
       'DELETE /api/mcp/keys/k2',
+    ]);
+  });
+
+  test(
+    'what GoProxy works out itself: models, preview, open requests',
+    () async {
+      replies['GET /api/models'] = {
+        'families': [
+          {
+            'models': [
+              {'key': 'k', 'id': 'kimi-k3', 'name': 'Kimi K3'},
+            ],
+          },
+        ],
+      };
+      replies['GET /api/requests/active'] = {
+        'requests': [
+          {'id': 'r/1', 'phase': 'streaming'},
+        ],
+      };
+      replies['POST /api/machines/pc1/dsh/open'] = {
+        'url': 'http://gp:4882/pc/pc1/dsh/?gp_ticket=t',
+      };
+      expect((await api.models()).models.single.name, 'Kimi K3');
+      await api.pinModel('kimi-k3', pinned: true);
+      await api.routingPreview('zai-org/GLM-5.2');
+      expect((await api.activeRequests()).single.id, 'r/1');
+      await api.resumeActive('r/1');
+      await api.cancelActive('r/1');
+      expect(
+        await api.dshOpen('pc1', password: 'pw'),
+        'http://gp:4882/pc/pc1/dsh/?gp_ticket=t',
+      );
+      expect(log, [
+        'GET /api/models',
+        'PUT /api/models/pin {"model":"kimi-k3","pinned":true}',
+        'GET /api/routing/preview?model=zai-org%2FGLM-5.2',
+        'GET /api/requests/active',
+        'POST /api/requests/active/r%2F1/resume',
+        'POST /api/requests/active/r%2F1/cancel',
+        'POST /api/machines/pc1/dsh/open {"password":"pw"}',
+      ]);
+    },
+  );
+
+  test('the config with keys: the password first, when it was asked', () async {
+    replies['GET /api/export/config?keys=1'] = 'with keys';
+    replies['GET /api/export/config?keys=0'] = 'without';
+    expect(await api.exportConfig(), 'without');
+    expect(await api.exportConfigWithKeys(), 'with keys');
+    expect(await api.exportConfigWithKeys(password: 'pw'), 'with keys');
+    expect(log, [
+      'GET /api/export/config?keys=0',
+      'GET /api/export/config?keys=1',
+      'POST /api/auth/verify-password {"password":"pw"}',
+      'GET /api/export/config?keys=1',
     ]);
   });
 }

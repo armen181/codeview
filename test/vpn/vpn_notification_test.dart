@@ -6,18 +6,28 @@ import 'package:codeview/vpn/vpn_notification.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test("the VPN notification's Disconnect reaches the app", () async {
-    var disconnects = 0;
-    const VpnNotificationActions().onDisconnectRequested(() => disconnects++);
-    await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .handlePlatformMessage(
-          kVpnNotificationChannel.name,
-          kVpnNotificationChannel.codec.encodeMethodCall(
-            const MethodCall('disconnect'),
-          ),
-          (_) {},
-        );
-    expect(disconnects, 1);
+  Future<void> androidSays(String method) => TestDefaultBinaryMessengerBinding
+      .instance
+      .defaultBinaryMessenger
+      .handlePlatformMessage(
+        kVpnNotificationChannel.name,
+        kVpnNotificationChannel.codec.encodeMethodCall(MethodCall(method)),
+        (_) {},
+      );
+
+  test("the notification's Disconnect and a refused permission reach the "
+      'app', () async {
+    final events = <String>[];
+    const VpnNotificationActions().listen(
+      onDisconnect: () => events.add('disconnect'),
+      onPermissionDenied: () => events.add('denied'),
+    );
+    await androidSays('disconnect');
+    expect(events, ['disconnect']);
+    await androidSays('permissionDenied');
+    expect(events, ['disconnect', 'denied']);
+    await androidSays('something newer');
+    expect(events, ['disconnect', 'denied']);
     const VpnNotificationActions().clearHandler();
   });
 }

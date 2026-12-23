@@ -1,14 +1,13 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/accounts_page.dart';
 import 'package:codeview/goproxy/ui/admin_pages.dart';
-import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 
@@ -27,7 +26,8 @@ class GpSettingsPage extends StatefulWidget {
   State<GpSettingsPage> createState() => _GpSettingsPageState();
 }
 
-class _GpSettingsPageState extends State<GpSettingsPage> {
+class _GpSettingsPageState extends State<GpSettingsPage>
+    with GpWhileShown, GpLivePage {
   Map<String, Object?>? _raw;
   String? _error;
   int _pendingSignins = -1;
@@ -36,12 +36,16 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
   GoProxyClient get _api => _gp.api;
 
   @override
-  void initState() {
-    super.initState();
+  GoProxyController get liveController => _gp;
+
+  @override
+  void onShown() {
+    super.onShown();
     _load();
   }
 
   Future<void> _load() async {
+    if (_raw == null && _error != null) setState(() => _error = null);
     try {
       final raw = await _api.settings();
       if (mounted) {
@@ -57,7 +61,23 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
 
   /// Saves only [patch]; a change of opencode's public address needs the
   /// web login.
-  Future<void> _save(Map<String, Object?> patch, {bool web = false}) async {
+  Future<void> _save(Map<String, Object?> patch, {bool web = false}) =>
+      _inTurn(() => _saveNow(patch, web: web));
+
+  /// Changes [change] in a block that GoProxy takes as a whole.
+  Future<void> _saveIn(String block, Map<String, Object?> change) => _inTurn(
+    () => _saveNow({
+      block: {..._m(_raw?[block]), ...change},
+    }),
+  );
+
+  Future<void> _saves = Future.value();
+
+  /// One after another: a change starts from what the one before it saved.
+  Future<void> _inTurn(Future<void> Function() save) =>
+      _saves = _saves.then((_) => mounted ? save() : null);
+
+  Future<void> _saveNow(Map<String, Object?> patch, {bool web = false}) async {
     final result = web
         ? await gpWeb(
             context,
@@ -67,6 +87,9 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
           )
         : await gpCall(context, () => _api.saveSettings(patch));
     if (result == null || !mounted) return;
+    // The answer is the settings as they are now: the next change of a block
+    // starts from it, also when the read below fails.
+    if (result.length > 1) setState(() => _raw = {...result});
     final restart = result['restartRequired'];
     gpSnack(
       context,
@@ -100,11 +123,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
         ],
       ),
       body: raw == null
-          ? Center(
-              child: _error == null
-                  ? const CircularProgressIndicator()
-                  : Text(_error!),
-            )
+          ? GpWaiting(problem: _error, onRetry: _load)
           : ListenableBuilder(
               listenable: _gp,
               builder: (context, _) => _body(context, raw, _gp.state),
@@ -112,15 +131,17 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     );
   }
 
-  Widget _card(String title, List<Widget> children, {Key? key}) => Card(
+  Widget _card(String title, List<Widget> children, {Key? key}) => GpKeepAlive(
     key: key,
-    margin: const EdgeInsets.only(bottom: 8),
-    clipBehavior: Clip.antiAlias,
-    child: ExpansionTile(
-      title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
-      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-      expandedCrossAxisAlignment: CrossAxisAlignment.start,
-      children: children,
+    child: Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
     ),
   );
 
@@ -139,42 +160,18 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     onChanged: onChanged,
   );
 
-  Widget _choice<T>({
-    required String label,
-    required T value,
-    required Map<T, String> options,
-    required ValueChanged<T> onChanged,
-    Key? key,
-  }) {
-    final all = {...options, if (!options.containsKey(value)) value: '$value'};
-    return DropdownButtonFormField<T>(
-      key: key,
-      initialValue: value,
-      isExpanded: true,
-      decoration: InputDecoration(labelText: label, isDense: true),
-      items: [
-        for (final e in all.entries)
-          DropdownMenuItem(value: e.key, child: Text(e.value)),
-      ],
-      onChanged: (v) {
-        if (v != null && v != value) onChanged(v);
-      },
-    );
-  }
-
   Future<void> _number(
     String title,
     String key,
     int current, {
     String label = 'Value',
   }) async {
-    final v = await gpPrompt(
+    final n = await gpPromptCount(
       context,
       title: title,
       label: label,
       initial: '$current',
     );
-    final n = int.tryParse(v?.trim() ?? '');
     if (n != null && n != current) await _save({key: n});
   }
 
@@ -186,7 +183,6 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     final vision = _m(raw['visionBridge']);
     final aging = _m(raw['toolResultAging']);
     final gvpn = _m(raw['globalVpn']);
-    final threshold = (raw['switchThreshold'] as num?)?.toDouble() ?? 0.95;
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 32),
       children: [
@@ -208,7 +204,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
           ),
         ]),
         _card('Screenshots', [
-          _choice<String>(
+          GpChoice<String>(
             label: 'Shrink screenshots before sending',
             value: '${raw['shrinkImages'] ?? ''}',
             options: const {
@@ -216,7 +212,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
               'medium': 'Medium (1024 px)',
               'small': 'Small (768 px)',
             },
-            onChanged: (v) => _save({'shrinkImages': v}),
+            onPicked: (v) => _save({'shrinkImages': v}),
           ),
         ]),
         const GpSection('Accounts and quota'),
@@ -228,13 +224,8 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
             onSave: (patch) => _save({'globalVpn': patch}),
           ),
         ]),
-        _card('Switching', [
-          Text('Switch at ${(threshold * 100).round()}% of a window'),
-          _ThresholdSlider(
-            value: threshold,
-            onSaved: (v) => _save({'switchThreshold': v}),
-          ),
-          _choice<int>(
+        _card('Quota checks', [
+          GpChoice<int>(
             label: 'Quota poll interval',
             value: _i(raw['pollIntervalSec'], 60),
             options: const {
@@ -244,27 +235,14 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
               120: '2 min',
               300: '5 min',
             },
-            onChanged: (v) => _save({'pollIntervalSec': v}),
-          ),
-          const SizedBox(height: 8),
-          _choice<int>(
-            label: 'When all accounts are out of quota',
-            value: _i(raw['quotaWaitHours'], 12),
-            options: const {
-              0: 'Answer at once (fail)',
-              1: 'Wait up to 1 h',
-              3: 'Wait up to 3 h',
-              6: 'Wait up to 6 h',
-              12: 'Wait up to 12 h',
-              24: 'Wait up to 24 h',
-              72: 'Wait up to 72 h',
-            },
-            onChanged: (v) => _save({'quotaWaitHours': v}),
+            onPicked: (v) => _save({'pollIntervalSec': v}),
           ),
           TextButton.icon(
             onPressed: () async {
-              await gpCall(context, _api.recheckQuotas);
-              if (context.mounted) gpSnack(context, 'Quotas re-checked');
+              if (await gpCallDone(context, _api.recheckQuotas) &&
+                  context.mounted) {
+                gpSnack(context, 'Quotas re-checked');
+              }
             },
             icon: const Icon(Icons.sync_rounded),
             label: const Text('Re-check quotas'),
@@ -324,11 +302,9 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
           _switch(
             'Describe images for models without vision',
             vision['enabled'] == true,
-            (v) => _save({
-              'visionBridge': {...vision, 'enabled': v},
-            }),
+            (v) => _saveIn('visionBridge', {'enabled': v}),
           ),
-          _choice<String>(
+          GpChoice<String>(
             label: 'Provider',
             value: '${vision['provider'] ?? ''}',
             options: const {
@@ -337,12 +313,10 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
               'commandcode': 'Command Code',
               'open-design': 'Open-Design',
             },
-            onChanged: (v) => _save({
-              'visionBridge': {...vision, 'provider': v},
-            }),
+            onPicked: (v) => _saveIn('visionBridge', {'provider': v}),
           ),
           const SizedBox(height: 8),
-          _choice<String>(
+          GpChoice<String>(
             label: 'Effort',
             value: '${vision['effort'] ?? ''}',
             options: const {
@@ -351,9 +325,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
               'medium': 'Medium',
               'high': 'High',
             },
-            onChanged: (v) => _save({
-              'visionBridge': {...vision, 'effort': v},
-            }),
+            onPicked: (v) => _saveIn('visionBridge', {'effort': v}),
           ),
           ListTile(
             contentPadding: EdgeInsets.zero,
@@ -372,9 +344,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
                 initial: '${vision['visionModel'] ?? ''}',
               );
               if (v != null) {
-                await _save({
-                  'visionBridge': {...vision, 'visionModel': v.trim()},
-                });
+                await _saveIn('visionBridge', {'visionModel': v.trim()});
               }
             },
           ),
@@ -383,9 +353,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
           _switch(
             'Shorten old tool results',
             aging['enabled'] == true,
-            (v) => _save({
-              'toolResultAging': {...aging, 'enabled': v},
-            }),
+            (v) => _saveIn('toolResultAging', {'enabled': v}),
           ),
           for (final (key, label, fallback) in const [
             ('minBytes', 'Min size (bytes)', 32768),
@@ -398,17 +366,14 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
               subtitle: Text('${aging[key] ?? fallback}'),
               trailing: const Icon(Icons.edit_outlined),
               onTap: () async {
-                final v = await gpPrompt(
+                final n = await gpPromptCount(
                   context,
                   title: label,
                   label: label,
                   initial: '${aging[key] ?? fallback}',
                 );
-                final n = int.tryParse(v?.trim() ?? '');
                 if (n != null) {
-                  await _save({
-                    'toolResultAging': {...aging, key: n},
-                  });
+                  await _saveIn('toolResultAging', {key: n});
                 }
               },
             ),
@@ -431,8 +396,11 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
                 danger: true,
               )) {
                 if (!context.mounted) return;
-                await gpCall(context, () => _api.agingPurge(confirm: true));
-                if (context.mounted) gpSnack(context, 'Purged');
+                final done = await gpCallDone(
+                  context,
+                  () => _api.agingPurge(confirm: true),
+                );
+                if (done && context.mounted) gpSnack(context, 'Purged');
               }
             },
             child: const Text('Purge originals…'),
@@ -452,13 +420,12 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
             subtitle: Text('${lowWrite['memoryMB'] ?? 64}'),
             trailing: const Icon(Icons.edit_outlined),
             onTap: () async {
-              final v = await gpPrompt(
+              final n = await gpPromptCount(
                 context,
                 title: 'Memory',
                 label: 'MB',
                 initial: '${lowWrite['memoryMB'] ?? 64}',
               );
-              final n = int.tryParse(v?.trim() ?? '');
               if (n != null) {
                 await _save({
                   'lowWrite': {'memoryMB': n},
@@ -478,10 +445,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
                 child: const Text('Copy config'),
               ),
               OutlinedButton(
-                onPressed: () => _export(
-                  () => _api.exportConfig(keys: true),
-                  'Config with keys',
-                ),
+                onPressed: _exportWithKeys,
                 child: const Text('Copy config + keys'),
               ),
               OutlinedButton(
@@ -528,6 +492,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
                     title: 'Connect opencode by hand',
                     secret: c.command,
                     note: 'Run on the PC, then approve the sign-in here.',
+                    once: false,
                   );
                 },
                 child: const Text('Connect by hand'),
@@ -553,7 +518,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
         ]),
         const GpSection('AI access and PCs'),
         _card('Remote PCs', [
-          _choice<int>(
+          GpChoice<int>(
             label: 'Check Remote PCs',
             value: _i(raw['machineCheckSec'], 60),
             options: const {
@@ -564,7 +529,7 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
               300: 'Every 5 min',
               900: 'Every 15 min',
             },
-            onChanged: (v) => _save({'machineCheckSec': v}),
+            onPicked: (v) => _save({'machineCheckSec': v}),
           ),
         ]),
         Card(
@@ -630,13 +595,27 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     );
   }
 
-  Future<void> _export(Future<String> Function() call, String what) async {
-    final text = await gpCall(context, call);
+  Future<void> _export(Future<String> Function() call, String what) async =>
+      _copyText(await gpCall(context, call), what);
+
+  /// Raw keys need the web login and a recent password.
+  Future<void> _exportWithKeys() async => _copyText(
+    await gpWeb(
+      context,
+      _gp,
+      (web, password) => web.exportConfigWithKeys(password: password),
+      verb: 'Copy',
+    ),
+    'Config with keys',
+  );
+
+  Future<void> _copyText(String? text, String what) async {
     if (text == null || !mounted) return;
-    await Clipboard.setData(ClipboardData(text: text));
-    if (mounted) {
-      gpSnack(context, '$what copied (${fmtCount(text.length)} characters)');
-    }
+    await gpCopy(
+      context,
+      text,
+      done: '$what copied (${fmtCount(text.length)} characters)',
+    );
   }
 
   Future<void> _import() async {
@@ -692,32 +671,6 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
     await _load();
     await _gp.refresh();
   }
-}
-
-class _ThresholdSlider extends StatefulWidget {
-  const _ThresholdSlider({required this.value, required this.onSaved});
-
-  final double value;
-  final ValueChanged<double> onSaved;
-
-  @override
-  State<_ThresholdSlider> createState() => _ThresholdSliderState();
-}
-
-class _ThresholdSliderState extends State<_ThresholdSlider> {
-  late double _v = widget.value.clamp(0.5, 1.0);
-
-  @override
-  Widget build(BuildContext context) => Slider(
-    key: const Key('goproxy-threshold'),
-    value: _v,
-    min: 0.5,
-    max: 1.0,
-    divisions: 50,
-    label: _v.toStringAsFixed(2),
-    onChanged: (v) => setState(() => _v = v),
-    onChangeEnd: (v) => widget.onSaved(double.parse(v.toStringAsFixed(2))),
-  );
 }
 
 class _GlobalVpnForm extends StatefulWidget {

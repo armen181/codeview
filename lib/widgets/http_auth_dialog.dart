@@ -60,7 +60,10 @@ class _HttpAuthDialogState extends State<HttpAuthDialog> {
 
   @override
   Widget build(BuildContext context) {
+    // Only the password is missing when the user name is fixed.
+    final knowsUser = widget.defaultUsername.isNotEmpty;
     return AlertDialog(
+      scrollable: true, // the keyboard leaves little room in landscape
       title: Text('Sign in to ${widget.host}'),
       content: Form(
         key: _formKey,
@@ -69,7 +72,9 @@ class _HttpAuthDialogState extends State<HttpAuthDialog> {
           children: [
             TextFormField(
               controller: _username,
-              autofocus: true,
+              autofocus: !knowsUser,
+              autocorrect: false,
+              textInputAction: TextInputAction.next,
               decoration: const InputDecoration(
                 labelText: 'Username',
                 border: OutlineInputBorder(),
@@ -80,11 +85,14 @@ class _HttpAuthDialogState extends State<HttpAuthDialog> {
             const SizedBox(height: 12),
             TextFormField(
               controller: _password,
+              autofocus: knowsUser,
+              textInputAction: TextInputAction.done,
               obscureText: _obscurePassword,
               decoration: InputDecoration(
                 labelText: 'Password',
                 border: const OutlineInputBorder(),
                 suffixIcon: IconButton(
+                  tooltip: _obscurePassword ? 'Show password' : 'Hide password',
                   icon: Icon(
                     _obscurePassword ? Icons.visibility : Icons.visibility_off,
                   ),

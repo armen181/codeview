@@ -9,7 +9,12 @@ import 'package:codeview/widgets/ai_sparkles.dart';
 import 'package:codeview/widgets/ptt_dock.dart';
 import 'package:codeview/widgets/voice_input_button.dart';
 
+import '../support/insert_via_script.dart';
+
 class _FakeService implements SpeechService {
+  @override
+  Future<bool> retry(int session, List<String> languages) async => false;
+
   final _events = StreamController<SpeechEvent>.broadcast();
 
   @override
@@ -22,8 +27,11 @@ class _FakeService implements SpeechService {
   Future<bool> requestPermission() async => true;
 
   @override
-  Future<SpeechStartResult> start({List<String> languages = const []}) async =>
-      const SpeechStartResult.ok();
+  Future<SpeechStartResult> start({
+    required int session,
+    List<String> languages = const [],
+    bool preview = true,
+  }) async => const SpeechStartResult.ok();
 
   @override
   Future<Map<String, String>> supportedLanguages() async => const {};
@@ -32,7 +40,10 @@ class _FakeService implements SpeechService {
   Future<void> playClick(double volume) async {}
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop(int session) async {}
+
+  @override
+  Future<void> cancel(int session) async {}
 
   @override
   Future<void> done() async {}
@@ -45,7 +56,7 @@ void main() {
   setUp(() {
     controller = SpeechController(
       service: _FakeService(),
-      evaluate: (_) async => true,
+      insert: viaScript((_) async => true),
     );
     micStarts = aiStarts = ends = cancels = 0;
   });
@@ -143,6 +154,79 @@ void main() {
     expect(ends, 2);
   });
 
+  testWidgets('the app going to the background ends the recording', (
+    tester,
+  ) async {
+    await tester.pumpWidget(dock());
+    await controller.start(autoFocus: true, autoSend: false);
+    expect(controller.state, VoiceInputState.listening);
+    // A permission question or the notification shade: still recording.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(controller.state, VoiceInputState.listening);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(controller.state, VoiceInputState.processing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    // The fake never answers: let the controller give up.
+    await tester.pump(controller.resultTimeout);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('a hands-free recording never goes on out of sight', (
+    tester,
+  ) async {
+    Widget host({required bool hidden, bool shown = true}) => MaterialApp(
+      home: Scaffold(
+        body: Column(
+          children: [
+            // Listeners elsewhere must not be told during a build.
+            ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => Text(controller.state.name),
+            ),
+            if (shown)
+              DockAutoHide(
+                hidden: hidden,
+                child: PttDock(
+                  controller: controller,
+                  showAi: false,
+                  onMicStart: () => micStarts++,
+                  onAiStart: () => aiStarts++,
+                  onPressEnd: () => ends++,
+                  onPressCancel: () => cancels++,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+    Future<void> record() async {
+      await controller.start(autoFocus: true, autoSend: false);
+      controller.lockHandsFree();
+      await tester.pump();
+      expect(find.text('listening'), findsOneWidget);
+    }
+
+    Future<void> endsWith(Widget next) async {
+      await tester.pumpWidget(next);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('processing'), findsOneWidget);
+      // The fake never answers: let the controller give up.
+      await tester.pump(controller.resultTimeout);
+      await tester.pump(const Duration(seconds: 3));
+    }
+
+    await tester.pumpWidget(host(hidden: false));
+    await record();
+    await endsWith(host(hidden: true));
+    await tester.pumpWidget(host(hidden: false));
+    await record();
+    await endsWith(host(hidden: false, shown: false));
+  });
+
   Finder thinkingIn(String key) => find.descendant(
     of: find.byKey(Key(key)),
     matching: find.byWidgetPredicate((w) => w is AiSparkles && w.animate),
@@ -216,5 +300,23 @@ void main() {
     await tester.tap(find.byKey(const Key('dock-probe')));
     await tester.pump();
     expect(taps, 2);
+  });
+
+  testWidgets('nothing moves in a hidden dock', (tester) async {
+    Widget host({required bool hidden}) => MaterialApp(
+      home: Scaffold(
+        body: DockAutoHide(
+          hidden: hidden,
+          child: const AiSparkles(animate: true),
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(hidden: false));
+    expect(tester.hasRunningAnimations, isTrue);
+    await tester.pumpWidget(host(hidden: true));
+    await tester.pumpAndSettle(); // never settles while the sparkles move
+    await tester.pumpWidget(host(hidden: false));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.hasRunningAnimations, isTrue);
   });
 }

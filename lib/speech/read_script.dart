@@ -13,11 +13,38 @@ String buildReadScript({
   bool editorHandlesInput = false,
 }) {
   if (!editorHandlesInput) {
+    // opencode's box holds text with <br>s (or blocks) between the lines and
+    // zero-width placeholders. As in the insert script, a single <br> at the
+    // end only closes the line before it.
     return '''
 (() => {
   const el = document.querySelector('$composerSelector');
   if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
-  return JSON.stringify({ok: true, text: el.textContent});
+  const linesOf = (box) => {
+    const lines = [''];
+    let closed = false;
+    const add = (more) => {
+      if (closed) lines.push('');
+      closed = false;
+      lines[lines.length - 1] += more[0];
+      lines.push(...more.slice(1));
+    };
+    box.childNodes.forEach((n) => {
+      if (n.nodeType === 3) return add(n.data.split('\\n'));
+      if (n.nodeName === 'BR') {
+        if (closed) lines.push('');
+        closed = true;
+        return;
+      }
+      const block = n.nodeName === 'DIV' || n.nodeName === 'P';
+      if (block && n !== box.childNodes[0]) closed = true;
+      add(linesOf(n));
+      closed = block;
+    });
+    return lines;
+  };
+  const text = linesOf(el).join('\\n').replace(/[\\u200B\\uFEFF]/g, '');
+  return JSON.stringify({ok: true, text});
 })();
 ''';
   }

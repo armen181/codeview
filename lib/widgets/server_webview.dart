@@ -1,17 +1,18 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/dsh/dsh_page_sign_in.dart';
 import 'package:codeview/dsh/dsh_sign_in.dart';
+import 'package:codeview/models/bookmark.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/opencode/bottom_sheet_script.dart';
 import 'package:codeview/opencode/composer_script.dart';
 import 'package:codeview/pages/page_profile.dart';
-import 'package:codeview/speech/insert_script.dart';
-import 'package:codeview/speech/read_script.dart';
 import 'package:codeview/utils/basic_auth_guard.dart';
 import 'package:codeview/utils/tls_trust.dart';
 import 'package:codeview/utils/urls.dart';
@@ -43,6 +44,7 @@ String? basicAuthUsername(ServerType type) {
       return kVscodeUsername;
     case ServerType.dsh:
     case ServerType.web:
+    case ServerType.terminal:
       return null;
   }
 }
@@ -87,6 +89,10 @@ InAppWebViewSettings serverWebViewSettings({
   userAgent: pcMode ? kDesktopUserAgent : null,
   textZoom: textZoom,
   useOnRenderProcessGone: true,
+  // Set here, not left to the plugin's guess from the callbacks: it guesses
+  // only at the creation, and the first settings update (zoom, a server
+  // switch) turned link handling off.
+  useShouldOverrideUrlLoading: true,
 );
 
 /// Decides an HTTPS certificate error from [host] inside [server]'s
@@ -109,6 +115,57 @@ ServerTrustAuthResponse serverTrustResponse({
   );
 }
 
+/// Asks the page something. Null when it fails or does not answer in time:
+/// a page that hangs (or is being replaced) never answers, and dictation
+/// would wait for it with the mic blocked.
+Future<Object?> askPage(
+  Future<Object?> Function() ask, {
+  Duration limit = const Duration(seconds: 5),
+}) async {
+  try {
+    return await ask().timeout(limit);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// What a page may do with a link.
+enum LinkAction {
+  /// The page opens it itself.
+  allow,
+
+  /// Another site: a tab of its own.
+  openTab,
+
+  /// Not a web address (`mailto:`, `tel:`, an app's own): the webview would
+  /// put an error page over the server's.
+  unsupported,
+}
+
+/// Decides a navigation to [target] from the page [reference].
+LinkAction linkActionFor({
+  required Uri reference,
+  required Uri target,
+  required bool isRedirect,
+  required bool isMainFrame,
+}) {
+  if (!isMainFrame) return LinkAction.allow;
+  const web = {'http', 'https', 'about', 'data', 'blob', 'javascript'};
+  if (!web.contains(target.scheme)) return LinkAction.unsupported;
+  if (isRedirect) return LinkAction.allow;
+  return isExternalUrl(reference, target)
+      ? LinkAction.openTab
+      : LinkAction.allow;
+}
+
+/// Decides a link that wants a window of its own; [LinkAction.allow]: an
+/// empty window, nothing to show.
+LinkAction newWindowActionFor(Uri target) => switch (target.scheme) {
+  'http' || 'https' => LinkAction.openTab,
+  '' || 'about' || 'data' || 'blob' || 'javascript' => LinkAction.allow,
+  _ => LinkAction.unsupported,
+};
+
 /// Full-bleed webview for one server.
 ///
 /// Deliberately bare: no URL rewriting, no content modification — the
@@ -127,8 +184,12 @@ class ServerWebView extends StatefulWidget {
     super.key,
     required this.server,
     this.controls,
+    this.zoom = 100,
     this.onManualAuth,
     this.onOpenExternalUrl,
+    this.onUnsupportedLink,
+    this.startUrl,
+    this.onLoaded,
     this.onLoadProgress,
     this.onBottomSheetChanged,
     this.onSignInRequired,
@@ -138,7 +199,13 @@ class ServerWebView extends StatefulWidget {
   });
 
   final Server server;
+
+  /// For the shown page only.
   final WebViewControls? controls;
+
+  /// The server's own text size in percent, also while its page is not
+  /// shown: another size would move the text each time it comes and goes.
+  final int zoom;
 
   /// Called when the user signs in MANUALLY via the HTTP auth dialog
   /// (opencode / VS Code). The caller (HomeScreen) persists the password
@@ -149,6 +216,17 @@ class ServerWebView extends StatefulWidget {
   /// is clicked. The caller opens it as a temporary tab in the app
   /// instead of the system browser. Navigation is cancelled.
   final ValueChanged<String>? onOpenExternalUrl;
+
+  /// A link that is not a web address (`mailto:`, …) was tapped; nothing
+  /// opened.
+  final ValueChanged<Uri>? onUnsupportedLink;
+
+  /// The address to begin with instead of the server's own (read once, when
+  /// the page is created).
+  final Uri? startUrl;
+
+  /// The page finished loading.
+  final VoidCallback? onLoaded;
 
   /// Page-load progress (0..100) as reported by the webview — only the
   /// ACTIVE server receives it (drives the top loading bar).
@@ -180,8 +258,8 @@ class ServerWebView extends StatefulWidget {
   State<ServerWebView> createState() => ServerWebViewState();
 }
 
-/// Public so HomeScreen can capture page snapshots (via a GlobalKey) for
-/// the server-switch cube animation.
+/// Public so HomeScreen can reach the page (via a GlobalKey): history,
+/// dictation, and its picture for the switch animation.
 class ServerWebViewState extends State<ServerWebView> {
   InAppWebViewController? _controller;
   bool _loadFailed = false;
@@ -203,12 +281,18 @@ class ServerWebViewState extends State<ServerWebView> {
   /// (otherwise the IDE would bounce to the login form first).
   bool _vscodeSessionReady = true;
   int _lastReloadTick = 0;
-  double _lastZoom = 1.0;
 
   /// The page currently loaded (updated on every load start) — the
   /// reference for "is this link external". Redirects change it (e.g.
   /// http -> https), so it must NOT be the server's configured URL.
   Uri? _currentUrl;
+
+  /// Where the page is now, also after it moved by itself without loading
+  /// (chat pages do that); null before the first answer.
+  Uri? _shownUrl;
+
+  /// [_shownUrl] without a login link's token.
+  Uri? get currentUrl => _withoutDshToken(_shownUrl ?? _currentUrl);
 
   /// When the page last finished loading successfully (null = never) —
   /// used to detect stale pages after a VPN reconnect.
@@ -223,6 +307,9 @@ class ServerWebViewState extends State<ServerWebView> {
   /// and is not currently failed — the home screen uses it to decide
   /// whether a freshly activated server still needs the loading bar.
   bool get hasLoaded => lastLoadedAt != null && !_loadFailed;
+
+  /// Wakes what waits for this page to be shown (or gone).
+  final _whenShown = _Signal();
 
   /// The login dialog is open (the page waits for the user, not the
   /// server).
@@ -280,16 +367,15 @@ class ServerWebViewState extends State<ServerWebView> {
 
   /// The full settings for this webview ([serverWebViewSettings]) —
   /// reused for creation and for the zoom updates.
-  InAppWebViewSettings _settingsFor({int? textZoom}) => serverWebViewSettings(
-    pcMode: widget.pcMode,
-    textZoom: textZoom ?? ((widget.controls?.zoom ?? 1.0) * 100).round(),
-  );
+  InAppWebViewSettings _settingsFor() =>
+      serverWebViewSettings(pcMode: widget.pcMode, textZoom: widget.zoom);
 
   /// Makes `crypto.subtle` available on plain-HTTP origins (the opencode
   /// upload flow hashes files with it, and insecure contexts hide it).
   /// No-op when the page already has the real implementation.
   void _applyCryptoSubtlePolyfill() {
-    if (_controller == null) return;
+    // A public site would take it for the whole of `crypto.subtle`.
+    if (_controller == null || widget.server.type == ServerType.web) return;
     _controller
         ?.evaluateJavascript(source: kCryptoSubtleSha256Polyfill)
         .catchError((Object _) {});
@@ -306,9 +392,7 @@ class ServerWebViewState extends State<ServerWebView> {
   /// Captures the current page as an image (null when the webview isn't
   /// ready or on platforms that don't support it).
   ///
-  /// JPEG, not PNG: the gesture switch captures on every drag start, and
-  /// JPEG encodes a full-screen shot several times faster than PNG — the
-  /// snapshot lands before the finger has moved far.
+  /// JPEG, not PNG: it encodes a full screen several times faster.
   Future<Uint8List?> capture() async {
     final controller = _controller;
     if (controller == null) return null;
@@ -324,35 +408,38 @@ class ServerWebViewState extends State<ServerWebView> {
     }
   }
 
-  /// Runs [source] in the page and reports whether it succeeded.
-  ///
-  /// Used by the voice-input flow to insert recognized text into the
-  /// OpenCode composer. Returns false when the webview isn't ready, the
-  /// page failed to load, or the script itself reported a failure (e.g.
-  /// the composer is not on the page).
-  Future<bool> evaluate(String source) async {
-    final controller = _controller;
-    if (controller == null || _loadFailed) return false;
-    try {
-      final raw = await controller.evaluateJavascript(source: source);
-      return parseInsertResult(raw).ok;
-    } catch (_) {
-      return false;
-    }
+  /// Goes to [url] through the first-load path (a new platform view).
+  void open(Uri url) {
+    if (!mounted) return;
+    setState(() {
+      _controller = null;
+      _restartUrl = url;
+      _generation++;
+    });
   }
 
-  /// Runs a read-only script that returns text (e.g. the composer's
-  /// current content) and reports the text, or null when the webview
-  /// isn't ready, the page failed, or the script itself failed.
-  Future<String?> evaluateText(String source) async {
+  /// The page as a bookmark: its title and where it is now; null before it
+  /// has loaded.
+  Future<Bookmark?> bookmark() async {
+    final url = currentUrl;
+    if (url == null || !hasLoaded) return null;
+    String? title;
+    try {
+      title = (await _controller?.getTitle())?.trim();
+    } catch (_) {}
+    return Bookmark(
+      name: title == null || title.isEmpty ? displayNameForUrl('$url') : title,
+      url: '$url',
+    );
+  }
+
+  /// Runs [source] (an insert or read script of lib/speech/) and returns
+  /// what it answers; null when the page is not there (not ready, failed)
+  /// or does not answer.
+  Future<Object?> run(String source) async {
     final controller = _controller;
     if (controller == null || _loadFailed) return null;
-    try {
-      final raw = await controller.evaluateJavascript(source: source);
-      return parseReadResult(raw).text;
-    } catch (_) {
-      return null;
-    }
+    return askPage(() => controller.evaluateJavascript(source: source));
   }
 
   /// Whether the page has history to go back to (false when the webview
@@ -410,8 +497,8 @@ class ServerWebViewState extends State<ServerWebView> {
   void initState() {
     super.initState();
     _lastReloadTick = widget.controls?.reloadTick ?? 0;
-    _lastZoom = widget.controls?.zoom ?? 1.0;
     widget.controls?.addListener(_onControlsChanged);
+    _restartUrl = widget.startUrl;
     final link = widget.signInLink;
     if (link != null) {
       _restartUrl = link.uri;
@@ -440,12 +527,10 @@ class ServerWebViewState extends State<ServerWebView> {
     if (oldWidget.controls != widget.controls) {
       oldWidget.controls?.removeListener(_onControlsChanged);
       _lastReloadTick = widget.controls?.reloadTick ?? 0;
-      _lastZoom = widget.controls?.zoom ?? 1.0;
       widget.controls?.addListener(_onControlsChanged);
-      // The webview just became (or stopped being) the active one: apply
-      // the active server's own text size.
-      _applyZoom(widget.controls?.zoom ?? 1.0);
     }
+    if (oldWidget.zoom != widget.zoom) _applyZoom();
+    if (widget.controls != null) _whenShown.complete();
     if ((oldWidget.controls == null) != (widget.controls == null)) {
       _dsh?.setActive(widget.controls != null);
     }
@@ -496,6 +581,7 @@ class ServerWebViewState extends State<ServerWebView> {
   @override
   void dispose() {
     widget.controls?.removeListener(_onControlsChanged);
+    _whenShown.complete();
     super.dispose();
   }
 
@@ -506,17 +592,35 @@ class ServerWebViewState extends State<ServerWebView> {
       _lastReloadTick = controls.reloadTick;
       reload();
     }
-    if (controls.zoom != _lastZoom) {
-      _lastZoom = controls.zoom;
-      _applyZoom(controls.zoom);
-    }
   }
 
   /// Reloads the current page (no-op when the webview isn't ready).
   Future<void> reload() async {
+    final controller = _controller;
+    if (controller == null) return;
+    _reloading = true;
     try {
-      await _controller?.reload();
+      await controller.reload();
     } catch (_) {}
+  }
+
+  /// The page was asked for again, and its server has not answered yet.
+  bool _reloading = false;
+
+  /// The VPN mended a break. A page that is there stays as it is. One that
+  /// was loading may have lost its connection when the tunnel was replaced,
+  /// or have made it just then, beside the VPN, where nobody answers: it is
+  /// asked for once more.
+  void vpnMended() {
+    if (_loadFailed || _reloading) {
+      reload();
+    } else if (waitingForServer) {
+      // It never had an answer: there is nothing to reload yet.
+      setState(() {
+        _controller = null;
+        _generation++;
+      });
+    }
   }
 
   /// Applies the text-size percentage natively via `textZoom` — the
@@ -524,10 +628,10 @@ class ServerWebViewState extends State<ServerWebView> {
   /// while the layout reflows, so there is no horizontal overflow and no
   /// page zoom side effects. The setting persists across reloads.
   /// Errors are swallowed.
-  void _applyZoom(double zoom) {
+  void _applyZoom() {
     if (_controller == null) return;
     _controller
-        ?.setSettings(settings: _settingsFor(textZoom: (zoom * 100).round()))
+        ?.setSettings(settings: _settingsFor())
         .catchError((Object _) {});
   }
 
@@ -539,7 +643,7 @@ class ServerWebViewState extends State<ServerWebView> {
     if (!mounted) return;
     setState(() {
       _controller = null;
-      _restartUrl = _withoutDshToken(_currentUrl);
+      _restartUrl = currentUrl;
       _generation++;
       _dsh?.rendererGone();
     });
@@ -549,7 +653,7 @@ class ServerWebViewState extends State<ServerWebView> {
   /// address instead (its cookie is already set).
   Uri? _withoutDshToken(Uri? url) {
     if (widget.server.type != ServerType.dsh || url == null) return url;
-    if (!url.queryParameters.containsKey('token')) return url;
+    if (parseDshLoginLink('$url') == null) return url;
     return Uri.tryParse(widget.server.url);
   }
 
@@ -589,27 +693,46 @@ class ServerWebViewState extends State<ServerWebView> {
         password: stored,
       );
     }
-    if (!mounted) return HttpAuthResponse();
-    _authPrompting = true;
-    final HttpAuthCredentials? creds;
-    try {
-      creds = await showHttpAuthDialog(
-        context,
-        host: challenge.protectionSpace.host,
-        defaultUsername: username ?? '',
-      );
-    } finally {
-      _authPrompting = false;
-    }
+    final host = challenge.protectionSpace.host;
+    final creds = await (_logins[host] ??= _askForLogin(host, username ?? ''));
     if (creds == null || !mounted) return HttpAuthResponse();
-    if (username != null) {
-      widget.onManualAuth?.call(creds.password);
-    }
     return HttpAuthResponse(
       action: HttpAuthResponseAction.PROCEED,
       username: creds.username,
       password: creds.password,
     );
+  }
+
+  /// The login dialogs that are open (or wait for the page to be shown):
+  /// one for all requests that come at the same time.
+  final _logins = <String, Future<HttpAuthCredentials?>>{};
+
+  Future<HttpAuthCredentials?> _askForLogin(
+    String host,
+    String username,
+  ) async {
+    _authPrompting = true;
+    try {
+      // A page made ahead must not ask over the one in use.
+      if (widget.controls == null) await _whenShown.next;
+      if (!mounted) return null;
+      final creds = await showHttpAuthDialog(
+        context,
+        host: host,
+        defaultUsername: username,
+      );
+      // What another host asked for is not this server's password.
+      if (creds != null &&
+          mounted &&
+          username.isNotEmpty &&
+          host == Uri.tryParse(widget.server.url)?.host) {
+        widget.onManualAuth?.call(creds.password);
+      }
+      return creds;
+    } finally {
+      _authPrompting = false;
+      _logins.remove(host);
+    }
   }
 
   @override
@@ -651,11 +774,16 @@ class ServerWebViewState extends State<ServerWebView> {
           },
           onLoadStart: (controller, url) {
             _currentUrl = url;
+            _shownUrl = url;
+            _reloading = false;
             _setFailed(false);
             // A new page has no sheet open.
             if (_watchesSheets) {
               widget.onBottomSheetChanged?.call(false);
             }
+          },
+          onUpdateVisitedHistory: (controller, url, isReload) {
+            if (url != null) _shownUrl = url;
           },
           onLoadStop: (controller, url) {
             widget.onLoadProgress?.call(100);
@@ -667,6 +795,7 @@ class ServerWebViewState extends State<ServerWebView> {
             _applySafeAreaTopFix();
             _applyComposerHelper();
             _watchBottomSheets();
+            if (!_loadFailed) widget.onLoaded?.call();
           },
           onReceivedError: (controller, request, error) {
             if (!(request.isForMainFrame ?? true)) return;
@@ -707,18 +836,31 @@ class ServerWebViewState extends State<ServerWebView> {
           shouldOverrideUrlLoading: (controller, action) async {
             final target = action.request.url;
             if (target == null) return NavigationActionPolicy.ALLOW;
-            if (action.isRedirect == true) return NavigationActionPolicy.ALLOW;
-            final reference = _currentUrl ?? Uri.parse(widget.server.url);
-            if (isExternalUrl(reference, target)) {
-              widget.onOpenExternalUrl?.call(target.toString());
-              return NavigationActionPolicy.CANCEL;
+            switch (linkActionFor(
+              reference: _currentUrl ?? Uri.parse(widget.server.url),
+              target: target,
+              isRedirect: action.isRedirect ?? false,
+              isMainFrame: action.isForMainFrame,
+            )) {
+              case LinkAction.allow:
+                return NavigationActionPolicy.ALLOW;
+              case LinkAction.openTab:
+                widget.onOpenExternalUrl?.call(target.toString());
+              case LinkAction.unsupported:
+                widget.onUnsupportedLink?.call(target);
             }
-            return NavigationActionPolicy.ALLOW;
+            return NavigationActionPolicy.CANCEL;
           },
           onCreateWindow: (controller, createWindowAction) async {
             final url = createWindowAction.request.url;
             if (url != null) {
-              widget.onOpenExternalUrl?.call(url.toString());
+              switch (newWindowActionFor(url)) {
+                case LinkAction.openTab:
+                  widget.onOpenExternalUrl?.call(url.toString());
+                case LinkAction.unsupported:
+                  widget.onUnsupportedLink?.call(url);
+                case LinkAction.allow:
+              }
             }
             return false; // cancel the new window; handled in-app
           },
@@ -791,5 +933,17 @@ class WebViewErrorView extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Something that happens now and then, to wait for.
+class _Signal {
+  Completer<void>? _waiting;
+
+  Future<void> get next => (_waiting ??= Completer<void>()).future;
+
+  void complete() {
+    _waiting?.complete();
+    _waiting = null;
   }
 }

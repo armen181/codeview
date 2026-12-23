@@ -180,7 +180,7 @@ void main() {
       final windows = limits.accounts.single.windows;
       expect(windows.first.label, '5-hour limit (rolling)');
       expect(windows.first.percent, 64.0);
-      expect(windows.first.usedText, '6.40 / 10.00 USD');
+      expect((windows.first.used, windows.first.limit), (6.4, 10.0));
       expect(windows.first.requests, 41);
       expect(windows.last.percent, isNull);
       expect(windows.last.resetsAt, DateTime.utc(2026, 12, 22));

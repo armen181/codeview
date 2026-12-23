@@ -25,7 +25,7 @@ class _FakeClient implements LlmClient {
 AiSettings _settings({String apiKey = 'sk-test'}) => AiSettings(
   enabled: true,
   providerId: 'deepseek',
-  model: 'deepseek-chat',
+  model: 'deepseek-flash',
   endpoint: '',
   apiKey: apiKey,
   temperature: 0.2,
@@ -91,7 +91,7 @@ void main() {
         listModels: (_) async => ['qwen3-32b', 'llama3.1-8b'],
       );
       expect(result.ok, isFalse);
-      expect(result.message, contains('deepseek-chat'));
+      expect(result.message, contains('deepseek-flash'));
       expect(result.message, contains('not available'));
       expect(result.message, contains('qwen3-32b, llama3.1-8b'));
     });
@@ -100,7 +100,7 @@ void main() {
       final result = await checkAiConnection(
         _settings(),
         client: _FakeClient(notFound),
-        listModels: (_) async => ['deepseek-chat'],
+        listModels: (_) async => ['deepseek-flash'],
       );
       expect(result.message, contains('check the endpoint'));
     });

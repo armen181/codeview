@@ -35,6 +35,23 @@ void main() {
     );
   });
 
+  test("a link through GoProxy keeps the PC's path", () {
+    final link = parseDshLoginLink(
+      'http://192.0.2.1:4883/pc/m%201/dsh/?gp_ticket=abc',
+    )!;
+    expect(dshServerBase(link), 'http://192.0.2.1:4883/pc/m%201/dsh/');
+    expect(isDshThroughGoProxy(dshServerBase(link)), isTrue);
+    expect(isDshThroughGoProxy('http://192.0.2.5:3080/'), isFalse);
+    expect(sameDshOrigin('http://192.0.2.1:4883/pc/m%201/dsh/', link), isTrue);
+    expect(sameDshOrigin('http://192.0.2.1:4883/pc/m2/dsh/', link), isFalse);
+    expect(sameDshOrigin('http://192.0.2.1:4883/', link), isFalse);
+    expect(
+      parseDshLoginLink('http://192.0.2.1:4883/pc/m1/dsh/?gp_ticket='),
+      isNull,
+    );
+    expect(parseDshLoginLink('http://h:1/?token=a&gp_ticket=b'), isNull);
+  });
+
   test('sameDshOrigin compares scheme, host and port', () {
     final link = Uri.parse('http://192.0.2.5:3080/?token=t');
     expect(sameDshOrigin('http://192.0.2.5:3080/', link), isTrue);

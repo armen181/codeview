@@ -1,18 +1,40 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'package:codeview/goproxy/goproxy_catalog.dart';
+import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
-import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
+import 'package:codeview/goproxy/ui/model_picker.dart';
+import 'package:codeview/goproxy/ui/routing_page.dart';
 
-String _price(double? v) => v == null ? '—' : '\$${v.toStringAsFixed(2)}';
+/// "$0.60", "$0.0028": a price as published.
+String _price(double v) {
+  var s = v.toStringAsFixed(4);
+  while (s.endsWith('0') && s.length - s.indexOf('.') > 3) {
+    s = s.substring(0, s.length - 1);
+  }
+  return '\$$s';
+}
 
-enum _Pane { best, opencode, commandcode, openDesign }
+String _inOut(double input, double output) =>
+    '${_price(input)} in · ${_price(output)} out';
 
-/// GoProxy → More → Models: catalogs, best price and "Show in opencode".
+/// 262144 → "262k", 1000000 → "1M".
+String _tokens(int n) => n >= 1000000
+    ? '${(n / 1000000).toStringAsFixed(n % 1000000 == 0 ? 0 : 1)}M'
+    : '${(n / 1000).round()}k';
+
+String _priceText(GpOffer o) => o.free
+    ? 'free'
+    : o.price == null
+    ? 'no price published'
+    : _inOut(o.price!.input, o.price!.output);
+
+/// GoProxy → More → Models: every model once, the most used first, with each
+/// provider's price and the account that is next (GoProxy's own list).
 class ModelsPage extends StatefulWidget {
   const ModelsPage({super.key, required this.controller});
 
@@ -22,242 +44,311 @@ class ModelsPage extends StatefulWidget {
   State<ModelsPage> createState() => _ModelsPageState();
 }
 
-class _ModelsPageState extends State<ModelsPage> {
-  _Pane _pane = _Pane.best;
+class _ModelsPageState extends State<ModelsPage> with GpWhileShown, GpLivePage {
+  GpCatalog? _catalog;
+  String? _error;
   String _search = '';
-  Map<String, Object?>? _opencode;
+  bool _all = false;
+  bool _refreshing = false;
 
   GoProxyController get _gp => widget.controller;
 
   @override
+  GoProxyController get liveController => _gp;
+
+  /// The next account changes with the quotas.
+  late final _live = GpAtMost(const Duration(seconds: 10), () {
+    if (isShown) _load();
+  });
+
+  @override
   void initState() {
     super.initState();
-    _loadOpencode();
+    _gp.addListener(_live.call);
   }
 
-  Future<void> _loadOpencode() async {
-    final s = await gpCall(context, _gp.api.settings);
-    if (s == null || !mounted) return;
-    setState(
-      () => _opencode = s['opencode'] is Map
-          ? (s['opencode'] as Map).cast<String, Object?>()
-          : <String, Object?>{},
-    );
+  @override
+  void onShown() {
+    super.onShown();
+    _load();
   }
 
-  List<String> get _shown => [
-    if (_opencode?['models'] is List)
-      for (final m in _opencode!['models'] as List)
-        if (m is String) m,
-  ];
+  @override
+  void dispose() {
+    _gp.removeListener(_live.call);
+    _live.cancel();
+    super.dispose();
+  }
 
-  bool get _modelsSet => _opencode?['modelsSet'] == true;
+  Future<void> _load() async {
+    _live.done();
+    try {
+      final catalog = await _gp.api.models();
+      if (!mounted) return;
+      setState(() {
+        _catalog = catalog;
+        _error = null;
+      });
+    } on GoProxyException catch (e) {
+      if (mounted) setState(() => _error = gpOlder(e) ?? e.message);
+    }
+  }
 
-  Future<void> _toggle(List<CatalogRow> rows, CatalogRow row, bool show) async {
-    final oc = _opencode;
-    if (oc == null) return;
-    final next = toggleOpencodeModels(
-      rows,
-      current: _shown,
-      modelsSet: _modelsSet,
-      row: row,
-      show: show,
-    );
-    final saved = await gpCall(
+  Future<void> _refreshLists() async {
+    setState(() => _refreshing = true);
+    final r = await gpCall(context, _gp.api.refreshModels);
+    if (!mounted) return;
+    setState(() => _refreshing = false);
+    if (r == null) return;
+    final failed = [
+      for (final (key, name) in const [
+        ('opencode', 'OpenCode Go'),
+        ('commandcode', 'Command Code'),
+        ('open-design', 'Open-Design'),
+      ])
+        if (r[key] case {'error': final String e} when e.isNotEmpty) name,
+    ];
+    gpSnack(
       context,
-      () => _gp.api.saveSettings({
+      failed.isEmpty
+          ? 'The lists are up to date'
+          : 'No new list from ${failed.join(', ')}: the last one is kept',
+    );
+    await _load();
+  }
+
+  Future<void> _pin(GpModel m) async {
+    await gpCall(context, () => _gp.api.pinModel(m.id, pinned: !m.pinned));
+    await _load();
+  }
+
+  /// Turns [m] on or off in the list opencode gets. Reads the list first:
+  /// it is saved as a whole. False = not saved.
+  Future<bool> _show(GpModel m, bool show) async {
+    final catalog = _catalog;
+    if (catalog == null) return false;
+    final saved = await gpCall(context, () async {
+      final settings = await _gp.api.settings();
+      final oc = settings['opencode'] is Map
+          ? (settings['opencode'] as Map).cast<String, Object?>()
+          : const <String, Object?>{};
+      return _gp.api.saveSettings({
         'opencode': {
           'publicURL': oc['publicURL'] ?? '',
           'providerID': oc['providerID'] ?? '',
           'workspaceName': oc['workspaceName'] ?? '',
-          'models': next,
+          'models': catalog.opencodeModels(
+            [
+              if (oc['models'] is List)
+                for (final id in oc['models'] as List)
+                  if (id is String) id,
+            ],
+            modelsSet: oc['modelsSet'] == true,
+            model: m,
+            show: show,
+          ),
           'modelsSet': true,
         },
-      }),
-    );
-    if (saved != null) await _loadOpencode();
+      });
+    });
+    await _load();
+    return saved != null;
   }
 
-  bool _inPane(CatalogRow r) => switch (_pane) {
-    _Pane.best => true,
-    _Pane.opencode => r.oc != null,
-    _Pane.commandcode => r.cc != null,
-    _Pane.openDesign => r.od != null,
-  };
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Models')),
-    body: ListenableBuilder(
-      listenable: _gp,
-      builder: (context, _) {
-        final s = _gp.state;
-        if (s == null) return const Center(child: CircularProgressIndicator());
-        final rows = buildCatalogRows(s.raw);
-        final q = _search.toLowerCase();
-        final visible = [
-          for (final r in rows)
-            if (_inPane(r) &&
-                (q.isEmpty ||
-                    r.name.toLowerCase().contains(q) ||
-                    r.ids.any((id) => id.toLowerCase().contains(q))))
-              r,
-        ];
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
-          children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: SegmentedButton<_Pane>(
-                segments: const [
-                  ButtonSegment(value: _Pane.best, label: Text('Best price')),
-                  ButtonSegment(
-                    value: _Pane.opencode,
-                    label: Text('OpenCode Go'),
-                  ),
-                  ButtonSegment(
-                    value: _Pane.commandcode,
-                    label: Text('Command Code'),
-                  ),
-                  ButtonSegment(
-                    value: _Pane.openDesign,
-                    label: Text('Open-Design'),
-                  ),
-                ],
-                selected: {_pane},
-                showSelectedIcon: false,
-                onSelectionChanged: (v) => setState(() => _pane = v.first),
-              ),
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              key: const Key('goproxy-models-search'),
-              decoration: const InputDecoration(
-                prefixIcon: Icon(Icons.search),
-                hintText: 'Search name or id',
-                isDense: true,
-              ),
-              onChanged: (v) => setState(() => _search = v.trim()),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                '${visible.length} models · tick "opencode" to list a model '
-                'in opencode${_modelsSet ? '' : ' (now: all are listed)'}',
-                style: Theme.of(context).textTheme.labelSmall,
-              ),
-            ),
-            for (final r in visible)
-              _ModelRow(
-                row: r,
-                state: s,
-                shown: _opencode == null
-                    ? null
-                    : isShownInOpencode(r, _shown, modelsSet: _modelsSet),
-                onShow: (v) => _toggle(rows, r, v),
-              ),
-          ],
-        );
-      },
+  Future<void> _open(GpModel m) => Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) =>
+          _ModelDetailPage(controller: _gp, model: m, onShow: _show),
     ),
   );
+
+  @override
+  Widget build(BuildContext context) {
+    final catalog = _catalog;
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Models'),
+        actions: [
+          IconButton(
+            key: const Key('goproxy-refresh-lists'),
+            tooltip: 'Refresh the lists',
+            onPressed: _refreshing ? null : _refreshLists,
+            icon: _refreshing
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh_rounded),
+          ),
+        ],
+      ),
+      body: catalog == null
+          ? Center(
+              child: _error == null
+                  ? const CircularProgressIndicator()
+                  : GpEmpty(_error!, onRetry: _load),
+            )
+          : RefreshIndicator(onRefresh: _load, child: _list(theme, catalog)),
+    );
+  }
+
+  Widget _list(ThemeData theme, GpCatalog catalog) {
+    final shown = gpShownModels(catalog, query: _search, all: _all);
+    final total = catalog.models.length;
+    final count = shown.fold(0, (n, f) => n + f.$2.length);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 24),
+      children: [
+        GpKeepAlive(
+          child: TextField(
+            key: const Key('goproxy-models-search'),
+            decoration: const InputDecoration(
+              prefixIcon: Icon(Icons.search),
+              hintText: 'Search all models',
+              isDense: true,
+            ),
+            onChanged: (v) => setState(() => _search = v),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Text(
+            'USD per 1M tokens, as GoProxy counts it. Most used in the last '
+            '${catalog.days} days first.',
+            style: theme.textTheme.labelSmall,
+          ),
+        ),
+        if (_error != null)
+          GpBanner(
+            _error!,
+            color: theme.colorScheme.error,
+            icon: Icons.cloud_off_rounded,
+          ),
+        for (final (family, models) in shown) ...[
+          GpSection(
+            family.name,
+            trailing: family.requests == 0
+                ? null
+                : Text(
+                    '${fmtCount(family.requests)} requests',
+                    style: theme.textTheme.labelSmall,
+                  ),
+          ),
+          for (final m in models)
+            _ModelCard(model: m, onOpen: () => _open(m), onPin: () => _pin(m)),
+        ],
+        if (shown.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              total == 0
+                  ? 'No models yet. Add an account first, then refresh the '
+                        'lists.'
+                  : 'No model matches.',
+            ),
+          ),
+        if (_search.trim().isEmpty && (_all || count < total))
+          Center(
+            child: OutlinedButton(
+              key: const Key('goproxy-models-all'),
+              onPressed: () => setState(() => _all = !_all),
+              child: Text(
+                _all ? 'Show only the most used' : 'Show all $total models',
+              ),
+            ),
+          ),
+      ],
+    );
+  }
 }
 
-class _ModelRow extends StatelessWidget {
-  const _ModelRow({
-    required this.row,
-    required this.state,
-    required this.shown,
-    required this.onShow,
+class _ModelCard extends StatelessWidget {
+  const _ModelCard({
+    required this.model,
+    required this.onOpen,
+    required this.onPin,
   });
 
-  final CatalogRow row;
-  final GpState state;
-  final bool? shown;
-  final ValueChanged<bool> onShow;
+  final GpModel model;
+  final VoidCallback onOpen;
+  final VoidCallback onPin;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final winner = row.winner;
-    final rule = state.rules
-        .where((r) => row.ids.contains(r.model))
-        .firstOrNull;
-    Widget offer(CatalogOffer o, String label) {
-      final win = winner == o.provider;
-      final lose = winner != null && !win && o.priced;
-      return Text(
-        '$label  in ${_price(o.input)} · out ${_price(o.output)}'
-        '${o.cacheRead == null ? '' : ' · cache ${_price(o.cacheRead)}'}'
-        '${o.multiplier == null ? '' : ' · ×${o.multiplier} credits'}'
-        '${o.inGoPlan == null ? '' : (o.inGoPlan! ? ' · in your Go plan' : ' · not in Go plan')}',
-        style: TextStyle(
-          fontSize: 12,
-          fontWeight: win ? FontWeight.w700 : null,
-          decoration: lose ? TextDecoration.lineThrough : null,
-          color: lose ? scheme.onSurfaceVariant : null,
-        ),
-      );
-    }
-
+    final small = theme.textTheme.labelSmall;
+    final m = model;
+    final facts = [
+      if (m.context > 0) '${_tokens(m.context)} context',
+      if (m.maxOutput > 0) '${_tokens(m.maxOutput)} output',
+      if (m.vision) 'images',
+      if (m.requests > 0) '${fmtCount(m.requests)} requests',
+    ];
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
+      clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => _detail(context),
+        onTap: onOpen,
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(12, 4, 0, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Wrap(
-                      spacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(
-                          row.name,
-                          style: const TextStyle(fontWeight: FontWeight.w700),
-                        ),
-                        if (winner != null)
-                          gpChip(
-                            'best: ${gpProviderLabel(winner)}',
-                            Colors.green.shade600,
-                          ),
-                        if (row.contextWindow > 0)
-                          gpChip(
-                            '${fmtCount(row.contextWindow)} ctx',
-                            scheme.outline,
-                          ),
-                        if (row.vision) gpChip('vision', scheme.outline),
-                      ],
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      m.name,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                    if (row.oc != null) offer(row.oc!, 'OC'),
-                    if (row.cc != null) offer(row.cc!, 'CC'),
-                    if (row.od != null) offer(row.od!, 'OD'),
-                    Text(
-                      rule == null
-                          ? 'route: global order (*)'
-                          : 'pinned → ${rule.chain.map(state.accountName).join(' → ')}',
-                      style: theme.textTheme.labelSmall,
+                  ),
+                  IconButton(
+                    key: Key('goproxy-pin-${m.key}'),
+                    tooltip: m.pinned
+                        ? 'Do not keep on top'
+                        : 'Always show first',
+                    isSelected: m.pinned,
+                    onPressed: onPin,
+                    icon: const Icon(Icons.star_border_rounded),
+                    selectedIcon: Icon(
+                      Icons.star_rounded,
+                      color: Colors.amber.shade700,
                     ),
-                  ],
+                  ),
+                ],
+              ),
+              if (facts.isNotEmpty) Text(facts.join(' · '), style: small),
+              for (final o in m.offers) _offer(context, o),
+              const SizedBox(height: 6),
+              Padding(
+                padding: const EdgeInsets.only(right: 12),
+                child: Text.rich(
+                  TextSpan(
+                    children: m.next == null
+                        ? [
+                            TextSpan(
+                              text: 'No account can serve it now. ',
+                              style: TextStyle(color: theme.colorScheme.error),
+                            ),
+                            TextSpan(text: m.unavailable),
+                          ]
+                        : [
+                            TextSpan(
+                              text: '→ ${m.next!.accountName}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (m.because.isNotEmpty)
+                              TextSpan(text: ' · ${m.because}'),
+                          ],
+                  ),
+                  style: theme.textTheme.bodySmall,
                 ),
               ),
-              if (shown != null)
-                Column(
-                  children: [
-                    Checkbox(
-                      key: Key('goproxy-show-${row.key}'),
-                      value: shown,
-                      onChanged: (v) => onShow(v ?? false),
-                    ),
-                    Text('opencode', style: theme.textTheme.labelSmall),
-                  ],
-                ),
             ],
           ),
         ),
@@ -265,60 +356,175 @@ class _ModelRow extends StatelessWidget {
     );
   }
 
-  void _detail(BuildContext context) {
-    final port = state.proxyPort;
-    final o = row.oc ?? row.cc ?? row.od;
-    if (o == null) return;
-    final scoped = row.oc != null
-        ? 'opencode-go/${row.oc!.id}'
-        : (row.cc?.id ?? row.od!.id);
-    final base = row.oc != null
-        ? 'opencode-go'
-        : row.cc != null
-        ? 'commandcode'
-        : 'open-design';
-    final snippet =
-        '{\n  "provider": {\n    "goproxy": {\n'
-        '      "npm": "@ai-sdk/openai-compatible",\n'
-        '      "options": { "baseURL": "http://127.0.0.1:$port/$base/v1" },\n'
-        '      "models": { "${o.id.split('/').last}": {} }\n    }\n  }\n}';
-    showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(row.name),
-        content: SingleChildScrollView(
-          child: SelectableText(
-            [
-              'Scoped id: $scoped',
-              if (row.oc?.protocol.isNotEmpty ?? false)
-                'Protocol: ${row.oc!.protocol}',
-              if (row.contextWindow > 0)
-                'Context: ${fmtCount(row.contextWindow)} tokens',
-              'Vision: ${row.vision ? 'yes' : 'no'}',
-              if (row.oc != null && row.oc!.tiers.isNotEmpty)
-                'Tiers:\n${row.oc!.tiers.map((t) => '  ${t['label'] ?? ''}: in ${_price((t['in'] as num?)?.toDouble())} · out ${_price((t['out'] as num?)?.toDouble())}').join('\n')}',
-              'Base URL: http://127.0.0.1:$port/v1',
-              'opencode:\n$snippet',
-              'Auth: ${state.proxyTokenSet ? 'Bearer <proxy or user token>' : 'none needed'}',
-            ].join('\n\n'),
-            style: const TextStyle(fontSize: 12.5),
+  Widget _offer(BuildContext context, GpOffer o) {
+    final theme = Theme.of(context);
+    final p = o.price;
+    final note = [
+      if (!o.usable) o.why,
+      if (o.usable && o.build.isNotEmpty) 'build of ${o.buildDate}',
+      if (o.usable && p != null && p.peakInput > 0)
+        'peak hours ${_inOut(p.peakInput, p.peakOutput)}',
+    ].join(' · ');
+    return Padding(
+      padding: const EdgeInsets.only(top: 6, right: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              gpChip(
+                gpProviderLabel(o.provider),
+                o.usable
+                    ? theme.colorScheme.primary
+                    : theme.colorScheme.outline,
+              ),
+              Text(_priceText(o), style: theme.textTheme.bodySmall),
+              if (o.cheapest) gpChip('cheapest', Colors.green.shade600),
+            ],
           ),
-        ),
-        actions: [
-          TextButton.icon(
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: snippet));
-              gpSnack(context, 'Copied');
-            },
-            icon: const Icon(Icons.copy_rounded),
-            label: const Text('Copy config'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Close'),
-          ),
+          if (note.isNotEmpty) Text(note, style: theme.textTheme.labelSmall),
         ],
       ),
     );
+  }
+}
+
+/// One model: how to use it, who is next, and each provider's offer.
+class _ModelDetailPage extends StatefulWidget {
+  const _ModelDetailPage({
+    required this.controller,
+    required this.model,
+    required this.onShow,
+  });
+
+  final GoProxyController controller;
+  final GpModel model;
+  final Future<bool> Function(GpModel, bool) onShow;
+
+  @override
+  State<_ModelDetailPage> createState() => _ModelDetailPageState();
+}
+
+class _ModelDetailPageState extends State<_ModelDetailPage> {
+  late bool _shown = widget.model.inOpencode;
+
+  Widget _copy(String label, String value) => ListTile(
+    dense: true,
+    contentPadding: EdgeInsets.zero,
+    title: Text(label),
+    subtitle: Text(value),
+    trailing: const Icon(Icons.copy_rounded, size: 18),
+    onTap: () {
+      Clipboard.setData(ClipboardData(text: value));
+      gpSnack(context, 'Copied');
+    },
+  );
+
+  /// The proxy's address, with the port GoProxy says it has.
+  String _proxyUrl() {
+    final url = Uri.parse(widget.controller.connection.proxyUrl);
+    final port = widget.controller.state?.settings['proxyPort'];
+    return '${port is int && port > 0 ? url.replace(port: port) : url}';
+  }
+
+  Widget _fact(String label, String value) => Padding(
+    padding: const EdgeInsets.symmetric(vertical: 4),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(child: Text(label)),
+        const SizedBox(width: 12),
+        Expanded(child: Text(value, textAlign: TextAlign.end)),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.model;
+    return Scaffold(
+      appBar: AppBar(title: Text(m.name)),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+        children: [
+          const GpSection('Next request'),
+          Text(
+            m.next == null
+                ? 'No account can serve it now. ${m.unavailable}'
+                : 'Goes to ${m.next!.accountName}, because ${m.because}.',
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) =>
+                      RoutingPage(controller: widget.controller, model: m.id),
+                ),
+              ),
+              child: const Text('Every account in order, and why'),
+            ),
+          ),
+          const GpSection('Use it'),
+          _copy('Model', m.id),
+          _copy('Base URL', '${_proxyUrl()}/v1'),
+          SwitchListTile(
+            key: const Key('goproxy-show-in-opencode'),
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Show in opencode'),
+            value: _shown,
+            onChanged: (v) async {
+              setState(() => _shown = v);
+              final saved = await widget.onShow(m, v);
+              if (!saved && mounted) setState(() => _shown = !v);
+            },
+          ),
+          for (final o in m.offers) ..._offer(o),
+        ],
+      ),
+    );
+  }
+
+  List<Widget> _offer(GpOffer o) {
+    final p = o.price;
+    final plans = o.plans.entries.toList()
+      ..sort((a, b) => a.value.compareTo(b.value));
+    return [
+      GpSection(gpProviderLabel(o.provider)),
+      if (!o.usable) Text('Not used: ${o.why}.'),
+      _copy('This provider first', o.id),
+      _fact('Price', '${_priceText(o)}${o.cheapest ? ' (cheapest)' : ''}'),
+      if (p != null && !o.free) ...[
+        if (p.cacheRead > 0)
+          _fact(
+            'Cached input',
+            '${_price(p.cacheRead)} read'
+                '${p.cacheWrite > 0 ? ' · ${_price(p.cacheWrite)} write' : ''}',
+          ),
+        if (p.peakInput > 0)
+          _fact('In peak hours', _inOut(p.peakInput, p.peakOutput)),
+        for (final l in p.long)
+          _fact('Over ${_tokens(l.over)} tokens', _inOut(l.input, l.output)),
+      ],
+      if (o.monthlyUsd > 0)
+        _fact(
+          'Your plan allows',
+          '${_price(o.monthlyUsd)} a month for this model',
+        ),
+      if (plans.isNotEmpty)
+        _fact(
+          'Allowed a month',
+          plans.map((e) => '${_price(e.value)} (${e.key})').join(' · '),
+        ),
+      if (o.planShare > 0)
+        _fact(
+          'Counts against the plan',
+          '${(o.planShare * 100).round()}% of the price',
+        ),
+      if (o.build.isNotEmpty) _fact('Build', 'of ${o.buildDate}'),
+    ];
   }
 }

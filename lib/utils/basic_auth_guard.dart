@@ -73,7 +73,7 @@ class BasicAuthGuard {
     required String username,
     required String password,
   }) async {
-    if (host.toLowerCase() != serverHost.toLowerCase()) return false;
+    if (_bare(host) != _bare(serverHost)) return false;
     if (password == _rejected) return false;
     final now = _now();
     _submitted.removeWhere((at) => now.difference(at) > window);
@@ -88,6 +88,11 @@ class BasicAuthGuard {
     _submitted.add(now);
     return true;
   }
+
+  /// An IPv6 address comes with brackets from one side and without from the
+  /// other.
+  static String _bare(String host) =>
+      host.toLowerCase().replaceAll(RegExp(r'^\[|\]$'), '');
 
   Future<BasicAuthCheck> _checkOnce(
     String username,

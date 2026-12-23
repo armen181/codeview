@@ -30,7 +30,7 @@ const String _testEndpoint = String.fromEnvironment(
 );
 const String _testModel = String.fromEnvironment(
   'AI_TEST_MODEL',
-  defaultValue: 'deepseek-chat',
+  defaultValue: 'deepseek-flash',
 );
 
 /// Live end-to-end: existing composer text + dictated instruction ->

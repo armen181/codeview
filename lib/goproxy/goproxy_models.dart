@@ -6,12 +6,29 @@ library;
 import 'dart:convert';
 import 'dart:io' show InternetAddress;
 
+part 'goproxy_catalog.dart';
+part 'goproxy_routing.dart';
+
+/// 1234, 12.3k, 4.5M.
+String fmtCount(num n) {
+  if (n >= 1000000) return '${(n / 1000000).toStringAsFixed(1)}M';
+  if (n >= 10000) return '${(n / 1000).toStringAsFixed(1)}k';
+  return n.round().toString();
+}
+
+String fmtUsd(double v) => '\$${v.toStringAsFixed(2)}';
+
 Map<String, Object?> _map(Object? v) =>
     v is Map ? v.cast<String, Object?>() : const {};
 
 List<Object?> _list(Object? v) => v is List ? v : const [];
 
 String _str(Object? v) => v is String ? v : '';
+
+List<String> _strings(Object? v) => [
+  for (final x in _list(v))
+    if (x is String) x,
+];
 
 int _int(Object? v) => v is num ? v.toInt() : 0;
 
@@ -85,7 +102,13 @@ class GpQuotaWindow {
     required this.percent,
     required this.limited,
     this.resetsAt,
-    this.allowance,
+    this.unit = '',
+    this.used = 0,
+    this.limit = 0,
+    this.known = true,
+    this.fullAt,
+    this.goproxyCredits = 0,
+    this.goproxyListUsd = 0,
   });
 
   final String label;
@@ -93,8 +116,31 @@ class GpQuotaWindow {
   final bool limited;
   final DateTime? resetsAt;
 
-  /// The window's dollar allowance (null = unknown).
-  final double? allowance;
+  /// usd | credits | percent, for [used] and [limit].
+  final String unit;
+  final double used;
+  final double limit;
+
+  /// False: no reading yet ([percent] says nothing).
+  final bool known;
+
+  /// When it reaches 100 % at the present pace.
+  final DateTime? fullAt;
+
+  /// Open-Design: what GoProxy itself sent in the window, in plan credits
+  /// and at list price.
+  final double goproxyCredits;
+  final double goproxyListUsd;
+
+  /// "$3.00 of $12.00", "1.6M of 4.0M credits", '' when only the percent
+  /// is known.
+  String get amount => !known || limit <= 0
+      ? ''
+      : switch (unit) {
+          'credits' => '${fmtCount(used)} of ${fmtCount(limit)} credits',
+          'usd' => '${fmtUsd(used)} of ${fmtUsd(limit)}',
+          _ => '',
+        };
 }
 
 class GpAccount {
@@ -121,20 +167,40 @@ class GpAccount {
   factory GpAccount.fromJson(Object? json) {
     final m = _map(json);
     final quota = _map(m['quota']);
+    const labels = {'rolling': '5h', 'weekly': 'Week', 'monthly': 'Month'};
     final windows = <GpQuotaWindow>[
-      for (final (key, label) in const [
-        ('rolling', '5h'),
-        ('weekly', 'Week'),
-        ('monthly', 'Month'),
-      ])
-        if (quota[key] is Map)
+      if (m['windows'] is List)
+        for (final w in _list(m['windows']))
           GpQuotaWindow(
-            label: label,
-            percent: _num(_map(quota[key])['percent']).clamp(0, 100).toDouble(),
-            limited: _map(quota[key])['status'] == 'rate-limited',
-            resetsAt: _time(_map(quota[key])['resetsAt']),
-            allowance: _numOrNull(_map(quota[key])['allowance']),
-          ),
+            label: labels[_map(w)['name']] ?? _str(_map(w)['label']),
+            percent: _num(_map(w)['percent']).clamp(0, 100).toDouble(),
+            limited: _map(w)['status'] == 'rate-limited',
+            resetsAt: _time(_map(w)['resetsAt']),
+            unit: _str(_map(w)['unit']),
+            used: _num(_map(w)['used']),
+            limit: _num(_map(w)['limit']),
+            known: _bool(_map(w)['known']),
+            fullAt: _time(_map(w)['fullAt']),
+            goproxyCredits: _num(_map(w)['goproxyCredits']),
+            goproxyListUsd: _num(_map(w)['goproxyListUsd']),
+          )
+      else // GoProxy 1.0 sends only the raw reading.
+        for (final e in labels.entries)
+          if (quota[e.key] is Map)
+            () {
+              final q = _map(quota[e.key]);
+              final percent = _num(q['percent']).clamp(0, 100).toDouble();
+              final limit = _num(q['allowance']);
+              return GpQuotaWindow(
+                label: e.value,
+                percent: percent,
+                limited: q['status'] == 'rate-limited',
+                resetsAt: _time(q['resetsAt']),
+                unit: 'usd',
+                used: limit * percent / 100,
+                limit: limit,
+              );
+            }(),
     ];
     final provider = _str(m['provider']);
     return GpAccount(
@@ -214,7 +280,10 @@ class GpAccount {
         return _numOrNull(m['percent']);
       }
     }
-    return windows.where((w) => w.label == label).firstOrNull?.percent;
+    return windows
+        .where((w) => w.label == label && w.known)
+        .firstOrNull
+        ?.percent;
   }
 
   /// Out of quota or benched right now.
@@ -234,12 +303,12 @@ class GpState {
     required this.sessionsActive,
     required this.sessionsWaiting,
     this.machineCheckSec = 60,
-    this.opencodeHeaderTimeoutSec = 600,
     this.raw = const {},
     this.settings = const {},
     this.rules = const [],
     this.order = const [],
     this.preferred = '',
+    this.next,
     this.groups = const [],
     this.requests = const [],
     this.cacheBlocked = const [],
@@ -265,10 +334,8 @@ class GpState {
           for (final r in _list(routing['rules']))
             GpRule(
               model: _str(_map(r)['model']),
-              chain: [
-                for (final c in _list(_map(r)['chain']))
-                  if (c is String) c,
-              ],
+              chain: _strings(_map(r)['chain']),
+              useOthers: _bool(_map(r)['useOthers']),
             ),
         ]..sort((a, b) {
           if (a.model == '*') return -1;
@@ -284,6 +351,7 @@ class GpState {
           if (o is String) o,
       ],
       preferred: _str(routing['preferred']),
+      next: GpNext.fromJson(routing['next']),
       groups: [for (final g in _list(m['groups'])) GpGroup.fromJson(g)],
       requests: [for (final r in _list(m['requests'])) GpRequest.fromJson(r)],
       cacheGuardEnabled: _bool(_map(m['cacheGuard'])['enabled']),
@@ -318,13 +386,6 @@ class GpState {
       accounts: [for (final a in _list(m['accounts'])) GpAccount.fromJson(a)],
       sessionsActive: _int(sessions['active']),
       sessionsWaiting: _int(sessions['waiting']),
-      opencodeHeaderTimeoutSec: () {
-        final v = _int(
-          _map(_map(m['settings'])['opencode'])['headerTimeoutSec'],
-        );
-        final top = _int(_map(m['opencode'])['headerTimeoutSec']);
-        return v > 0 ? v : (top > 0 ? top : 600);
-      }(),
       machineCheckSec: _map(m['settings'])['machineCheckSec'] is num
           ? _int(_map(m['settings'])['machineCheckSec'])
           : 60,
@@ -344,9 +405,6 @@ class GpState {
   /// Remote-PC auto-check interval (0 = off).
   final int machineCheckSec;
 
-  /// The general "wait for the first answer" of opencode (0/unset = 600 s).
-  final int opencodeHeaderTimeoutSec;
-
   /// The whole snapshot (catalog pages read their parts from it).
   final Map<String, Object?> raw;
 
@@ -361,6 +419,9 @@ class GpState {
 
   /// Preferred account id ('' = automatic).
   final String preferred;
+
+  /// Who GoProxy would use next (null: an older GoProxy does not say).
+  final GpNext? next;
   final List<GpGroup> groups;
 
   /// Newest first, at most 50.
@@ -388,16 +449,19 @@ class GpState {
 
   bool get globalVpn => _bool(_map(settings['globalVpn'])['enabled']);
 
-  /// The account GoProxy uses right now — its dashboard's "next request"
-  /// rule: the preferred account if free, else the first free one in
+  /// The account GoProxy uses right now: the one it names itself, or the
+  /// newest request's while that depends on the model. GoProxy 1.0 does not
+  /// say: then the preferred account if free, else the first free one in
   /// routing order (one near its limit only when nothing better is free).
-  /// When provider groups decide by model: the newest request's account.
   /// Null while paused or when no account can serve.
   GpAccount? get activeAccount {
     if (paused) return null;
-    if (groups.any((g) => g.enabled && !g.paused)) {
+    if (next?.dependsOnModel ?? groups.any((g) => g.enabled && !g.paused)) {
       final id = requests.firstOrNull?.accountId ?? '';
       return accounts.where((a) => a.id == id).firstOrNull;
+    }
+    if (next != null) {
+      return accounts.where((a) => a.id == next!.accountId).firstOrNull;
     }
     final byId = {for (final a in accounts) a.id: a};
     final chain = <GpAccount>[];
@@ -435,6 +499,22 @@ class GpState {
       if (a != null && a.enabled) return a;
     }
     return null;
+  }
+
+  /// All accounts in the user's order.
+  List<GpAccount> get accountsInOrder {
+    int at(GpAccount a) {
+      final i = order.indexOf(a.id);
+      return i < 0 ? order.length : i;
+    }
+
+    // Dart's sort is not stable: ties keep GoProxy's order.
+    final list = accounts.indexed.toList()
+      ..sort((x, y) {
+        final d = at(x.$2) - at(y.$2);
+        return d != 0 ? d : x.$1 - y.$1;
+      });
+    return [for (final (_, a) in list) a];
   }
 
   GpGroup? groupOf(String accountId) =>
@@ -831,16 +911,10 @@ class GpLimitWindow {
 
   int get inputTokens => freshInput + cached + cacheWrite;
 
-  String get usedText {
-    if (used == null || limit == null) return '';
-    return '${used!.toStringAsFixed(2)} / ${limit!.toStringAsFixed(2)} '
-        '${unit.toUpperCase()}';
-  }
-
   /// Open-Design: (GoProxy credits − provider credits) / provider, in %.
   double? get creditGapPercent {
-    final g = goproxyCredits, p = used;
-    if (g == null || p == null || p == 0 || unit != 'credits') return null;
+    final g = goproxyCredits ?? 0, p = used;
+    if (p == null || p == 0 || unit != 'credits') return null;
     return (g - p) * 100 / p;
   }
 }
@@ -927,6 +1001,7 @@ class GpWindowRequest {
     this.time,
     this.session = '',
     this.error = '',
+    this.credits = 0,
   });
 
   factory GpWindowRequest.fromJson(Object? json) {
@@ -945,6 +1020,7 @@ class GpWindowRequest {
       priced: _bool(m['priced']),
       latencyMs: _int(m['latencyMs']),
       error: _str(m['error']),
+      credits: _num(m['credits']),
     );
   }
 
@@ -961,6 +1037,9 @@ class GpWindowRequest {
   final bool priced;
   final int latencyMs;
   final String error;
+
+  /// Open-Design: plan credits (0 = another provider).
+  final double credits;
 }
 
 // ---- failed requests ------------------------------------------------------
@@ -974,6 +1053,7 @@ class GpFailedItem {
     this.time,
     this.provider = '',
     this.sessionId = '',
+    this.latencyMs = 0,
     this.cleared = false,
   });
 
@@ -987,8 +1067,38 @@ class GpFailedItem {
   final int status;
   final String error;
 
+  /// How long it took to fail (0 = an older GoProxy does not say).
+  final int latencyMs;
+
   /// Before the clear mark (listed only with `cleared=1`).
   final bool cleared;
+}
+
+/// One entry of `GET /api/events/history`: what GoProxy tells the user.
+class GpNotification {
+  const GpNotification({
+    required this.title,
+    required this.message,
+    this.severity = 'info',
+    this.time,
+  });
+
+  factory GpNotification.fromJson(Object? json) {
+    final m = _map(json);
+    return GpNotification(
+      title: _str(m['title']),
+      message: _str(m['message']),
+      severity: _str(m['severity']),
+      time: _time(m['time']),
+    );
+  }
+
+  final String title;
+  final String message;
+
+  /// info, warn or error.
+  final String severity;
+  final DateTime? time;
 }
 
 class GpFailedGroup {
@@ -1026,6 +1136,7 @@ class GpFailed {
             sessionId: _str(_map(f)['sessionId']),
             status: _int(_map(f)['status']),
             error: _str(_map(f)['error']),
+            latencyMs: _int(_map(f)['latencyMs']),
             cleared: _bool(_map(f)['cleared']),
           ),
       ],
@@ -1216,6 +1327,47 @@ const int kOpencodeWebUiPort = 49374;
 /// GoProxy's default port for a PC's DSH web UI.
 const int kDshWebUiPort = 3080;
 
+/// Whether [host] is the machine itself.
+bool isLoopbackHost(String host) =>
+    host == 'localhost' ||
+    (InternetAddress.tryParse(
+          host.replaceAll(RegExp(r'[\[\]]'), ''),
+        )?.isLoopback ??
+        false);
+
+/// What opencode or DSH on a PC does with GoProxy now.
+class GpWork {
+  const GpWork({required this.open, this.since, this.ended});
+
+  factory GpWork.fromJson(Map<String, Object?> m) => GpWork(
+    open: _int(m['open']),
+    since: _time(m['since']),
+    ended: _time(m['ended']),
+  );
+
+  /// Open requests; the oldest started at [since], the last one [ended].
+  final int open;
+  final DateTime? since;
+  final DateTime? ended;
+}
+
+/// A shell GoProxy keeps on a PC, so that a terminal can go on with it.
+class GpTerminal {
+  const GpTerminal({
+    required this.id,
+    this.started,
+    this.left,
+    this.open = false,
+  });
+
+  final String id;
+  final DateTime? started;
+
+  /// When the last window left it; null while [open].
+  final DateTime? left;
+  final bool open;
+}
+
 class GpMachine {
   const GpMachine({
     required this.id,
@@ -1259,6 +1411,16 @@ class GpMachine {
     this.dshLocalOnly = false,
     this.dshMcpMachines = const [],
     this.dshMcpAllMachines = false,
+    this.dshPrevious = '',
+    this.dshSkipVersion = '',
+    this.dshStopsAtLogout = false,
+    this.dshOverridden = false,
+    this.opencodeUpdate = '',
+    this.dshUpdate = '',
+    this.work = const {},
+    this.terminals = const [],
+    this.job,
+    this.waitingJob,
   });
 
   factory GpMachine.fromJson(Object? json) {
@@ -1317,7 +1479,35 @@ class GpMachine {
           if (x is String) x,
       ],
       dshMcpAllMachines: _bool(m['dshMCPAllMachines']),
+      dshPrevious: _str(s['dshPrevious']),
+      dshSkipVersion: _str(m['dshSkipVersion']),
+      dshStopsAtLogout: _bool(s['dshStopsAtLogout']),
+      dshOverridden: _bool(s['dshOverridden']),
+      opencodeUpdate: _str(m['opencodeUpdate']),
+      dshUpdate: _str(m['dshUpdate']),
+      work: {
+        for (final e in _map(m['work']).entries)
+          if (e.value is Map) e.key: GpWork.fromJson(_map(e.value)),
+      },
+      terminals: [
+        for (final t in _list(m['terminals']).map(_map))
+          if (_str(t['id']).isNotEmpty)
+            GpTerminal(
+              id: _str(t['id']),
+              started: _time(t['started']),
+              left: _time(t['left']),
+              open: _bool(t['open']),
+            ),
+      ],
+      job: _jobRef(m['job']),
+      waitingJob: _jobRef(m['waitingJob']),
     );
+  }
+
+  static ({String id, String action})? _jobRef(Object? json) {
+    final m = _map(json);
+    final id = _str(m['id']);
+    return id.isEmpty ? null : (id: id, action: _str(m['action']));
   }
 
   static List<GpMachine> listFromJson(Object? json) => [
@@ -1409,6 +1599,48 @@ class GpMachine {
   final List<String> dshMcpMachines;
   final bool dshMcpAllMachines;
 
+  /// The other DSH version kept on the PC, and the one it went back from.
+  final String dshPrevious;
+  final String dshSkipVersion;
+
+  /// DSH's web UI ends when the PC's user logs out.
+  final bool dshStopsAtLogout;
+
+  /// DSH's own web settings define a provider named goproxy, so it cannot
+  /// use GoProxy's.
+  final bool dshOverridden;
+
+  /// Newer versions than the PC has ('' = none known).
+  final String opencodeUpdate;
+  final String dshUpdate;
+
+  /// `opencode` / `dsh` → what a restart would interrupt now.
+  final Map<String, GpWork> work;
+
+  /// The shells GoProxy keeps on this PC.
+  final List<GpTerminal> terminals;
+
+  /// The kept terminal used last ('' = none).
+  String get lastTerminal => _last(terminals);
+
+  /// The same without those somebody has open.
+  String get lastLeftTerminal => _last(terminals.where((t) => !t.open));
+
+  static String _last(Iterable<GpTerminal> terminals) {
+    GpTerminal? last;
+    DateTime at(GpTerminal t) =>
+        t.open ? DateTime(9999) : (t.left ?? t.started ?? DateTime(0));
+    for (final t in terminals) {
+      if (last == null || !at(t).isBefore(at(last))) last = t;
+    }
+    return last?.id ?? '';
+  }
+
+  /// The action that runs on the PC, and the one that waits for it to be
+  /// idle.
+  final ({String id, String action})? job;
+  final ({String id, String action})? waitingJob;
+
   /// DSH's web UI port, GoProxy's default when none was set.
   int get dshPortOrDefault => dshPort > 0 ? dshPort : kDshWebUiPort;
 
@@ -1418,10 +1650,16 @@ class GpMachine {
   bool get dshOpenable {
     if (!dshWebOn || dshLocalOnly || dshListen.isEmpty) return false;
     final host = Uri.tryParse('http://$dshListen')?.host ?? '';
-    if (host.isEmpty) return false;
-    final ip = InternetAddress.tryParse(host);
-    return ip == null || !ip.isLoopback;
+    return host.isNotEmpty && !isLoopbackHost(host);
   }
+
+  /// DSH's web UI runs, but only GoProxy reaches it (over SSH): it answers
+  /// on the PC itself, or a firewall is in the way.
+  bool get dshThroughGoProxy =>
+      confirmed && online && dshListen.isNotEmpty && !dshOpenable;
+
+  /// codeview can open DSH, one way or the other.
+  bool get dshRunning => dshOpenable || dshThroughGoProxy;
 
   /// `http://<listen>/` of DSH's web UI.
   String get dshUrl => 'http://$dshListen/';
@@ -1509,6 +1747,7 @@ class GpJob {
     required this.ok,
     required this.lines,
     this.error = '',
+    this.waiting = false,
   });
 
   factory GpJob.fromJson(Object? json) {
@@ -1519,6 +1758,7 @@ class GpJob {
       done: _bool(j['done']),
       ok: _bool(j['ok']),
       error: _str(j['error']),
+      waiting: _bool(j['waiting']),
       lines: [
         for (final l in _list(j['lines']))
           if (l is String) l,
@@ -1534,6 +1774,20 @@ class GpJob {
 
   /// The last 100 output lines (secret-looking lines removed by GoProxy).
   final List<String> lines;
+
+  /// It starts when the PC is idle.
+  final bool waiting;
+}
+
+/// One PC's answer to "Update everything".
+class GpUpdateStart {
+  const GpUpdateStart({required this.name, this.jobId = '', this.skipped = ''});
+
+  final String name;
+  final String jobId;
+
+  /// Why it was left out ('' = started).
+  final String skipped;
 }
 
 class GpPcModel {
@@ -1663,6 +1917,7 @@ class GpRequest {
     this.replayId = '',
     this.sessionId = '',
     this.firstTokenMs = 0,
+    this.speedTps,
     this.imagesShrunk = 0,
     this.imageBytesSaved = 0,
   });
@@ -1688,6 +1943,7 @@ class GpRequest {
       replayId: _str(m['replayId']),
       sessionId: _str(m['sessionId']),
       firstTokenMs: _int(m['firstTokenMs']),
+      speedTps: _num(m['speedTps']) > 0 ? _num(m['speedTps']) : null,
       imagesShrunk: _int(m['imagesShrunk']),
       imageBytesSaved: _int(m['imageBytesSaved']),
     );
@@ -1712,19 +1968,15 @@ class GpRequest {
   final String replayId;
   final String sessionId;
   final int firstTokenMs;
+
+  /// Output tokens per second from the first to the last token, measured by
+  /// GoProxy; null = not measured.
+  final double? speedTps;
   final int imagesShrunk;
   final int imageBytesSaved;
 
   bool get ok => status >= 200 && status < 400;
   bool get cancelled => status == 499;
-
-  /// Output tokens per second over the generation time (web UI rule):
-  /// only for answered requests with output and ≥ 200 ms of generation.
-  double? get speedTps {
-    final gen = latencyMs - firstTokenMs;
-    if (!ok || tokensOut <= 0 || firstTokenMs <= 0 || gen < 200) return null;
-    return tokensOut * 1000 / gen;
-  }
 }
 
 /// A captured response (`/api/requests/{id}/response`), body decoded.
@@ -1832,6 +2084,7 @@ class GpMcpKey {
     required this.id,
     required this.name,
     required this.machines,
+    this.allMachines = false,
     required this.active,
     this.createdAt,
     this.lastUsed,
@@ -1840,6 +2093,9 @@ class GpMcpKey {
   final String id;
   final String name;
   final List<String> machines;
+
+  /// Every PC, also ones added later; [machines] is empty then.
+  final bool allMachines;
 
   /// A call is running with it now.
   final bool active;
@@ -1865,6 +2121,7 @@ class GpMcp {
               for (final x in _list(_map(k)['machines']))
                 if (x is String) x,
             ],
+            allMachines: _bool(_map(k)['allMachines']),
             active: _bool(_map(k)['active']),
             createdAt: _time(_map(k)['createdAt']),
             lastUsed: _time(_map(k)['lastUsed']),
@@ -1880,12 +2137,23 @@ class GpMcp {
 
 /// A routing rule: [model] ('*' = default) → ordered account [chain].
 class GpRule {
-  const GpRule({required this.model, required this.chain});
+  const GpRule({
+    required this.model,
+    required this.chain,
+    this.useOthers = false,
+  });
 
   final String model;
   final List<String> chain;
 
-  Map<String, Object?> toJson() => {'model': model, 'chain': chain};
+  /// When the chain cannot serve, the other accounts help out.
+  final bool useOthers;
+
+  Map<String, Object?> toJson() => {
+    'model': model,
+    'chain': chain,
+    'useOthers': useOthers,
+  };
 }
 
 /// A provider group (pool of accounts with internal failover).

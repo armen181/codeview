@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -5,6 +7,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:codeview/data/server_store.dart';
+import 'package:codeview/data/settings_store.dart';
 import 'package:codeview/main.dart';
 import 'package:codeview/models/server.dart';
 
@@ -47,9 +50,16 @@ class DeviceHarness {
     Future<void> Function()? seedSettings,
   }) async {
     IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+    // The tests clear and fill the app's settings: never in the app in use.
+    final app = File('/proc/self/cmdline').readAsStringSync();
+    if (!app.startsWith('com.codeview.codeview.test')) {
+      fail('Device tests run only in the copy: tool/device_test.sh');
+    }
     if (clearPrefs) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.clear();
+      // The hint about the swipes would cover the page the tests tap.
+      await const SettingsStore().setGestureHintSeen();
     }
     await seedSettings?.call();
     final mock = await MockWebServer.start(

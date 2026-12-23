@@ -34,6 +34,13 @@ void main() {
     });
   });
 
+  test('normalizeUrl rejects ports that do not exist', () {
+    expect(normalizeUrl('pc:99999'), isNull);
+    expect(normalizeUrl('pc:0'), isNull);
+    expect(normalizeUrl('pc:65535'), 'http://pc:65535');
+    expect(normalizeUrl('pc:'), 'http://pc');
+  });
+
   group('isExternalUrl', () {
     final origin = Uri.parse('http://192.168.5.138:4096');
 

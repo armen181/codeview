@@ -363,6 +363,8 @@ void main() {
             body?['password'] == null
             ? (401, {'error': 'password required'})
             : (200, {'ticket': 'tk_1', 'expiresIn': 60}),
+        'DELETE /api/machines/m9/terminals/t%2F1': (_) => (204, null),
+        'DELETE /api/machines/m9/terminals/gone': (_) => (404, null),
         'POST /api/machines/m9/check': (_) => (
           200,
           {
@@ -414,9 +416,17 @@ void main() {
         throwsA(isA<GoProxyException>()),
       );
       expect(
-        await api.terminalTicket('m9', cols: 100, rows: 30, password: 'pw'),
+        await api.terminalTicket(
+          'm9',
+          cols: 100,
+          rows: 30,
+          terminal: 't/1',
+          password: 'pw',
+        ),
         'tk_1',
       );
+      await api.endTerminal('m9', 't/1');
+      await api.endTerminal('m9', 'gone'); // 404: it ended by itself
       await api.checkMachine('m9', auto: true);
       await api.consoleRevoke('u5');
       final users = await api.users();
@@ -431,9 +441,13 @@ void main() {
         'POST /api/machines/m9/hostkey {"fingerprint":"SHA256:pk"}',
         'POST /api/machines/m9/install-key {"password":"sshpw"}',
         'GET /api/machines/ssh-key',
-        'POST /api/machines/m9/terminal-ticket {"cols":80,"rows":24}',
         'POST /api/machines/m9/terminal-ticket '
-            '{"cols":100,"rows":30,"password":"pw"}',
+            '{"cols":80,"rows":24,"keep":true}',
+        'POST /api/machines/m9/terminal-ticket '
+            '{"cols":100,"rows":30,"keep":true,"terminal":"t/1",'
+            '"password":"pw"}',
+        'DELETE /api/machines/m9/terminals/t%2F1',
+        'DELETE /api/machines/m9/terminals/gone',
         'POST /api/machines/m9/check {"auto":true}',
         'POST /api/users/u5/console-revoke',
         'GET /api/users',

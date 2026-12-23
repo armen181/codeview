@@ -6,8 +6,51 @@ import 'package:codeview/pages/page_profile.dart';
 export 'package:codeview/pages/page_profile.dart'
     show kOpencodeComposerSelector;
 
+/// Whether appended text needs a space in front: a second dictation must
+/// not be glued to the first ("fix the bugalso update").
+///
+/// Zero-width characters are a composer's placeholders, not text. A `<br>`
+/// at the end is a new line (nothing to separate) only when it stands alone
+/// in its block, follows another `<br>` or is followed by a placeholder; a
+/// single one behind text just closes that line.
+const String _needsSpace = r'''
+  const zeroWidth = /[\u200B\uFEFF]/g;
+  const needsSpace = () => {
+    const old = el.textContent.replace(zeroWidth, '');
+    if (!old || /\s$/.test(old)) return false;
+    let last = el;
+    while (last.lastChild) last = last.lastChild;
+    const before = last.previousSibling;
+    if (last.nodeName === 'BR') return !!before && before.nodeName !== 'BR';
+    const placeholder =
+        last.nodeType === 3 && !last.data.replace(zeroWidth, '');
+    return !(placeholder && before && before.nodeName === 'BR');
+  };''';
+
+/// Declares the script's `text`: what goes into the composer.
+String _declareText(String text, {required bool replace}) {
+  final encoded = jsonEncode(text);
+  if (replace || text.isEmpty || text.startsWith(RegExp(r'\s'))) {
+    return 'const text = $encoded;';
+  }
+  return '$_needsSpace\n  const text = (needsSpace() ? " " : "") + $encoded;';
+}
+
+/// A page that hangs runs the script when it wakes up. By then codeview has
+/// given up (askPage: 5 s) and offered the text to the user, who may have
+/// inserted it already: it would be there twice.
+///
+/// The time (as the page's `Date.now()`) after which a text sent [now] must
+/// not be inserted any more.
+int insertDeadline(DateTime now) => now.millisecondsSinceEpoch + 4000;
+
+String _tooLate(DateTime now) =>
+    'if (Date.now() > ${insertDeadline(now)}) '
+    "return JSON.stringify({ok: false, reason: 'too-late'});";
+
 /// Builds the JavaScript that inserts [text] into the chat composer
-/// ([composerSelector]: the page profile's; opencode's by default).
+/// ([composerSelector]: the page profile's; opencode's by default), with a
+/// space in front when it goes behind text that does not end in one.
 ///
 /// The composer is a contenteditable div, so insertion goes through the
 /// DOM Selection API + `document.execCommand('insertText')` (Chromium
@@ -26,6 +69,8 @@ export 'package:codeview/pages/page_profile.dart'
 ///
 /// Returns a JSON string `{ok, reason}` so the Dart side can report
 /// failures (e.g. the chat composer is not on the page).
+///
+/// The script is good for a few seconds from [now] on ([_tooLate]).
 String buildInsertScript({
   required String text,
   bool replace = false,
@@ -33,7 +78,9 @@ String buildInsertScript({
   bool autoSend = false,
   String composerSelector = kOpencodeComposerSelector,
   bool editorHandlesInput = false,
+  DateTime? now,
 }) {
+  final tooLate = _tooLate(now ?? DateTime.now());
   if (editorHandlesInput) {
     return _editorInsertScript(
       text: text,
@@ -41,17 +88,18 @@ String buildInsertScript({
       keepFocus: keepFocus,
       autoSend: autoSend,
       composerSelector: composerSelector,
+      tooLate: tooLate,
     );
   }
-  final encoded = jsonEncode(text);
+  final declareText = _declareText(text, replace: replace);
   // Replace = select everything and let insertText overwrite the
   // selection; append = collapse to the end and insert there.
   final select = replace
       ? 'range.selectNodeContents(el);'
       : 'range.collapse(false);';
   final fallback = replace
-      ? 'el.textContent = $encoded;'
-      : 'el.textContent += $encoded;';
+      ? 'el.textContent = text;'
+      : 'el.textContent += text;';
   final blur = keepFocus ? '' : 'el.blur();';
   final send = autoSend
       ? '''
@@ -62,8 +110,10 @@ String buildInsertScript({
       : '';
   return '''
 (() => {
+  $tooLate
   const el = document.querySelector('$composerSelector');
   if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
+  $declareText
   // codeview's own focus passes the composer focus guard
   // (composer_script.dart).
   window.$kComposerFocusAllowFlag = true;
@@ -75,12 +125,12 @@ String buildInsertScript({
   $select
   sel.removeAllRanges();
   sel.addRange(range);
-  const inserted = document.execCommand('insertText', false, $encoded);
+  const inserted = document.execCommand('insertText', false, text);
   if (!inserted) {
     $fallback
   }
   el.dispatchEvent(new InputEvent('input', {
-    bubbles: true, inputType: 'insertText', data: $encoded
+    bubbles: true, inputType: 'insertText', data: text
   }));
   $send
   $blur
@@ -104,21 +154,21 @@ String _editorInsertScript({
   required bool keepFocus,
   required bool autoSend,
   required String composerSelector,
+  required String tooLate,
 }) {
-  final encoded = jsonEncode(text);
+  final declareText = _declareText(text, replace: replace);
   final select = replace ? '' : 'range.collapse(false);';
   final String edit;
   if (text.contains('\n')) {
     // The editor drops a newline inside insertText; a paste keeps the
     // lines (checked on DSH: 60 lines stay text, no attachment).
-    edit =
-        '''const data = new DataTransfer();
-  data.setData('text/plain', $encoded);
+    edit = '''const data = new DataTransfer();
+  data.setData('text/plain', text);
   el.dispatchEvent(new ClipboardEvent('paste', {
     clipboardData: data, bubbles: true, cancelable: true
   }));''';
   } else if (text.isNotEmpty) {
-    edit = "document.execCommand('insertText', false, $encoded);";
+    edit = "document.execCommand('insertText', false, text);";
   } else if (replace) {
     edit = '''el.dispatchEvent(new InputEvent('beforeinput', {
     inputType: 'deleteContentBackward', bubbles: true, cancelable: true
@@ -139,8 +189,10 @@ String _editorInsertScript({
       : blur;
   return '''
 (() => {
+  $tooLate
   const el = document.querySelector('$composerSelector');
   if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
+  $declareText
   // codeview's own focus passes the composer focus guard
   // (composer_script.dart).
   window.$kComposerFocusAllowFlag = true;
@@ -158,6 +210,14 @@ String _editorInsertScript({
   return JSON.stringify({ok: true, reason: 'ok'});
 })();
 ''';
+}
+
+/// Thrown by a page callback that knows WHY an insert failed (the script's
+/// `reason`), so that the message can say it.
+class InsertFailure implements Exception {
+  const InsertFailure(this.reason);
+
+  final String reason;
 }
 
 /// Outcome of running an insertion script in the webview.

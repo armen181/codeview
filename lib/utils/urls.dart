@@ -27,7 +27,8 @@ const Set<String> _foreignSchemes = {
 String? normalizeUrl(String input) {
   var value = input.trim();
   if (value.isEmpty) return null;
-  if (!value.startsWith('http://') && !value.startsWith('https://')) {
+  final lower = value.toLowerCase();
+  if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
     // Any foo:// scheme (ftp://, myapp://…) is not a browsable page.
     if (value.contains('://')) return null;
     // Colon schemes WITHOUT // (mailto:x@y, tel:+123) too — but only the
@@ -43,7 +44,9 @@ String? normalizeUrl(String input) {
   if (uri == null ||
       uri.host.isEmpty ||
       uri.host.contains('%') ||
-      uri.host.contains(' ')) {
+      uri.host.contains(' ') ||
+      uri.port < 1 ||
+      uri.port > 65535) {
     return null;
   }
   return uri.toString();

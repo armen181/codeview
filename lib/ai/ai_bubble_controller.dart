@@ -9,13 +9,21 @@ enum AiBubbleKind { hidden, thinking, proposal, question, toast }
 
 /// A short-lived message (applied / undone / cancelled / no changes).
 class AiBubbleToast {
-  const AiBubbleToast(this.message, {required this.icon, this.onUndo});
+  const AiBubbleToast(
+    this.message, {
+    required this.icon,
+    this.onUndo,
+    this.onInsert,
+  });
 
   final String message;
   final IconData icon;
 
   /// When set, the toast offers Undo.
   final VoidCallback? onUndo;
+
+  /// When set, the toast offers to insert the dictation as plain text.
+  final VoidCallback? onInsert;
 }
 
 /// State machine behind the assistant bubble (no UI): the AI flow drives
@@ -29,6 +37,13 @@ class AiBubbleController extends ChangeNotifier {
 
   /// How long a toast stays before the bubble collapses into the dock.
   final Duration toastDuration;
+
+  /// Set by the bubble when a screen reader (or a switch) is in use: Undo
+  /// is hard to reach in a few seconds then.
+  bool slowReader = false;
+
+  /// [toastDuration], or longer for a [slowReader].
+  Duration get toastTime => slowReader ? toastDuration * 6 : toastDuration;
 
   /// How long the pill waits after an analysis for the card/toast to
   /// replace it in place (a morph) before folding away on its own.
@@ -49,6 +64,7 @@ class AiBubbleController extends ChangeNotifier {
   int _flowSeq = 0;
   int _currentFlow = 0;
   final Set<int> _cancelledFlows = {};
+  VoidCallback? _insertAsText;
 
   AiBubbleKind get kind => _kind;
 
@@ -62,8 +78,13 @@ class AiBubbleController extends ChangeNotifier {
   bool get awaitingVoice => _pending != null;
 
   /// Starts a new AI flow and returns its id (pass it to
-  /// [startThinking], [stopThinking] and [isCancelled]).
-  int beginFlow() => _currentFlow = ++_flowSeq;
+  /// [startThinking], [stopThinking] and [isCancelled]). [insertAsText]
+  /// inserts the flow's dictation as it is: offered when the user cancels
+  /// the flow, so that what was said is not lost.
+  int beginFlow({VoidCallback? insertAsText}) {
+    _insertAsText = insertAsText;
+    return _currentFlow = ++_flowSeq;
+  }
 
   /// True when [flow]'s result must be dropped: it was cancelled or
   /// dismissed, a newer flow replaced it, or the bubble is gone.
@@ -100,7 +121,17 @@ class AiBubbleController extends ChangeNotifier {
     if (!isThinking) return;
     _cancelledFlows.add(_currentFlow);
     _analysisRunning = false;
-    showToast('Cancelled', icon: Icons.close_rounded);
+    final insert = _insertAsText;
+    showToast(
+      'Cancelled',
+      icon: Icons.close_rounded,
+      onInsert: insert == null
+          ? null
+          : () {
+              _set(AiBubbleKind.hidden);
+              insert();
+            },
+    );
   }
 
   /// Shows a proposal or a question and resolves with the user's
@@ -127,8 +158,10 @@ class AiBubbleController extends ChangeNotifier {
   }
 
   /// A dictation while a card is open: answers a question, refines a
-  /// proposal.
-  void voiceReply(String text) {
+  /// proposal. [insertAsText] inserts it as it is (see [beginFlow]): it is
+  /// what a cancel from here on would lose.
+  void voiceReply(String text, {VoidCallback? insertAsText}) {
+    if (insertAsText != null) _insertAsText = insertAsText;
     if (_kind == AiBubbleKind.question) {
       decide(AiEditClarifyAnswer(text));
     } else if (_kind == AiBubbleKind.proposal) {
@@ -140,11 +173,17 @@ class AiBubbleController extends ChangeNotifier {
     String message, {
     IconData icon = Icons.check_circle_rounded,
     VoidCallback? onUndo,
+    VoidCallback? onInsert,
   }) {
     if (_disposed) return;
-    _toast = AiBubbleToast(message, icon: icon, onUndo: onUndo);
+    _toast = AiBubbleToast(
+      message,
+      icon: icon,
+      onUndo: onUndo,
+      onInsert: onInsert,
+    );
     _set(AiBubbleKind.toast);
-    _toastTimer = Timer(toastDuration, () {
+    _toastTimer = Timer(toastTime, () {
       if (_kind == AiBubbleKind.toast) _set(AiBubbleKind.hidden);
     });
   }

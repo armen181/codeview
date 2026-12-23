@@ -44,9 +44,12 @@ class LlmRequest {
 /// A user-presentable failure from an LLM call (configuration, network,
 /// HTTP status or malformed response). Never contains the API key.
 class LlmFailure implements Exception {
-  const LlmFailure(this.message);
+  const LlmFailure(this.message, {this.status});
 
   final String message;
+
+  /// The HTTP status, when the provider answered with an error.
+  final int? status;
 
   @override
   String toString() => message;
@@ -66,14 +69,34 @@ abstract class LlmClient {
 class OpenAiCompatibleLlmClient extends _HttpLlmClient {
   OpenAiCompatibleLlmClient();
 
+  /// "endpoint model" pairs that take no temperature (reasoning models).
+  final Set<String> _fixedTemperature = {};
+
   @override
   Future<String> complete(LlmRequest request) async {
-    final text = await _postJson(
-      endpoint: request.endpoint,
-      apiKey: request.apiKey,
-      body: buildOpenAiChatBody(request),
-    );
-    return parseOpenAiChatContent(text);
+    final target = '${request.endpoint} ${request.model}';
+    Future<String> send({required bool temperature}) async =>
+        parseOpenAiChatContent(
+          await _postJson(
+            endpoint: request.endpoint,
+            headers: {
+              if (request.apiKey.isNotEmpty)
+                'Authorization': 'Bearer ${request.apiKey}',
+            },
+            body: buildOpenAiChatBody(request, temperature: temperature),
+          ),
+        );
+    if (_fixedTemperature.contains(target)) return send(temperature: false);
+    try {
+      return await send(temperature: true);
+    } on LlmFailure catch (e) {
+      // Some models refuse the setting instead of ignoring it: leave it
+      // out, now and from now on.
+      if (e.status != 400 || !e.message.contains('temperature')) rethrow;
+    }
+    final answer = await send(temperature: false);
+    _fixedTemperature.add(target);
+    return answer;
   }
 }
 
@@ -85,9 +108,12 @@ class AnthropicLlmClient extends _HttpLlmClient {
   Future<String> complete(LlmRequest request) async {
     final text = await _postJson(
       endpoint: request.endpoint,
-      apiKey: request.apiKey,
+      headers: {
+        // Not Authorization: Bearer, which is for OAuth tokens only.
+        if (request.apiKey.isNotEmpty) 'x-api-key': request.apiKey,
+        'anthropic-version': '2023-06-01',
+      },
       body: buildAnthropicMessagesBody(request),
-      extraHeaders: const {'anthropic-version': '2023-06-01'},
     );
     return parseAnthropicContent(text);
   }
@@ -95,9 +121,12 @@ class AnthropicLlmClient extends _HttpLlmClient {
 
 // ---- Request builders (pure, unit-tested) --------------------------------
 
-Map<String, Object?> buildOpenAiChatBody(LlmRequest request) => {
+Map<String, Object?> buildOpenAiChatBody(
+  LlmRequest request, {
+  bool temperature = true,
+}) => {
   'model': request.model,
-  'temperature': request.temperature,
+  if (temperature) 'temperature': request.temperature,
   'messages': [
     for (final message in request.messages)
       {'role': message.role, 'content': message.content},
@@ -105,17 +134,23 @@ Map<String, Object?> buildOpenAiChatBody(LlmRequest request) => {
   // Thinking-mode control, only for providers with a knob for it.
   ...switch (request.thinkingStyle) {
     AiThinkingStyle.none => const <String, Object?>{},
-    AiThinkingStyle.enableThinking => {'enable_thinking': request.thinking},
+    AiThinkingStyle.deepSeek => {
+      'thinking': {'type': request.thinking ? 'enabled' : 'disabled'},
+    },
     AiThinkingStyle.chatTemplateKwargs => {
       'chat_template_kwargs': {'enable_thinking': request.thinking},
     },
   },
 };
 
+/// Room for the whole edited text AND the model's thinking, which counts
+/// too (the current models always think).
+const int kAnthropicMaxTokens = 16000;
+
+/// No temperature: the current Claude models answer HTTP 400 to one.
 Map<String, Object?> buildAnthropicMessagesBody(LlmRequest request) => {
   'model': request.model,
-  'max_tokens': 2048,
-  'temperature': request.temperature,
+  'max_tokens': kAnthropicMaxTokens,
   'system': request.messages
       .where((m) => m.role == 'system')
       .map((m) => m.content)
@@ -128,6 +163,12 @@ Map<String, Object?> buildAnthropicMessagesBody(LlmRequest request) => {
 
 // ---- Response parsers (pure, unit-tested) --------------------------------
 
+/// Half an answer must never replace the user's text.
+const LlmFailure _cutOff = LlmFailure(
+  "The AI's answer was cut off: the text is too long for this model.",
+);
+const LlmFailure _declined = LlmFailure('The AI declined this request.');
+
 /// Extracts the assistant text from an OpenAI chat-completions response.
 String parseOpenAiChatContent(String body) {
   final decoded = _decodeJsonObject(body, 'provider response');
@@ -138,6 +179,12 @@ String parseOpenAiChatContent(String body) {
   final first = choices.first;
   if (first is! Map) {
     throw const LlmFailure('Malformed response: empty choice.');
+  }
+  switch (first['finish_reason']) {
+    case 'length':
+      throw _cutOff;
+    case 'content_filter':
+      throw _declined;
   }
   final message = first['message'];
   if (message is! Map) {
@@ -151,6 +198,12 @@ String parseOpenAiChatContent(String body) {
 /// Extracts the assistant text from an Anthropic /v1/messages response.
 String parseAnthropicContent(String body) {
   final decoded = _decodeJsonObject(body, 'provider response');
+  switch (decoded['stop_reason']) {
+    case 'max_tokens' || 'model_context_window_exceeded':
+      throw _cutOff;
+    case 'refusal':
+      throw _declined;
+  }
   final blocks = decoded['content'];
   if (blocks is! List) {
     throw const LlmFailure('Malformed response: missing content blocks.');
@@ -203,9 +256,8 @@ abstract class _HttpLlmClient implements LlmClient {
   /// on transport errors and non-2xx statuses.
   Future<String> _postJson({
     required String endpoint,
-    required String apiKey,
+    required Map<String, String> headers,
     required Map<String, Object?> body,
-    Map<String, String> extraHeaders = const {},
   }) async {
     if (endpoint.trim().isEmpty) {
       throw const LlmFailure('No endpoint configured — set it in Settings.');
@@ -213,9 +265,8 @@ abstract class _HttpLlmClient implements LlmClient {
     try {
       return await _postWithRetry(
         endpoint: endpoint,
-        apiKey: apiKey,
+        headers: headers,
         body: body,
-        extraHeaders: extraHeaders,
       );
     } on LlmFailure {
       rethrow;
@@ -241,49 +292,35 @@ abstract class _HttpLlmClient implements LlmClient {
   /// error on an otherwise healthy endpoint).
   Future<String> _postWithRetry({
     required String endpoint,
-    required String apiKey,
+    required Map<String, String> headers,
     required Map<String, Object?> body,
-    required Map<String, String> extraHeaders,
   }) async {
     try {
       return await _sendOnce(
         _client,
         endpoint: endpoint,
-        apiKey: apiKey,
+        headers: headers,
         body: body,
-        extraHeaders: extraHeaders,
       );
     } on SocketException {
-      return _sendOnFresh(
-        endpoint: endpoint,
-        apiKey: apiKey,
-        body: body,
-        extraHeaders: extraHeaders,
-      );
+      return _sendOnFresh(endpoint: endpoint, headers: headers, body: body);
     } on HttpException {
-      return _sendOnFresh(
-        endpoint: endpoint,
-        apiKey: apiKey,
-        body: body,
-        extraHeaders: extraHeaders,
-      );
+      return _sendOnFresh(endpoint: endpoint, headers: headers, body: body);
     }
   }
 
   Future<String> _sendOnFresh({
     required String endpoint,
-    required String apiKey,
+    required Map<String, String> headers,
     required Map<String, Object?> body,
-    required Map<String, String> extraHeaders,
   }) async {
     final fresh = createLanTolerantHttpClient();
     try {
       return await _sendOnce(
         fresh,
         endpoint: endpoint,
-        apiKey: apiKey,
+        headers: headers,
         body: body,
-        extraHeaders: extraHeaders,
       );
     } finally {
       fresh.close(force: true);
@@ -297,16 +334,12 @@ abstract class _HttpLlmClient implements LlmClient {
   Future<String> _sendOnce(
     HttpClient client, {
     required String endpoint,
-    required String apiKey,
+    required Map<String, String> headers,
     required Map<String, Object?> body,
-    required Map<String, String> extraHeaders,
   }) async {
     final request = await client.postUrl(Uri.parse(endpoint));
     request.headers.contentType = ContentType.json;
-    if (apiKey.isNotEmpty) {
-      request.headers.set('Authorization', 'Bearer $apiKey');
-    }
-    extraHeaders.forEach(request.headers.set);
+    headers.forEach(request.headers.set);
     request.add(utf8.encode(jsonEncode(body)));
     final response = await request.close().timeout(_timeout);
     final text = await response
@@ -318,6 +351,7 @@ abstract class _HttpLlmClient implements LlmClient {
       throw LlmFailure(
         'The LLM provider returned HTTP $status at $endpoint'
         '${text.trim().isEmpty ? '' : ': ${_excerpt(text)}'}',
+        status: status,
       );
     }
     return text;

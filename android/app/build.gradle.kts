@@ -17,6 +17,12 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.codeview.codeview"
+        // Device tests clear the app's settings: with
+        // CODEVIEW_APP_ID_SUFFIX=.test they run in a copy of the app, next to
+        // the one in use.
+        System.getenv("CODEVIEW_APP_ID_SUFFIX")?.takeIf { it.isNotEmpty() }?.let {
+            applicationIdSuffix = it
+        }
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24
@@ -86,4 +92,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Plain JVM tests of the native side's logic (src/test), nothing in the
+    // app itself: cd android && ./gradlew :app:testDebugUnitTest
+    testImplementation("junit:junit:4.13.2")
 }

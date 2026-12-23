@@ -29,14 +29,20 @@ Future<String> configureAiEditingFromGoProxy({
     token: connection.deviceToken,
   );
   final userToken = await admin.ensureApiUserToken(userName);
+  final usesGoProxy = await store.loadAiProvider() == 'goproxy';
+  // The old token is dead from here on: when AI editing runs on it, the new
+  // one must be there also when a step below fails.
+  if (usesGoProxy && await store.loadAiEndpoint() == connection.proxyUrl) {
+    await store.setAiApiKey(userToken);
+  }
   final models = await GoProxyClient(
     adminUrl: connection.proxyUrl,
     token: userToken,
   ).proxyModels();
-  final current = await store.loadAiProvider() == 'goproxy'
-      ? await store.loadAiModel()
-      : '';
+  final current = usesGoProxy ? await store.loadAiModel() : '';
   final model = pickGoProxyModel(models, current: current);
+  // The provider before keeps its key for the way back.
+  await store.rememberAiSetup();
   await store.setAiProvider('goproxy');
   await store.setAiEndpoint(connection.proxyUrl);
   await store.setAiApiKey(userToken);

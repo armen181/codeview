@@ -11,9 +11,9 @@ enum AiThinkingStyle {
   /// No supported knob — the setting is hidden for this provider.
   none,
 
-  /// DeepSeek-style `enable_thinking` top-level parameter (official
-  /// api.deepseek.com and DeepSeek-compatible gateways).
-  enableThinking,
+  /// DeepSeek's `thinking: {type: enabled|disabled}`. It thinks when this
+  /// is left out.
+  deepSeek,
 
   /// vLLM-style `chat_template_kwargs: {enable_thinking: ...}` (vLLM
   /// servers and OpenAI-compatible proxies in front of vLLM, e.g. the
@@ -64,7 +64,9 @@ class AiProviderDef {
   bool get isAnthropic => wireFormat == AiWireFormat.anthropic;
 }
 
-/// The provider dropdown in Settings > AI Editing, in display order.
+/// The provider dropdown in Settings > AI Editing, in display order. The
+/// default models are ids from the providers' own model lists (December
+/// 2026); a family name such as "gemini-3" is refused.
 const List<AiProviderDef> kAiProviders = [
   // GoProxy (see lib/goproxy/): the user's own multi-account proxy. Its
   // endpoint and token are filled in by Settings > GoProxy > "Use for AI
@@ -83,7 +85,7 @@ const List<AiProviderDef> kAiProviders = [
     label: 'OpenAI',
     wireFormat: AiWireFormat.openAiCompatible,
     defaultEndpoint: 'https://api.openai.com/v1/chat/completions',
-    defaultModel: 'gpt-5',
+    defaultModel: 'gpt-6.2-sol',
     needsKey: true,
   ),
   AiProviderDef(
@@ -91,7 +93,7 @@ const List<AiProviderDef> kAiProviders = [
     label: 'Anthropic',
     wireFormat: AiWireFormat.anthropic,
     defaultEndpoint: 'https://api.anthropic.com/v1/messages',
-    defaultModel: 'claude-opus',
+    defaultModel: 'claude-sonnet-5-6',
     needsKey: true,
   ),
   AiProviderDef(
@@ -100,7 +102,7 @@ const List<AiProviderDef> kAiProviders = [
     wireFormat: AiWireFormat.openAiCompatible,
     defaultEndpoint:
         'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
-    defaultModel: 'gemini-3',
+    defaultModel: 'gemini-3.8-flash',
     needsKey: true,
   ),
   AiProviderDef(
@@ -108,16 +110,16 @@ const List<AiProviderDef> kAiProviders = [
     label: 'DeepSeek',
     wireFormat: AiWireFormat.openAiCompatible,
     defaultEndpoint: 'https://api.deepseek.com/v1/chat/completions',
-    defaultModel: 'deepseek-chat',
+    defaultModel: 'deepseek-flash',
     needsKey: true,
-    thinkingStyle: AiThinkingStyle.enableThinking,
+    thinkingStyle: AiThinkingStyle.deepSeek,
   ),
   AiProviderDef(
     id: 'openrouter',
     label: 'OpenRouter',
     wireFormat: AiWireFormat.openAiCompatible,
     defaultEndpoint: 'https://openrouter.ai/api/v1/chat/completions',
-    defaultModel: 'qwen3',
+    defaultModel: 'qwen/qwen3-32b',
     needsKey: true,
   ),
   AiProviderDef(
@@ -287,4 +289,21 @@ class AiSettings {
       provider.wireFormat,
     );
   }
+}
+
+/// [model], or what replaced it: DeepSeek announced the end of these names
+/// for July 2026. Only for DeepSeek itself: another server at the user's own
+/// [endpoint] may still call its models so.
+String currentAiModel({
+  required String providerId,
+  required String endpoint,
+  required String model,
+}) {
+  const ended = {'deepseek-chat', 'deepseek-reasoner'};
+  if (providerId != 'deepseek' || !ended.contains(model.trim())) return model;
+  final own = aiProviderById(providerId);
+  final at = Uri.tryParse(endpoint.trim())?.host ?? '';
+  return at.isEmpty || at == Uri.parse(own.defaultEndpoint).host
+      ? own.defaultModel
+      : model;
 }

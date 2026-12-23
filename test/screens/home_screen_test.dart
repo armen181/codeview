@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:codeview/data/bookmarks_store.dart';
 import 'package:codeview/data/server_store.dart';
 import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/models/bookmark.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/platform/screen_awake.dart';
 import 'package:codeview/screens/home_screen.dart';
@@ -15,6 +16,9 @@ import 'package:codeview/vpn/vpn_controller.dart';
 import 'package:codeview/vpn/vpn_notification.dart';
 import 'package:codeview/widgets/debug_overlay.dart';
 import 'package:codeview/widgets/webview_controls.dart';
+
+import '../support/fake_vpn_engine.dart';
+import '../support/still_screen.dart';
 
 Widget fakeWebView(Server server, WebViewControls? controls) =>
     Container(key: ValueKey('webview-${server.id}'), color: Colors.blue);
@@ -225,6 +229,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 5)); // the second page
 
       // Inactive IndexedStack children are kept offstage — find them anyway.
       expect(
@@ -1271,32 +1276,41 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Bookmark the current (active) server page. The drawer and the
-    // browser panel stay open throughout this test.
-    await _openDrawer(tester);
-    await tester.tap(find.byKey(const Key('browser-button')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('browser-bookmarks')));
-    await tester.pumpAndSettle();
+    Future<void> openBookmarks() async {
+      await _openDrawer(tester);
+      if (find.byKey(const Key('browser-bookmarks')).evaluate().isEmpty) {
+        await tester.tap(find.byKey(const Key('browser-button')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(find.byKey(const Key('browser-bookmarks')));
+      await tester.pumpAndSettle();
+    }
+
+    await openBookmarks();
     await tester.tap(find.byKey(const Key('bookmark-current')));
     await tester.pumpAndSettle();
-
     final saved = await bookmarksStore.load();
     expect(saved.single.url, 'http://a:1');
     expect(saved.single.name, 'a');
-
-    // Open the bookmark from the sheet -> a temporary tab appears.
-    await tester.tap(find.byKey(const Key('browser-bookmarks')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(Key('bookmark-http://a:1')));
+    await tester.tapAt(const Offset(780, 300)); // closes the drawer
     await tester.pumpAndSettle();
 
+    // A bookmark of a server's page opens there, any other one as a tab.
+    await openBookmarks();
+    await tester.tap(find.byKey(const Key('bookmark-http://a:1')));
+    await tester.pumpAndSettle();
+    expect(await store.load(), hasLength(1));
+    await bookmarksStore.save([
+      const Bookmark(name: 'Docs', url: 'http://docs:1'),
+    ]);
+    await openBookmarks();
+    await tester.tap(find.byKey(const Key('bookmark-http://docs:1')));
+    await tester.pumpAndSettle();
     final servers = await store.load();
-    expect(servers.where((s) => s.temporary).single.url, 'http://a:1');
+    expect(servers.where((s) => s.temporary).single.url, 'http://docs:1');
 
     // Deleting the bookmark works from the sheet too.
-    await tester.tap(find.byKey(const Key('browser-bookmarks')));
-    await tester.pumpAndSettle();
+    await openBookmarks();
     await tester.tap(find.byTooltip('Delete bookmark'));
     await tester.pumpAndSettle();
     expect(await bookmarksStore.load(), isEmpty);
@@ -1304,6 +1318,7 @@ void main() {
 
   testWidgets('vpn enabled + not connected holds server pages until the '
       'tunnel is up', (tester) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1316,7 +1331,7 @@ void main() {
       ),
     ]);
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1363,6 +1378,7 @@ void main() {
 
   testWidgets("the VPN notification's Disconnect switches the VPN off like "
       'the drawer switch (no auto-reconnect)', (tester) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1375,7 +1391,7 @@ void main() {
       ),
     ]);
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
@@ -1390,7 +1406,7 @@ void main() {
     vpn.emitStage(VPNStage.connected);
     await tester.pump();
 
-    final connectsBefore = (vpn.engine as _FakeVpnEngine).connectCount;
+    final connectsBefore = (vpn.engine as FakeVpnEngine).connects;
 
     // The user taps Disconnect on the VPN's (speed) notification.
     await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
@@ -1404,17 +1420,18 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(await settingsStore.loadVpnEnabled(), isFalse);
-    expect((vpn.engine as _FakeVpnEngine).disconnectCount, 1);
+    expect((vpn.engine as FakeVpnEngine).disconnects, 1);
 
     // The engine reports the drop: it must NOT be reconnected.
     vpn.emitStage(VPNStage.disconnected);
     await tester.pump(const Duration(seconds: 5));
-    expect((vpn.engine as _FakeVpnEngine).connectCount, connectsBefore);
+    expect((vpn.engine as FakeVpnEngine).connects, connectsBefore);
   });
 
   testWidgets('vpn switch off disables the pause and disconnects', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1427,7 +1444,7 @@ void main() {
       ),
     ]);
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1461,11 +1478,12 @@ void main() {
       findsOneWidget,
     );
     expect(await settingsStore.loadVpnEnabled(), isFalse);
-    expect((vpn.engine as _FakeVpnEngine).disconnectCount, 1);
+    expect((vpn.engine as FakeVpnEngine).disconnects, 1);
   });
 
   testWidgets('vpn indicator shows while connecting, hides 3s after '
       'connect, and returns on interruption', (tester) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1478,7 +1496,7 @@ void main() {
       ),
     ]);
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
@@ -1523,6 +1541,7 @@ void main() {
   testWidgets('vpn: stored credentials ride the unified connect path', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
@@ -1530,7 +1549,7 @@ void main() {
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
     await settingsStore.setVpnUsername('alice');
     await settingsStore.setVpnPassword('secret');
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1544,8 +1563,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final engine = vpn.engine as _FakeVpnEngine;
-    expect(engine.connectCount, 1);
+    final engine = vpn.engine as FakeVpnEngine;
+    expect(engine.connects, 1);
     expect(engine.lastUsername, 'alice');
     expect(engine.lastPassword, 'secret');
 
@@ -1557,12 +1576,13 @@ void main() {
   testWidgets('vpn: an engine-caused drop auto-reconnects with backoff', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
     await store.save([Server(id: 'a', name: 'OpenCode', url: 'http://a:1')]);
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1575,8 +1595,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final engine = vpn.engine as _FakeVpnEngine;
-    expect(engine.connectCount, 1); // launch auto-connect
+    final engine = vpn.engine as FakeVpnEngine;
+    expect(engine.connects, 1); // launch auto-connect
 
     // Tunnel up, then an ENGINE drop (not user-initiated).
     vpn.emitStage(VPNStage.connected);
@@ -1586,17 +1606,18 @@ void main() {
 
     // First retry fires after 1s, second after 2s more.
     await tester.pump(const Duration(seconds: 1));
-    expect(engine.connectCount, 2);
-    vpn.emitStage(VPNStage.disconnected); // engine fails again
+    expect(engine.connects, 2);
+    vpn.engineDials();
+    vpn.engineEnds(); // engine fails again
     await tester.pump(const Duration(seconds: 2));
-    expect(engine.connectCount, 3);
+    expect(engine.connects, 3);
 
     // A successful reconnect settles and resets the retry cycle.
     vpn.emitStage(VPNStage.connected);
     await tester.pumpAndSettle();
     vpn.emitStage(VPNStage.disconnected);
     await tester.pump(const Duration(seconds: 1));
-    expect(engine.connectCount, 4); // back at the first delay again
+    expect(engine.connects, 4); // back at the first delay again
 
     // Clean up the pending connect-timeout timer.
     vpn.emitStage(VPNStage.connected);
@@ -1606,12 +1627,13 @@ void main() {
   testWidgets('vpn: user disconnect stops the auto-reconnect cycle', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
     await store.save([Server(id: 'a', name: 'OpenCode', url: 'http://a:1')]);
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1624,8 +1646,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final engine = vpn.engine as _FakeVpnEngine;
-    expect(engine.connectCount, 1);
+    final engine = vpn.engine as FakeVpnEngine;
+    expect(engine.connects, 1);
 
     // Tunnel up, then the USER disconnects via the drawer toggle.
     vpn.emitStage(VPNStage.connected);
@@ -1634,22 +1656,23 @@ void main() {
     await tester.tap(find.byKey(const Key('vpn-enabled-switch')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
-    expect(engine.disconnectCount, 1);
+    expect(engine.disconnects, 1);
 
     // No reconnect attempt, however long we wait.
     await tester.pump(const Duration(seconds: 10));
-    expect(engine.connectCount, 1);
+    expect(engine.connects, 1);
   });
 
   testWidgets('vpn: a hung connect times out and releases the pages', (
     tester,
   ) async {
+    stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
     final store = ServerStore();
     final settingsStore = SettingsStore();
     await store.save([Server(id: 'a', name: 'OpenCode', url: 'http://a:1')]);
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
 
     await tester.pumpWidget(
       MaterialApp(
@@ -1708,7 +1731,7 @@ void main() {
     ]);
     await settingsStore.setVpnConfig('client\nremote 1.2.3.4');
     await settingsStore.setVpnEnabled(vpnOn);
-    final vpn = VpnController(vpn: _FakeVpnEngine());
+    final vpn = VpnController(vpn: FakeVpnEngine());
     await tester.pumpWidget(
       MaterialApp(
         home: HomeScreen(
@@ -1736,6 +1759,7 @@ void main() {
 
   testWidgets('switching the VPN on holds the pages until it is up '
       '(no requests without the tunnel)', (tester) async {
+    stillScreen(tester);
     final (_, vpn) = await vpnHome(tester, vpnOn: false);
     expect(pages(), findsOneWidget);
 
@@ -1754,6 +1778,7 @@ void main() {
   testWidgets('a VPN drop holds the pages until the tunnel is back', (
     tester,
   ) async {
+    stillScreen(tester);
     final (_, vpn) = await vpnHome(tester, vpnOn: true);
     await tunnelUp(tester, vpn);
     expect(pages(), findsOneWidget);
@@ -1780,6 +1805,7 @@ void main() {
 
   testWidgets('a page still waiting after the tunnel is back from a drop, '
       'on a PC that answers, restarts codeview — once', (tester) async {
+    stillScreen(tester);
     var restarts = 0;
     final probed = <Uri>[];
     final (settingsStore, vpn) = await vpnHome(
@@ -1813,6 +1839,7 @@ void main() {
 
   testWidgets('no restart without a drop (the pages never ran without the '
       'tunnel)', (tester) async {
+    stillScreen(tester);
     var restarts = 0;
     final (_, vpn) = await vpnHome(
       tester,
@@ -1826,9 +1853,50 @@ void main() {
     expect(restarts, 0);
   });
 
+  testWidgets('pages that ran directly, before the VPN was switched on, are '
+      'checked for stuck connections too', (tester) async {
+    stillScreen(tester);
+    var restarts = 0;
+    final (_, vpn) = await vpnHome(
+      tester,
+      vpnOn: false,
+      pageWaiting: (_) => true,
+      restartApp: () async => restarts++,
+    );
+    expect(pages(), findsOneWidget);
+    await _openDrawer(tester);
+    await tester.tap(find.byKey(const Key('vpn-enabled-switch')));
+    await tester.pumpAndSettle();
+    await tunnelUp(tester, vpn);
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    expect(restarts, 1);
+  });
+
+  testWidgets('and those shown while the VPN could not connect', (
+    tester,
+  ) async {
+    stillScreen(tester);
+    var restarts = 0;
+    final (_, vpn) = await vpnHome(
+      tester,
+      vpnOn: true,
+      pageWaiting: (_) => true,
+      restartApp: () async => restarts++,
+    );
+    await tester.pump(const Duration(seconds: 46)); // timed out
+    await tester.pumpAndSettle();
+    expect(pages(), findsOneWidget);
+    await tunnelUp(tester, vpn);
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    expect(restarts, 1);
+  });
+
   testWidgets('no restart when the page loaded or the PC does not answer', (
     tester,
   ) async {
+    stillScreen(tester);
     var restarts = 0;
     var waiting = false;
     var answers = true;
@@ -1856,6 +1924,7 @@ void main() {
   testWidgets('in the background the restart waits until codeview is back', (
     tester,
   ) async {
+    stillScreen(tester);
     var restarts = 0;
     final (_, vpn) = await vpnHome(
       tester,
@@ -1884,19 +1953,20 @@ void main() {
 
   testWidgets('switching the VPN off removes the pages BEFORE the tunnel '
       'goes (no retries over the other network)', (tester) async {
+    stillScreen(tester);
     final (_, vpn) = await vpnHome(tester, vpnOn: true);
     await tunnelUp(tester, vpn);
-    final engine = vpn.engine as _FakeVpnEngine;
+    final engine = vpn.engine as FakeVpnEngine;
     expect(pages(), findsOneWidget);
 
     await _openDrawer(tester);
     await tester.tap(find.byKey(const Key('vpn-enabled-switch')));
     await tester.pump();
     expect(pages(), findsNothing);
-    expect(engine.disconnectCount, 0); // the tunnel is still up
+    expect(engine.disconnects, 0); // the tunnel is still up
 
     await tester.pump(const Duration(milliseconds: 500));
-    expect(engine.disconnectCount, 1);
+    expect(engine.disconnects, 1);
     expect(pages(), findsNothing); // nothing loads until it is gone
 
     vpn.emitStage(VPNStage.disconnected);
@@ -1908,6 +1978,7 @@ void main() {
       'a notice instead of its page — the page loads once it answers', (
     tester,
   ) async {
+    stillScreen(tester);
     var answers = false;
     await vpnHome(tester, vpnOn: false, serverProbe: (_) async => answers);
     expect(pages(), findsNothing);
@@ -1924,16 +1995,17 @@ void main() {
   testWidgets("the notice's Turn VPN on connects; the page comes fresh", (
     tester,
   ) async {
+    stillScreen(tester);
     final (settingsStore, vpn) = await vpnHome(
       tester,
       vpnOn: false,
       serverProbe: (_) async => false,
     );
-    final engine = vpn.engine as _FakeVpnEngine;
-    final before = engine.connectCount;
+    final engine = vpn.engine as FakeVpnEngine;
+    final before = engine.connects;
     await tester.tap(find.text('Turn VPN on'));
     await tester.pumpAndSettle();
-    expect(engine.connectCount, before + 1);
+    expect(engine.connects, before + 1);
     expect(await settingsStore.loadVpnEnabled(), isTrue);
     await tunnelUp(tester, vpn);
     expect(pages(), findsOneWidget);
@@ -1941,41 +2013,3 @@ void main() {
 }
 
 /// Minimal OpenVPN stand-in for the home screen tests.
-class _FakeVpnEngine extends OpenVPN {
-  _FakeVpnEngine() : super();
-
-  int disconnectCount = 0;
-  int connectCount = 0;
-  String? lastUsername;
-  String? lastPassword;
-
-  @override
-  Future<void> initialize({
-    String? providerBundleIdentifier,
-    String? localizedDescription,
-    String? groupIdentifier,
-    Function(VpnStatus status)? lastStatus,
-    Function(VPNStage stage)? lastStage,
-  }) async {
-    lastStage?.call(VPNStage.disconnected);
-  }
-
-  @override
-  Future connect(
-    String config,
-    String name, {
-    String? username,
-    String? password,
-    List<String>? bypassPackages,
-    bool certIsRequired = false,
-  }) async {
-    connectCount++;
-    lastUsername = username;
-    lastPassword = password;
-  }
-
-  @override
-  void disconnect() {
-    disconnectCount++;
-  }
-}

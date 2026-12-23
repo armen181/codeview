@@ -6,6 +6,9 @@ import 'package:flutter/services.dart';
 enum SpeechEventType {
   listening,
   partial,
+
+  /// How loud it is ([SpeechEvent.level]), about ten times a second.
+  level,
   result,
   error,
 
@@ -15,32 +18,48 @@ enum SpeechEventType {
 }
 
 class SpeechEvent {
-  const SpeechEvent.listening()
+  const SpeechEvent.listening({this.session})
     : type = SpeechEventType.listening,
       text = null,
+      level = null,
       errorCode = null;
 
-  const SpeechEvent.retrying()
+  const SpeechEvent.retrying({this.session})
     : type = SpeechEventType.retrying,
       text = null,
+      level = null,
       errorCode = null;
 
-  const SpeechEvent.partial(this.text)
+  const SpeechEvent.partial(this.text, {this.session})
     : type = SpeechEventType.partial,
+      level = null,
       errorCode = null;
 
-  const SpeechEvent.result(this.text)
+  const SpeechEvent.result(this.text, {this.session})
     : type = SpeechEventType.result,
+      level = null,
       errorCode = null;
 
-  const SpeechEvent.error(this.errorCode)
+  const SpeechEvent.error(this.errorCode, {this.session})
     : type = SpeechEventType.error,
+      level = null,
       text = null;
+
+  const SpeechEvent.level(double this.level, {this.session})
+    : type = SpeechEventType.level,
+      text = null,
+      errorCode = null;
 
   final SpeechEventType type;
 
+  /// The [SpeechService.start] call this belongs to; null = the current one.
+  final int? session;
+
   /// Recognized text (partial/result) or null.
   final String? text;
+
+  /// Loudness from 0 (silence) to 1, or null.
+  final double? level;
 
   /// Machine error code ('permission', 'network', 'no-match', 'timeout',
   /// 'busy', 'unavailable', ...) or null.
@@ -67,13 +86,29 @@ abstract class SpeechService {
   Future<bool> requestPermission();
 
   /// Starts listening (ONLINE — recognition goes to Google's free
-  /// speech endpoints, no local models). The session streams [events] and
-  /// ends with a `result` or `error` event. [languages] selects the
-  /// recognition language (first entry wins; empty = system default).
-  Future<SpeechStartResult> start({List<String> languages = const []});
+  /// speech endpoints, no local models). The session streams [events],
+  /// marked with its [session] id, and ends with ONE `result` or `error`
+  /// event. [languages] selects the recognition language (first entry
+  /// wins). [preview] asks for `partial` events while listening; without it
+  /// nothing is sent until [stop].
+  Future<SpeechStartResult> start({
+    required int session,
+    List<String> languages = const [],
+    bool preview = true,
+  });
 
   /// Stops listening; the final result arrives via [events].
-  Future<void> stop();
+  Future<void> stop(int session);
+
+  /// Sends the last recording that did not get through (`network` or
+  /// `timeout` error) once more, as [session]: its `result` or `error`
+  /// follows. False when it is gone: it is kept in memory until the next
+  /// [start].
+  Future<bool> retry(int session, List<String> languages);
+
+  /// Throws the dictation away: the microphone goes off, nothing is sent
+  /// and no event follows.
+  Future<void> cancel(int session);
 
   /// Signals the native side that the recognized text has been handled —
   /// only then may the keyboard behave normally again.
@@ -114,21 +149,32 @@ class NativeSpeechService implements SpeechService {
   Stream<SpeechEvent> get events => _events.stream;
 
   static Future<dynamic> _onMethodCall(MethodCall call) async {
+    // {session, value}; a plain value belongs to the current session.
+    final (session, value) = switch (call.arguments) {
+      {'session': final int id, 'value': final Object? value} => (id, value),
+      final plain => (null, plain),
+    };
+    final text = value is String ? value : null;
     switch (call.method) {
       case 'onListening':
-        _events.add(const SpeechEvent.listening());
+        _events.add(SpeechEvent.listening(session: session));
         break;
       case 'onRetrying':
-        _events.add(const SpeechEvent.retrying());
+        _events.add(SpeechEvent.retrying(session: session));
+        break;
+      case 'onLevel':
+        if (value is num) {
+          _events.add(SpeechEvent.level(value.toDouble(), session: session));
+        }
         break;
       case 'onPartial':
-        _events.add(SpeechEvent.partial(call.arguments as String?));
+        _events.add(SpeechEvent.partial(text, session: session));
         break;
       case 'onResult':
-        _events.add(SpeechEvent.result(call.arguments as String? ?? ''));
+        _events.add(SpeechEvent.result(text ?? '', session: session));
         break;
       case 'onError':
-        _events.add(SpeechEvent.error(call.arguments as String? ?? 'unknown'));
+        _events.add(SpeechEvent.error(text ?? 'unknown', session: session));
         break;
     }
     return null;
@@ -153,10 +199,16 @@ class NativeSpeechService implements SpeechService {
   }
 
   @override
-  Future<SpeechStartResult> start({List<String> languages = const []}) async {
+  Future<SpeechStartResult> start({
+    required int session,
+    List<String> languages = const [],
+    bool preview = true,
+  }) async {
     try {
       final data = await _channel.invokeMethod<Map<Object?, Object?>>('start', {
+        'session': session,
         'languages': languages,
+        'preview': preview,
       });
       final ok = data?['ok'] == true;
       return ok
@@ -187,9 +239,29 @@ class NativeSpeechService implements SpeechService {
   }
 
   @override
-  Future<void> stop() async {
+  Future<void> stop(int session) async {
     try {
-      await _channel.invokeMethod<void>('stop');
+      await _channel.invokeMethod<void>('stop', {'session': session});
+    } catch (_) {}
+  }
+
+  @override
+  Future<bool> retry(int session, List<String> languages) async {
+    try {
+      return await _channel.invokeMethod<bool>('retry', {
+            'session': session,
+            'languages': languages,
+          }) ??
+          false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<void> cancel(int session) async {
+    try {
+      await _channel.invokeMethod<void>('cancel', {'session': session});
     } catch (_) {}
   }
 

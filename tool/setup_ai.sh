@@ -28,6 +28,6 @@ flutter test integration_test/suite/setup_ai_settings_test.dart -d "$DEVICE_ID" 
   --dart-define=AI_API_KEY="$AI_API_KEY" \
   --dart-define=AI_PROVIDER="${AI_PROVIDER:-deepseek}" \
   --dart-define=AI_ENDPOINT="${AI_ENDPOINT:-https://api.deepseek.com/v1/chat/completions}" \
-  --dart-define=AI_MODEL="${AI_MODEL:-deepseek-chat}" \
+  --dart-define=AI_MODEL="${AI_MODEL:-deepseek-flash}" \
   --dart-define=AI_APPLY_MODE="${AI_APPLY_MODE:-smart}"
 "$PWD/tool/install_clean.sh" "$DEVICE_ID"

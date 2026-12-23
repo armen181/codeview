@@ -6,20 +6,29 @@ const MethodChannel kVpnNotificationChannel = MethodChannel(
   'codeview/vpn-notification',
 );
 
-/// Actions from the VPN engine's own notification (the one with the
-/// speed). Its Disconnect is routed into the app (Android side:
-/// VpnDisconnectActivity) so it switches the VPN off exactly like the
-/// drawer switch — a user decision, so auto-reconnect stays off.
+/// What the Android side reports about the VPN:
+///
+/// * Disconnect on the VPN engine's own notification (the one with the
+///   speed; VpnDisconnectActivity) — it switches the VPN off exactly like
+///   the drawer switch: a user decision, so auto-reconnect stays off.
+/// * A no to Android's "allow this VPN?" question (MainActivity) — the
+///   engine's plugin says nothing about it.
 class VpnNotificationActions {
   const VpnNotificationActions([this.channel = kVpnNotificationChannel]);
 
   final MethodChannel channel;
 
-  /// Disconnect was tapped on the VPN notification.
-  void onDisconnectRequested(VoidCallback callback) =>
-      channel.setMethodCallHandler((call) async {
-        if (call.method == 'disconnect') callback();
-      });
+  void listen({
+    required VoidCallback onDisconnect,
+    required VoidCallback onPermissionDenied,
+  }) => channel.setMethodCallHandler((call) async {
+    switch (call.method) {
+      case 'disconnect':
+        onDisconnect();
+      case 'permissionDenied':
+        onPermissionDenied();
+    }
+  });
 
   /// Stops listening (the screen that handled Disconnect is gone).
   void clearHandler() => channel.setMethodCallHandler(null);

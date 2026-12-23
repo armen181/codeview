@@ -19,7 +19,7 @@ class _Harness {
 
   late final signIn = DshSignIn(
     goProxyReady: () => ready,
-    fetchLink: (id) {
+    fetchLink: (_, id) {
       asked.add(id);
       return reply!(id);
     },
@@ -27,7 +27,61 @@ class _Harness {
   );
 }
 
+/// A GoProxy whose PC answers DSH at [lanLink]; null = GoProxy is not asked.
+class _Links extends GoProxyClient {
+  _Links({this.lanLink}) : super(adminUrl: 'http://gp');
+
+  final String? lanLink;
+  final calls = <String>[];
+
+  @override
+  Future<String> dshLogin(String id, {String? password}) async {
+    calls.add('login $id $password');
+    return lanLink!;
+  }
+
+  @override
+  Future<String> dshOpen(String id, {String? password}) async {
+    calls.add('open $id $password');
+    return 'http://gp:4883/pc/$id/dsh/?gp_ticket=t';
+  }
+}
+
 void main() {
+  group('fetchDshLink', () {
+    test("a DSH on the local network: the PC's own link", () async {
+      final gp = _Links(lanLink: 'http://192.0.2.5:3080/?token=t');
+      final link = await fetchDshLink(gp, _dsh('http://192.0.2.5:3080/'), 'a');
+      expect(link, 'http://192.0.2.5:3080/?token=t');
+      expect(gp.calls, ['login a null']);
+    });
+
+    test('a server through GoProxy: a one-time link', () async {
+      final gp = _Links();
+      final server = _dsh('http://gp:4883/pc/a/dsh/');
+      final link = await fetchDshLink(gp, server, 'a', password: 'pw');
+      expect(link, 'http://gp:4883/pc/a/dsh/?gp_ticket=t');
+      expect(gp.calls, ['open a pw']);
+    });
+
+    test('DSH now answers only on the PC itself: through GoProxy', () async {
+      for (final host in ['127.0.0.1', 'localhost', '[::1]']) {
+        final gp = _Links(lanLink: 'http://$host:3080/?token=t');
+        final server = _dsh('http://192.0.2.5:3080/');
+        final link = await fetchDshLink(gp, server, 'a');
+        expect(link, contains('gp_ticket'), reason: host);
+      }
+    });
+  });
+
+  test('a link through GoProxy moves the server there', () async {
+    final h = _Harness(
+      reply: (_) async => 'http://gp:4883/pc/pc1/dsh/?gp_ticket=t',
+    );
+    final r = await h.signIn.run(_dsh('http://192.0.2.5:3080/'));
+    expect((r as DshSignInLoad).serverUrl, 'http://gp:4883/pc/pc1/dsh/');
+  });
+
   test('importedDshServerId and dshMachineIdOf are inverse', () {
     expect(importedDshServerId('pc1'), 'goproxy-dsh-pc1');
     expect(dshMachineIdOf(_dsh('http://h:3080/')), 'pc1');
@@ -110,7 +164,7 @@ void main() {
     var calls = 0;
     final signIn = DshSignIn(
       goProxyReady: () => true,
-      fetchLink: (id) {
+      fetchLink: (_, id) {
         calls++;
         return id == 'pc1'
             ? first.future

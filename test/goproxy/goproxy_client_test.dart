@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
 
+import 'fake_goproxy.dart';
+
 /// A fake GoProxy: [handler] returns (status, body) for a request.
 typedef _Handler =
     (int, Object?) Function(
@@ -117,6 +119,31 @@ void main() {
     },
   );
 
+  test('GoProxy gets the time it takes to talk to a PC', () async {
+    final fake = FakeGoProxy();
+    fake.answers.addAll({
+      'POST /api/machines': (_) => {'machine': {}},
+      'POST /api/machines/m1/check': (_) => {'status': {}},
+      'POST /api/machines/m1/install-key': (_) => {'machine': {}},
+      'POST /api/machines/m1/dsh/login': (_) => {'url': 'http://192.0.2.10/'},
+      'POST /api/machines/m1/dsh/open': (_) => {'url': 'http://192.0.2.10/'},
+      'DELETE /api/machines/m1': (_) => null,
+    });
+    await fake.addMachine(name: 'n', host: 'h', port: 22, user: 'u');
+    await fake.checkMachine('m1');
+    await fake.installKey('m1', 'pw');
+    await fake.dshLogin('m1');
+    await fake.dshOpen('m1');
+    await fake.deleteMachine('m1', removeKey: true);
+    expect(fake.limits, hasLength(6));
+    for (final MapEntry(key: route, value: limit) in fake.limits.entries) {
+      // 10 s to connect and 30 s for the key.
+      expect(limit, greaterThan(const Duration(seconds: 40)), reason: route);
+    }
+    await fake.deleteMachine('m1');
+    expect(fake.limits['DELETE /api/machines/m1'], isNull);
+  });
+
   test('an unreachable GoProxy is a GoProxyException, not a crash', () async {
     final client = GoProxyClient(adminUrl: 'http://127.0.0.1:1');
     await expectLater(
@@ -137,5 +164,40 @@ void main() {
     } on GoProxyException catch (e) {
       expect(e.toString(), isNot(contains('gpx_secret')));
     }
+  });
+
+  test('a refused login says what was wrong, not "Invalid token."', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var status = 401;
+    server.listen((request) async {
+      await utf8.decoder.bind(request).join();
+      request.response
+        ..statusCode = status
+        ..write(
+          jsonEncode({
+            'error': {'type': 'AuthError', 'message': 'Invalid token.'},
+          }),
+        );
+      await request.response.close();
+    });
+    final client = GoProxyClient(
+      adminUrl: 'http://127.0.0.1:${server.port}',
+      token: '',
+    );
+    Future<GoProxyException> refused() async {
+      try {
+        await client.login('admin', 'typo');
+      } on GoProxyException catch (e) {
+        return e;
+      }
+      fail('no error');
+    }
+
+    final wrong = await refused();
+    expect(wrong.message, 'Wrong user name or password.');
+    expect(wrong.status, 401);
+    status = 429;
+    expect((await refused()).message, isNot(contains('Wrong')));
   });
 }

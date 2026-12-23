@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show DisplayFeatureType;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,23 +13,32 @@ import 'package:codeview/ai/voice_edit_flow.dart';
 import 'package:codeview/data/bookmarks_store.dart';
 import 'package:codeview/data/server_store.dart';
 import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_password_vault.dart';
 import 'package:codeview/goproxy/goproxy_import.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
+import 'package:codeview/goproxy/terminal_server.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_screen.dart';
+import 'package:codeview/goproxy/ui/pc_import_sheet.dart';
+import 'package:codeview/goproxy/ui/terminal_page.dart';
 import 'package:codeview/models/bookmark.dart';
+import 'package:codeview/models/server_match.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/platform/app_restart.dart' as app_restart;
+import 'package:codeview/platform/other_apps.dart';
+import 'package:codeview/platform/notification_permission.dart';
 import 'package:codeview/platform/screen_awake.dart';
+import 'package:codeview/platform/server_shortcuts.dart';
 import 'package:codeview/screens/server_form_sheet.dart';
 import 'package:codeview/screens/settings_screen.dart';
 import 'package:codeview/speech/insert_script.dart';
 import 'package:codeview/speech/read_script.dart';
+import 'package:codeview/speech/recent_dictations.dart';
 import 'package:codeview/speech/speech_controller.dart';
 import 'package:codeview/speech/speech_service.dart';
 import 'package:codeview/utils/urls.dart';
@@ -38,10 +47,17 @@ import 'package:codeview/vpn/vpn_controller.dart';
 import 'package:codeview/vpn/vpn_notification.dart';
 import 'package:codeview/widgets/ai_bubble.dart';
 import 'package:codeview/widgets/ai_edit_popup.dart';
+import 'package:codeview/widgets/browser_panel.dart';
 import 'package:codeview/widgets/debug_overlay.dart';
+import 'package:codeview/widgets/dictation_offer.dart';
+import 'package:codeview/widgets/home_gestures.dart';
+import 'package:codeview/widgets/home_notices.dart';
+import 'package:codeview/widgets/server_icon.dart';
+import 'package:codeview/widgets/server_switch_controller.dart';
 import 'package:codeview/widgets/server_switch_transition.dart';
 import 'package:codeview/widgets/server_webview.dart';
 import 'package:codeview/widgets/ptt_dock.dart';
+import 'package:codeview/widgets/recent_dictations_sheet.dart';
 import 'package:codeview/widgets/webview_controls.dart';
 
 /// Test seam: lets widget tests substitute the real webview. The active
@@ -61,6 +77,11 @@ class HomeScreen extends StatefulWidget {
     this.pageWaiting,
     this.serverProbe,
     this.restartApp,
+    this.onPageCreated,
+    this.onForeignLinks,
+    this.speechService,
+    this.pageScripts,
+    this.llmClient,
   });
 
   final ServerStore store;
@@ -82,6 +103,24 @@ class HomeScreen extends StatefulWidget {
   /// Test seam: direct server probe (else [probeServer]).
   final ServerProbe? serverProbe;
 
+  /// Test seam: a (fake) page of [webViewBuilder] is built; calling
+  /// `openLink` is what a tap on a link to another site does.
+  final void Function(Server server, ValueChanged<String> openLink)?
+  onPageCreated;
+
+  /// Test seam: gets what a tap on a link that is not a web address does.
+  final void Function(ValueChanged<Uri> open)? onForeignLinks;
+
+  /// Test seam: the speech recognizer (else the phone's).
+  final SpeechService? speechService;
+
+  /// Test seam: runs a script on a server's (fake) page and returns its
+  /// answer (else [ServerWebViewState.run]).
+  final Future<Object?> Function(Server server, String script)? pageScripts;
+
+  /// Test seam: the AI (else the chosen provider).
+  final LlmClient? llmClient;
+
   /// Test seam: the app restart (else [app_restart.restartApp]).
   final Future<void> Function()? restartApp;
 
@@ -90,11 +129,12 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen>
-    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _controls = WebViewControls();
-  final _webViewKeys = <String, GlobalKey<ServerWebViewState>>{};
-  late final AnimationController _switchController;
+
+  /// The pages' states: a [ServerWebViewState], or a [TerminalPageState].
+  final _webViewKeys = <String, GlobalKey>{};
   List<Server> _servers = const [];
   int _activeIndex = 0;
   bool _loaded = false;
@@ -134,17 +174,32 @@ class _HomeScreenState extends State<HomeScreen>
   final VpnNotificationActions _vpnNotification =
       const VpnNotificationActions();
 
-  /// The last dictated editing instruction (this session) — multi-turn
-  /// context for follow-up corrections ("not all, only last").
-  String? _lastAiInstruction;
+  /// The servers in the launcher (a long press on codeview's icon).
+  final ServerShortcuts _shortcuts = ServerShortcuts();
+
+  /// Chosen there before the list was loaded.
+  String? _launchedWith;
+
+  /// The last editing instruction, for a follow-up on the same text ("not
+  /// all, only last"): on which server, and the text it left there.
+  ({String serverId, String instruction, String text})? _lastAiEdit;
+
+  /// The server the running dictation was started on: its text belongs
+  /// there, also when another page is shown by the time it is recognized.
+  String? _voiceServerId;
+
+  /// The current press on the mic started a dictation.
+  bool _pressTaken = false;
   int _drawerZoneTop = 0;
   int _drawerZoneHeight = 30;
   int _drawerSwipe = 10;
   int _switchZoneBottom = 0;
   int _switchZoneHeight = 15;
-  double _switchCommitFraction = 0.3;
   late final SpeechController _speech;
   late final VpnController _vpn;
+
+  /// The pages had a tunnel at the last [_onVpnChanged].
+  bool _lastTunnelUp = false;
   bool _lastVpnConnected = false;
 
   // Persistent LLM clients (one per wire format): the shared HttpClient
@@ -156,7 +211,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// The push-to-talk speech service. Kept so the AI flow can release the
   /// keyboard (service.done) before showing a text-input popup — the PTT
   /// session pins the soft input hidden until done() is called.
-  final SpeechService _speechService = NativeSpeechService();
+  late final SpeechService _speechService =
+      widget.speechService ?? NativeSpeechService();
 
   /// GoProxy status (drawer row + GoProxy screen); see lib/goproxy/.
   late final GoProxyController _goProxy =
@@ -179,13 +235,14 @@ class _HomeScreenState extends State<HomeScreen>
   /// remembered admin password, else a prompt), or a notice.
   late final DshSignIn _dshSignIn = DshSignIn(
     goProxyReady: () => _goProxy.isConfigured,
-    fetchLink: (machineId) => _goProxy.withWeb(
+    fetchLink: (server, machineId) => _goProxy.withWeb(
       () => askGoProxyAdminPassword(
         context,
         username: _goProxy.connection.username,
         action: 'Sign in',
       ),
-      (web, password) => web.dshLogin(machineId, password: password),
+      (web, password) =>
+          fetchDshLink(web, server, machineId, password: password),
     ),
   );
 
@@ -193,86 +250,139 @@ class _HomeScreenState extends State<HomeScreen>
   /// when the user switches away, and edits only land on this server.
   String? _aiFlowServerId;
 
-  // Server-switch gesture state (bottom zone).
-  bool _switchActive = false;
+  // Server-name banner.
+  String? _bannerName;
+  Timer? _bannerTimer;
 
-  /// True between the commit swap and the overlay removal — the snapshot
-  /// overlay keeps covering the screen while the live webview swap paints
-  /// beneath it, so the reveal never flashes a frame.
-  bool _switchHolding = false;
-  double _switchDx = 0;
-
-  /// The finger's raw progress (0..1); the commit decision uses this.
-  double _switchTargetProgress = 0;
-
-  /// Release velocity along the drag axis (px/s, + = rightward) — fast
-  /// flicks commit even under the distance threshold.
-  double _switchVelocity = 0;
-
-  /// Screen width seen during the drag (velocity → progress conversion).
-  double _switchScreenWidth = 0;
-
-  /// Timestamp of the last drag move (velocity measurement).
-  Duration _switchLastMoveTime = Duration.zero;
-
-  /// Snapshots captured for the gesture in progress (by server index) —
-  /// a reversed drag reuses them instead of re-capturing (no flash).
-  final Map<int, Uint8List> _switchShots = {};
-
-  /// Progress at which the CURRENT face's capture landed — until then the
-  /// face is transparent (the live webview shows through, unmoved); after,
-  /// it slides from this anchor, so the captured image never jumps from
-  /// the static live position.
-  double _switchCurrentBase = 0;
-
-  /// Whether the switch faces must show the static "Failed to load page"
-  /// state instead of a screenshot (the webview of that server failed —
-  /// a raw capture would be a blank white surface).
-  bool _switchCurrentFailed = false;
-  bool _switchTargetFailed = false;
-
-  /// Progress (0..1) that drives the slide; the transition overlay listens
-  /// to it directly, so pointer moves never rebuild the whole screen.
-  final ValueNotifier<double> _switchProgress = ValueNotifier<double>(0);
+  /// Switching between the pages (swipe in the bottom zone, tap in the
+  /// list); drawn by [ServerSwitchTransition].
+  late final ServerSwitchController _switch = ServerSwitchController(
+    vsync: this,
+    ids: () => [for (final s in _servers) s.id],
+    activeId: () => _activeServer?.id,
+    onCommit: _activate,
+    capture: (id) async {
+      final server = _serverById(id);
+      final page = _pageOf(server);
+      return page != null && page.hasLoaded
+          ? page.capture()
+          : _terminalOf(server)?.capture();
+    },
+  );
 
   /// The ACTIVE server's page-load progress (0..1) — drives the thin top
   /// loading bar. Only the active webview reports it; 1.0 hides the bar.
   final ValueNotifier<double> _loadProgress = ValueNotifier<double>(1.0);
-  int _switchDirection = 1; // +1 next, -1 previous
-  int? _switchTargetIndex;
-  Uint8List? _switchCurrent;
-  Uint8List? _switchTarget;
 
-  // Server-name banner.
-  String? _bannerName;
-  bool _bannerVisible = false;
-  Timer? _bannerTimer;
+  /// Pages that exist (server ids). At the start only the shown one: all of
+  /// them loading at once made each one slow. Its neighbours follow one by
+  /// one ([_schedulePreload]), the others when they are opened.
+  final Set<String> _live = {};
+  Timer? _preloadTimer;
+
+  /// Where a tab was opened from (tab id → server id): closing it and the
+  /// back button lead there. Not saved.
+  final Map<String, String> _openers = {};
+
+  /// An address to open in a server's page when it is created next (a
+  /// bookmark or link into a page that does not exist yet).
+  final Map<String, Uri> _startUrls = {};
+
+  /// The same for a terminal: the kept shell to go on with.
+  final Map<String, String> _startShells = {};
+
+  /// Which servers answer (server id → yes/no), asked only while the menu
+  /// is open. Missing: not known.
+  final Map<String, bool> _answering = {};
+  Timer? _answeringTimer;
+
+  /// The menu's list shows handles to change its order.
+  bool _reordering = false;
+
+  bool _gestureHintSeen = true;
+  bool _showGestureHint = false;
+  Size? _lastScreenSize;
+
+  Server? get _activeServer =>
+      _activeIndex < _servers.length ? _servers[_activeIndex] : null;
+
+  Server? _serverById(String id) =>
+      _servers.where((s) => s.id == id).firstOrNull;
+
+  String _pageKey(Server s) =>
+      '${s.id}|${_urlOf(s)}|${s.pcMode}|${_pageAge[s.id] ?? 0}';
+
+  /// GoProxy's address now ('' = not connected to one): where the terminals
+  /// of the list are, whatever it was when they came into it.
+  String _goProxyUrl = '';
+
+  String _urlOf(Server s) =>
+      s.type == ServerType.terminal ? _goProxyUrl : s.url;
+
+  String get _connectedTo =>
+      _goProxy.isConfigured ? _goProxy.connection.adminUrl : '';
+
+  void _onGoProxyChanged() {
+    final url = _connectedTo;
+    if (url != _goProxyUrl) setState(() => _goProxyUrl = url);
+  }
+
+  /// How often a server's page was made anew ([_newPages]).
+  final _pageAge = <String, int>{};
+
+  /// Makes the pages of [servers] anew with the next frame, also when none
+  /// was drawn since they were taken away (codeview in the background).
+  void _newPages(Iterable<Server> servers) {
+    for (final s in servers) {
+      _webViewKeys.remove(_pageKey(s));
+      _pageAge[s.id] = (_pageAge[s.id] ?? 0) + 1;
+    }
+  }
+
+  State? _stateOf(Server? server) =>
+      server == null ? null : _webViewKeys[_pageKey(server)]?.currentState;
+
+  ServerWebViewState? _pageOf(Server? server) => switch (_stateOf(server)) {
+    final ServerWebViewState page => page,
+    _ => null,
+  };
+
+  TerminalPageState? _terminalOf(Server? server) => switch (_stateOf(server)) {
+    final TerminalPageState terminal => terminal,
+    _ => null,
+  };
 
   @override
   void initState() {
     super.initState();
+    _switch; // created here: it cannot be in dispose, when nothing used it
+    _goProxy.addListener(_onGoProxyChanged);
+    _goProxyUrl = _connectedTo;
     _goProxy.load();
-    _vpnNotification.onDisconnectRequested(_onVpnNotificationDisconnect);
-    WidgetsBinding.instance.addObserver(this);
-    _switchController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 280),
+    _vpnNotification.listen(
+      onDisconnect: _onVpnNotificationDisconnect,
+      onPermissionDenied: () => _vpn.permissionDenied(),
     );
+    _shortcuts.listen(_openFromLauncher);
+    WidgetsBinding.instance.addObserver(this);
     // Write-back: when the drawer's size controls change, store the new
     // percentage on the ACTIVE server (each server keeps its own size).
     _controls.addListener(_onControlsChanged);
-    _switchController.addListener(() {
-      _switchProgress.value = _switchController.value;
-    });
     _init();
     _loadSettings();
     _speech = SpeechController(
       service: _speechService,
-      evaluate: _evaluateVoiceScript,
-      pageProfile: () => _activeProfile,
+      // A text the user picks goes to the page they see.
+      insert: (text, {required autoFocus, required autoSend}) => _insertTextOn(
+        _activeServer,
+        text,
+        keepFocus: autoFocus,
+        autoSend: autoSend,
+      ),
       processResult: _processVoiceResult,
       onError: _showVoiceMessage,
-    );
+      onOffer: _offerDictation,
+    )..addListener(_syncScreenAwake);
     _vpn = (widget.vpnController ?? VpnController())
       ..addListener(_onVpnChanged);
     _initVpn();
@@ -280,8 +390,10 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _goProxy.removeListener(_onGoProxyChanged);
     _aiBubble.dispose();
     _vpnNotification.clearHandler();
+    _shortcuts.clearHandler();
     WidgetsBinding.instance.removeObserver(this);
     _bannerTimer?.cancel();
     _vpnHintTimer?.cancel();
@@ -289,11 +401,13 @@ class _HomeScreenState extends State<HomeScreen>
     _vpnReconnectTimer?.cancel();
     _vpnConnectTimer?.cancel();
     _stuckCheckTimer?.cancel();
+    _vpnMendedTimer?.cancel();
     _directProbeTimer?.cancel();
     _tunnelDownFallback?.cancel();
-    _switchProgress.dispose();
     _loadProgress.dispose();
-    _switchController.dispose();
+    _switch.dispose();
+    _preloadTimer?.cancel();
+    _answeringTimer?.cancel();
     _controls.removeListener(_onControlsChanged);
     _controls.dispose();
     _speech.dispose();
@@ -316,38 +430,46 @@ class _HomeScreenState extends State<HomeScreen>
   /// value into the webview's textZoom live (no reload).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _stuckRestartPending) {
+    if (state == AppLifecycleState.paused) {
+      // Nobody looks: asking the PCs would only keep the radio awake.
+      _answeringTimer?.cancel();
+      _directProbeTimer?.cancel();
+      _directProbeTimer = null;
+    }
+    if (state != AppLifecycleState.resumed) return;
+    if (_scaffoldKey.currentState?.isDrawerOpen ?? false) _askWhoAnswers(true);
+    _syncDirectProbing();
+    if (_stuckRestartPending) {
       _stuckRestartPending = false;
       _checkStuckPages();
     }
+    _redialAfterResume();
   }
 
   @override
   void didChangeMetrics() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncControlsZoom();
+      if (!mounted) return;
+      _syncControlsZoom();
+      // Not for the keyboard, which also comes through here.
+      final size = MediaQuery.sizeOf(context);
+      if (_lastScreenSize != null && _lastScreenSize != size) _switch.forget();
+      _lastScreenSize = size;
     });
   }
 
   void _onControlsChanged() {
-    if (!_loaded || _servers.isEmpty || _activeIndex >= _servers.length) {
-      return;
-    }
-    final server = _servers[_activeIndex];
+    final server = _activeServer;
+    if (!_loaded || server == null) return;
     final percent = (_controls.zoom * 100).round();
     if (percent == _zoomPercentFor(server)) return;
-    setState(() {
-      _servers = [
-        for (final s in _servers)
-          if (s.id == server.id)
-            s.copyWith(
-              zoomPortrait: _isPortrait ? percent : s.zoomPortrait,
-              zoomLandscape: _isPortrait ? s.zoomLandscape : percent,
-            )
-          else
-            s,
-      ];
-    });
+    final portrait = _isPortrait;
+    _updateServer(
+      server.id,
+      (s) => portrait
+          ? s.copyWith(zoomPortrait: percent)
+          : s.copyWith(zoomLandscape: percent),
+    );
     _persist();
   }
 
@@ -355,289 +477,152 @@ class _HomeScreenState extends State<HomeScreen>
   /// percentage for the current orientation (each server remembers its
   /// portrait and landscape sizes separately).
   void _syncControlsZoom() {
-    final zoom = _servers.isEmpty
-        ? 1.0
-        : _zoomPercentFor(_servers[_activeIndex]) / 100;
-    _controls.zoom = zoom;
+    final server = _activeServer;
+    _controls.zoom = server == null ? 1.0 : _zoomPercentFor(server) / 100;
   }
+
+  /// Changes one server in the list (nothing when it is gone).
+  void _updateServer(String id, Server Function(Server) change) =>
+      _setServers([for (final s in _servers) s.id == id ? change(s) : s]);
 
   /// Toggles PC mode for the ACTIVE server (per-server, like the text
   /// size). The webview key includes pcMode, so the webview is recreated
   /// with the desktop user-agent.
   void _togglePcMode(bool value) {
-    if (_servers.isEmpty || _activeIndex >= _servers.length) return;
-    final server = _servers[_activeIndex];
-    if (server.pcMode == value) return;
-    setState(() {
-      _servers = [
-        for (final s in _servers)
-          if (s.id == server.id) s.copyWith(pcMode: value) else s,
-      ];
-    });
+    final server = _activeServer;
+    if (server == null || server.pcMode == value) return;
+    // The page is created anew: it goes on where it was.
+    final at = _pageOf(server)?.currentUrl;
+    if (at != null) _startUrls[server.id] = at;
+    _updateServer(server.id, (s) => s.copyWith(pcMode: value));
     _persist();
   }
 
-  // ---- Server-switch gesture (bottom zone) -----------------------
+  // ---- Which page is shown -----------------------------------------------
 
-  Future<Uint8List?> _capture(int index) async {
-    if (index < 0 || index >= _servers.length) return null;
-    final server = _servers[index];
-    final key = _webViewKeys['${server.id}|${server.url}|${server.pcMode}'];
-    return key?.currentState?.capture();
+  /// Slides to the page at [index] (a tap in the list, "Open" in GoProxy).
+  void _goTo(int index) {
+    if (index < 0 || index >= _servers.length) return;
+    _switch.switchTo(
+      _servers[index].id,
+      // Nothing to slide while the pages wait for the VPN.
+      animate:
+          !_vpnPauseServerLoading && !MediaQuery.disableAnimationsOf(context),
+    );
   }
 
-  bool _webviewFailed(int index) {
-    if (index < 0 || index >= _servers.length) return false;
-    final server = _servers[index];
-    final key = _webViewKeys['${server.id}|${server.url}|${server.pcMode}'];
-    return key?.currentState?.isFailed ?? false;
+  /// Makes [id] the shown page.
+  void _activate(String id) {
+    final index = _servers.indexWhere((s) => s.id == id);
+    if (index < 0 || index == _activeIndex) return;
+    setState(() => _activeIndex = index);
+    _activeChanged();
   }
 
-  /// Captures [index] for the gesture in progress (cached per index, so a
-  /// direction reversal never re-captures). [isCurrent] anchors the
-  /// current face's slide at the progress where its capture lands.
-  void _ensureShot(int index, {bool isCurrent = false}) {
-    if (_webviewFailed(index)) {
-      if (isCurrent) {
-        _switchCurrent = null; // _switchCurrentFailed is already true
-      } else {
-        setState(() {
-          _switchTarget = null;
-          _switchTargetFailed = true;
-        });
-      }
-      return;
-    }
-    final cached = _switchShots[index];
-    if (cached != null) {
-      setState(() {
-        if (isCurrent) {
-          _switchCurrent = cached;
-          _switchCurrentBase = _switchProgress.value;
-        } else {
-          _switchTarget = cached;
-        }
-      });
-      return;
-    }
-    _capture(index).then((shot) {
-      if (!mounted || !_switchActive || shot == null) return;
-      _switchShots[index] = shot;
-      if (isCurrent) {
-        setState(() {
-          _switchCurrent = shot;
-          _switchCurrentBase = _switchProgress.value;
-        });
-      } else if (_switchTargetIndex == index) {
-        setState(() => _switchTarget = shot);
-      }
-    });
-  }
-
-  void _onSwitchStart(double startX, double initialDx) {
-    if (_servers.length < 2 || _switchActive || _switchHolding) return;
-    _switchDx = initialDx;
-    _switchTargetProgress = 0;
-    _switchVelocity = 0;
-    _switchProgress.value = 0;
-    _switchLastMoveTime = Duration.zero;
-    _switchCurrentBase = 0;
-    _switchShots.clear();
-    _switchTargetIndex = null;
-    _switchTarget = null;
-    _switchCurrentFailed = _webviewFailed(_activeIndex);
-    _switchTargetFailed = false;
-    _switchCurrent = null;
-    // The overlay shows immediately with TRANSPARENT faces — the live
-    // page stays visible until its capture lands (no blank flash).
-    setState(() => _switchActive = true);
-    if (!_switchCurrentFailed) _ensureShot(_activeIndex, isCurrent: true);
-  }
-
-  void _onSwitchUpdate(double dx, Duration timestamp, double screenWidth) {
-    if (!_switchActive) return;
-    final now = timestamp;
-    final dtMs = _switchLastMoveTime == Duration.zero
-        ? 0.0
-        : (now - _switchLastMoveTime).inMicroseconds / 1000.0;
-    _switchLastMoveTime = now;
-    _switchDx += dx;
-    _switchScreenWidth = screenWidth;
-    if (dtMs > 0 && dtMs < 100) {
-      final v = (dx / dtMs) * 1000.0; // px/s, + = rightward
-      _switchVelocity = _switchVelocity * 0.7 + v * 0.3;
-    }
-    final displacement = _switchDx; // moved - startX
-    if (displacement.abs() < 12) return; // touch slop
-    final direction = displacement < 0 ? 1 : -1;
-    if (direction != _switchDirection || _switchTargetIndex == null) {
-      _switchDirection = direction;
-      final targetIndex =
-          (_activeIndex + direction + _servers.length) % _servers.length;
-      _switchTargetIndex = targetIndex;
-      _switchTargetFailed = _webviewFailed(targetIndex);
-      _switchTarget = _switchShots[targetIndex];
-      if (_switchTarget == null && !_switchTargetFailed) {
-        _ensureShot(targetIndex);
-      }
-    }
-    _switchTargetProgress = (displacement.abs() / screenWidth).clamp(0.0, 1.0);
-    // 1:1 finger tracking — no easing lag, no snap-back on release.
-    _switchProgress.value = _switchTargetProgress;
-  }
-
-  void _onSwitchEnd() {
-    if (!_switchActive) return;
-    final target = _switchTargetIndex;
-    if (target == null || target == _activeIndex) {
-      _settleSwitch(commit: false);
-      return;
-    }
-    final flick = _switchDirection == -1
-        ? _switchVelocity <= -700
-        : _switchVelocity >= 700;
-    final commit =
-        _switchTargetProgress >= _switchCommitFraction ||
-        (flick && _switchTargetProgress >= 0.05);
-    _settleSwitch(commit: commit);
-  }
-
-  void _onSwitchCancel() {
-    if (!_switchActive) return;
-    _settleSwitch(commit: false);
-  }
-
-  /// Runs the release/settle animation then commits or resets. The settle
-  /// starts from the displayed progress with the finger's momentum: the
-  /// duration scales with distance and release speed, so fast flicks land
-  /// fast and slow drags ease out gently.
-  void _settleSwitch({required bool commit}) {
-    if (commit) HapticFeedback.selectionClick();
-    final targetValue = commit ? 1.0 : 0.0;
-    final distance = (targetValue - _switchProgress.value).abs();
-    final width = _switchScreenWidth > 0
-        ? _switchScreenWidth
-        : MediaQuery.sizeOf(context).width;
-    final speed = math.max(
-      width > 0 ? _switchVelocity.abs() / width : 0.0,
-      2.5,
-    ); // screens per second
-    final ms = distance <= 0
-        ? 0
-        : (distance / speed * 1000).clamp(90, 280).round();
-    _switchController.value = _switchProgress.value;
-    _switchController
-        .animateTo(
-          targetValue,
-          duration: Duration(milliseconds: ms),
-          curve: Curves.easeOutCubic,
-        )
-        .whenComplete(() {
-          if (!mounted) return;
-          final target = _switchTargetIndex;
-          if (commit && target != null && target != _activeIndex) {
-            _finishSwitchCommit(target);
-          } else {
-            setState(_resetSwitchState);
-          }
-        });
-  }
-
-  /// Swaps the live webview underneath the fully-covering target face,
-  /// then holds the overlay for two frames (so the platform view paints)
-  /// before removing it — the reveal is seamless.
-  void _finishSwitchCommit(int target) {
-    setState(() {
-      _activeIndex = target;
-      _switchHolding = true;
-      _switchActive = false;
-      _switchProgress.value = 1;
-    });
+  /// Everything that belongs to the shown page follows it.
+  void _activeChanged({bool banner = true}) {
     _syncControlsZoom();
     _syncLoadProgressFor(_activeIndex);
-    _showServerBanner(_servers[_activeIndex].name);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        setState(_resetSwitchState);
-      });
-    });
+    final server = _activeServer;
+    if (server == null) return;
+    _live.add(server.id);
+    widget.store.saveActiveId(server.id);
+    if (banner) _showServerBanner(server.name);
+    _schedulePreload();
   }
 
-  void _resetSwitchState() {
-    _switchActive = false;
-    _switchHolding = false;
-    _switchCurrent = null;
-    _switchTarget = null;
-    _switchTargetIndex = null;
-    _switchTargetProgress = 0;
-    _switchProgress.value = 0;
-    _switchDx = 0;
-    _switchVelocity = 0;
-    _switchCurrentBase = 0;
-    _switchCurrentFailed = false;
-    _switchTargetFailed = false;
-    _switchShots.clear();
-  }
-
-  /// Animated programmatic switch (drawer server taps) — reuses the
-  /// gesture transition: overlay fades/slides in over the live page, then
-  /// the commit hand-off swaps the webviews seamlessly.
-  Future<void> _animatedSwitchTo(int index) async {
-    if (index == _activeIndex || _servers.length < 2) return;
-    if (index < 0 || index >= _servers.length) return;
-    if (_switchActive || _switchHolding) {
-      // A gesture is in flight — fall back to the hard swap.
-      setState(() => _activeIndex = index);
-      _syncControlsZoom();
-      return;
+  /// Replaces the server list. The shown page stays the shown page, also
+  /// when others before it come or go; [show] names another one. When it is
+  /// gone itself, its neighbour is shown.
+  void _setServers(List<Server> servers, {String? show, bool banner = false}) {
+    final before = _activeServer?.id;
+    final wanted = show ?? before;
+    var index = servers.indexWhere((s) => s.id == wanted);
+    if (index < 0) {
+      index = math.max(0, math.min(_activeIndex, servers.length - 1));
     }
-    _switchDirection = index > _activeIndex ? 1 : -1;
-    _switchTargetIndex = index;
-    _switchTargetProgress = 0;
-    _switchVelocity = 0;
-    _switchProgress.value = 0;
-    _switchCurrentBase = 0;
-    _switchShots.clear();
-    _switchCurrentFailed = _webviewFailed(_activeIndex);
-    _switchTargetFailed = _webviewFailed(index);
     setState(() {
-      _switchActive = true;
-      _switchCurrent = null;
-      _switchTarget = null;
+      _servers = servers;
+      _activeIndex = index;
     });
-    if (!_switchCurrentFailed) _ensureShot(_activeIndex, isCurrent: true);
-    if (!_switchTargetFailed) _ensureShot(index);
-    _switchController.value = 0;
-    await _switchController.animateTo(
-      1.0,
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeInOutCubic,
-    );
-    if (!mounted) return;
-    if (_switchTargetIndex == index) {
-      _finishSwitchCommit(index);
+    _shortcuts.show(servers);
+    // Forget what belonged to pages that are gone or were changed.
+    final ids = {for (final s in servers) s.id};
+    final keys = {for (final s in servers) _pageKey(s)};
+    _webViewKeys.removeWhere((key, _) {
+      if (keys.contains(key)) return false;
+      _switch.forget(key.split('|').first);
+      return true;
+    });
+    _live.removeWhere((id) => !ids.contains(id));
+    _bottomSheetServers.removeWhere((id) => !ids.contains(id));
+    _openers.removeWhere((id, _) => !ids.contains(id));
+    _direct.removeWhere((id, _) => !ids.contains(id));
+    _answering.removeWhere((id, _) => !ids.contains(id));
+    _startUrls.removeWhere((id, _) => !ids.contains(id));
+    _startShells.removeWhere((id, _) => !ids.contains(id));
+    if (_activeServer?.id != before) {
+      _activeChanged(banner: banner);
     } else {
-      setState(_resetSwitchState);
+      _syncLoadProgressFor(_activeIndex);
+      _schedulePreload();
     }
+  }
+
+  // ---- Creating pages ----------------------------------------------------
+
+  /// The page to create next: the two a swipe leads to, so that they are
+  /// there at once. The others are created when they are opened: every page
+  /// costs memory and keeps its connections open. A terminal always is: it
+  /// takes one of GoProxy's shells and may ask for the password.
+  String? _nextToPreload() {
+    final shown = _activeServerId;
+    final pages = [
+      for (final s in _servers)
+        if (s.id == shown || !s.temporary && s.type != ServerType.terminal)
+          s.id,
+    ];
+    final at = pages.indexOf(shown ?? '');
+    if (at < 0) return null;
+    return [
+      pages[(at + 1) % pages.length],
+      pages[(at - 1) % pages.length],
+    ].where((id) => !_live.contains(id)).firstOrNull;
+  }
+
+  /// The pages were taken away (they wait for the VPN, or it was switched):
+  /// the shown one comes back first, the others one by one after it.
+  void _onlyShownPage() => _live.retainWhere((id) => id == _activeServer?.id);
+
+  void _syncPreload() {
+    if (_vpnPauseServerLoading) {
+      _onlyShownPage();
+    } else if (_preloadTimer == null) {
+      _schedulePreload();
+    }
+  }
+
+  void _schedulePreload({Duration after = const Duration(seconds: 4)}) {
+    _preloadTimer?.cancel();
+    _preloadTimer = null;
+    if (!_loaded || _vpnPauseServerLoading || _nextToPreload() == null) return;
+    _preloadTimer = Timer(after, () {
+      _preloadTimer = null;
+      if (!mounted || _vpnPauseServerLoading) return;
+      final next = _nextToPreload();
+      if (next == null) return;
+      setState(() => _live.add(next));
+      _schedulePreload(after: const Duration(seconds: 2));
+    });
   }
 
   // ---- Server-name banner ----------------------------------------------
 
   void _showServerBanner(String name) {
     _bannerTimer?.cancel();
-    setState(() {
-      _bannerName = name;
-      _bannerVisible = true;
-    });
+    setState(() => _bannerName = name);
     _bannerTimer = Timer(const Duration(seconds: 3), () {
-      if (!mounted) return;
-      setState(() => _bannerVisible = false);
-      _bannerTimer = Timer(const Duration(milliseconds: 400), () {
-        if (!mounted) return;
-        setState(() => _bannerName = null);
-      });
+      if (mounted) setState(() => _bannerName = null);
     });
   }
 
@@ -647,21 +632,54 @@ class _HomeScreenState extends State<HomeScreen>
 
   Future<void> _init() async {
     List<Server> servers;
+    String? activeId;
+    var unreadable = 0;
     try {
-      servers = await widget.store.load();
+      final opened = _shortcuts.opened(onLate: _openFromLauncher);
+      servers = await widget.store.load(onUnreadable: (n) => unreadable = n);
+      activeId = await widget.store.loadActiveId();
+      final chosen = await opened ?? _launchedWith;
+      if (servers.any((s) => s.id == chosen)) activeId = chosen;
     } catch (_) {
       // Corrupt/missing data falls back to an empty list — no crash.
       servers = const [];
     }
+    _gestureHintSeen = await widget.settingsStore.loadGestureHintSeen();
     if (!mounted) return;
     setState(() {
       _servers = servers;
-      _activeIndex = 0;
+      // Where codeview was left: Android may end it at any time in the
+      // background, and coming back must not mean finding the page again.
+      _activeIndex = math.max(0, servers.indexWhere((s) => s.id == activeId));
       _loaded = true;
+      if (_activeServer case final s?) _live.add(s.id);
+      // Whoever has several servers knows the swipes.
+      _showGestureHint = !_gestureHintSeen && servers.length == 1;
     });
+    _shortcuts.show(servers);
     _syncDirectProbing();
     _syncControlsZoom();
     _syncLoadProgressFor(_activeIndex);
+    _schedulePreload();
+    if (unreadable > 0) {
+      _showSnack(
+        'Some saved servers could not be read. A copy of the list is kept.',
+      );
+    }
+  }
+
+  /// A server's page is on the screen, not a message in its place.
+  bool get _pageShown {
+    final server = _activeServer;
+    return server != null &&
+        !_vpnPauseServerLoading &&
+        !(_directOnly && _direct[server.id] != true);
+  }
+
+  void _gestureHintDone() {
+    _gestureHintSeen = true;
+    setState(() => _showGestureHint = false);
+    widget.settingsStore.setGestureHintSeen();
   }
 
   Future<void> _loadSettings() async {
@@ -719,7 +737,7 @@ class _HomeScreenState extends State<HomeScreen>
       _drawerSwipe = values[19] as int;
       _switchZoneBottom = values[20] as int;
       _switchZoneHeight = values[21] as int;
-      _switchCommitFraction = (values[22] as int) / 100;
+      _switch.commitFraction = (values[22] as int) / 100;
       _vpnEnabled = values[23] as bool;
       _vpnReloadDelaySeconds = values[24] as int;
       _aiSecondButton = values[25] as bool;
@@ -729,30 +747,77 @@ class _HomeScreenState extends State<HomeScreen>
     _syncDirectProbing();
     // Re-applied on every settings load (startup + returning from
     // Settings), so a toggle takes effect right away.
-    const ScreenAwake().setKeepScreenOn(_keepScreenOn);
+    _screenAwake = null;
+    _syncScreenAwake();
+  }
+
+  /// What the screen was told last; null = nothing yet.
+  bool? _screenAwake;
+
+  /// Also while a dictation is recorded: it would end when the screen goes
+  /// off, and hands-free nobody touches it.
+  void _syncScreenAwake() {
+    final on = _keepScreenOn || _speech.state == VoiceInputState.listening;
+    if (on == _screenAwake || !_settingsLoaded) return;
+    _screenAwake = on;
+    const ScreenAwake().setKeepScreenOn(on);
   }
 
   // ---- Voice input (push-to-talk) ----------------------------------------
 
-  /// Runs the insertion script on the ACTIVE server's webview.
-  Future<bool> _evaluateVoiceScript(String script) async {
-    if (_servers.isEmpty || _activeIndex >= _servers.length) return false;
-    final server = _servers[_activeIndex];
-    final key = _webViewKeys['${server.id}|${server.url}|${server.pcMode}'];
-    return key?.currentState?.evaluate(script) ?? false;
+  Future<Object?> _runOn(Server? server, String script) async => server == null
+      ? null
+      : widget.pageScripts != null
+      ? widget.pageScripts!(server, script)
+      : _pageOf(server)?.run(script);
+
+  /// Runs an insertion script on [server]'s page; true, or an
+  /// [InsertFailure] that says why not.
+  Future<bool> _insertOn(Server? server, String script) async {
+    final result = parseInsertResult(await _runOn(server, script));
+    if (!result.ok) throw InsertFailure(result.reason);
+    return true;
   }
 
-  void _showVoiceMessage(String message) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+  /// Puts [text] into [server]'s message box; into a terminal it is typed,
+  /// and never sent: there Enter runs a command.
+  Future<bool> _insertTextOn(
+    Server? server,
+    String text, {
+    required bool keepFocus,
+    required bool autoSend,
+  }) async {
+    if (server?.type == ServerType.terminal) {
+      if (await _terminalOf(server)?.insertText(text) ?? false) return true;
+      throw const InsertFailure('no-terminal');
+    }
+    return _insertOn(
+      server,
+      _insertScript(server, text, keepFocus: keepFocus, autoSend: autoSend),
+    );
   }
+
+  void _showVoiceMessage(String message) => _showSnack(message);
+
+  /// A dictation that did not get into a message box: the user decides.
+  void _offerDictation(DictationOffer offer) {
+    if (!mounted) return;
+    showDictationOffer(context, offer, onInsert: _speech.insertAsText);
+  }
+
+  /// The keys under a shown terminal, which a finger moves sideways, too: the
+  /// strip for the swipe to another server lies above them.
+  double get _keysHeight =>
+      _pageShown &&
+          _goProxyUrl.isNotEmpty &&
+          _activeServer?.type == ServerType.terminal
+      ? terminalKeysHeight + MediaQuery.paddingOf(context).bottom
+      : 0;
 
   /// The VPN indicator only shows once a profile has been imported.
   bool get _vpnProfileConfigured => _vpnConfig.isNotEmpty;
 
-  String get _vpnStateLabel => _vpnReconnecting
+  String get _vpnStateLabel => _vpnReconnecting || _vpn.reconnecting
       ? 'Reconnecting…'
       : switch (_vpn.state) {
           VpnConnectionState.connected => 'Connected',
@@ -762,41 +827,73 @@ class _HomeScreenState extends State<HomeScreen>
           VpnConnectionState.disconnected => 'Disconnected',
         };
 
-  /// The active page's profile: where dictation and AI editing type, or
-  /// null for pages without a chat composer (VS Code, plain pages).
-  PageProfile? get _activeProfile =>
-      _servers.isEmpty || _activeIndex >= _servers.length
-      ? null
-      : pageProfileFor(_servers[_activeIndex].type);
+  /// The menu's "Dictated": the last texts, to insert one again.
+  Future<void> _openRecentDictations() async {
+    _scaffoldKey.currentState?.closeDrawer();
+    await showRecentDictations(
+      context,
+      recent: _speech.recent,
+      onInsert: _speech.insertAsText,
+    );
+  }
 
-  String get _composerSelector =>
-      _activeProfile?.composerSelector ?? kOpencodeComposerSelector;
+  /// A page's profile: where dictation and AI editing type, or null for
+  /// pages without a chat composer (VS Code, plain pages).
+  PageProfile? _profileOf(Server? server) =>
+      server == null ? null : pageProfileFor(server.type);
 
-  bool get _editorHandlesInput => _activeProfile?.editorHandlesInput ?? false;
+  /// The script that puts [text] into [server]'s message box.
+  String _insertScript(
+    Server? server,
+    String text, {
+    bool replace = false,
+    bool keepFocus = false,
+    bool autoSend = false,
+  }) {
+    final profile = _profileOf(server) ?? kOpencodeProfile;
+    return buildInsertScript(
+      text: text,
+      replace: replace,
+      keepFocus: keepFocus,
+      autoSend: autoSend,
+      composerSelector: profile.composerSelector,
+      editorHandlesInput: profile.editorHandlesInput,
+    );
+  }
 
-  /// The mic button is only useful on pages with a chat composer (the
-  /// element dictation types into).
-  bool get _voiceButtonVisible => _voiceEnabled && _activeProfile != null;
+  /// The mic button is only useful on pages that take a text: with a chat
+  /// composer (the element dictation types into), and in a terminal.
+  bool get _voiceButtonVisible =>
+      _voiceEnabled && (_profileOf(_activeServer) != null || _keysHeight > 0);
+
+  /// AI editing needs a message box to work on: not in a terminal.
+  bool get _aiHere => _aiEnabled && _profileOf(_activeServer) != null;
 
   void _voiceStart([PttMode mode = PttMode.smart]) {
-    _pressFeedback();
+    // Feedback says "it listens": not while the last text is awaited.
+    _pressTaken = _speech.canStart;
+    if (_pressTaken) {
+      _pressFeedback();
+      _voiceServerId = _activeServerId;
+    }
     _speech.start(
       autoFocus: _voiceAutoFocus,
       autoSend: _voiceAutoSend,
       languages: _voiceLanguages,
       mode: mode,
+      preview: _pttPreview,
     );
   }
 
   void _voiceEnd() {
-    _releaseFeedback();
+    if (_pressTaken) _releaseFeedback();
     _speech.stop();
   }
 
   /// Mode of the plain mic:
   /// pure dictation when the separate AI button is shown, else smart.
   PttMode get _micMode =>
-      _aiSecondButton && _aiEnabled ? PttMode.dictate : PttMode.smart;
+      _aiSecondButton && _aiHere ? PttMode.dictate : PttMode.smart;
 
   // ---- AI editing assistant ----------------------------------------------
 
@@ -815,72 +912,112 @@ class _HomeScreenState extends State<HomeScreen>
   /// While a card is open, ANY dictation answers / refines it. The AI
   /// flow runs detached from the PTT session (the mic stays free).
   ///
+  /// The text belongs to the server the dictation was started on. When
+  /// another one is shown by now, a plain text is still inserted there; an
+  /// instruction for the AI is offered (its proposal needs the page).
+  ///
   /// Returns true when the result was handled (inserted, handed to the
-  /// AI flow, or a reply); false only when a plain insert failed — the
-  /// caller reports it as insert-failed.
+  /// AI flow, a reply, or offered); throws an [InsertFailure] when a plain
+  /// insert failed — the caller then offers the text.
   Future<bool> _processVoiceResult(
     String text,
     bool autoFocus,
     bool autoSend,
     PttMode mode,
   ) async {
-    Future<bool> insert() => _evaluateVoiceScript(
-      buildInsertScript(
-        text: text,
-        keepFocus: autoFocus,
-        autoSend: autoSend,
-        composerSelector: _composerSelector,
-        editorHandlesInput: _editorHandlesInput,
-      ),
+    final server = _serverById(_voiceServerId ?? '');
+    if (server == null) throw const InsertFailure('no-server');
+    Future<bool> insert() =>
+        _insertTextOn(server, text, keepFocus: autoFocus, autoSend: autoSend);
+    final routeToAi = shouldRouteToAi(
+      mode: mode,
+      aiEnabled: _aiEnabled && _profileOf(server) != null,
     );
+    if (server.id != _activeServerId) {
+      // An empty message box: the instruction is the message itself.
+      if (routeToAi && (await _readFrom(server))?.trim() != '') {
+        _speech.offer(
+          text,
+          'You left ${server.name} meanwhile. The text was not inserted.',
+        );
+        return true;
+      }
+      await insert();
+      _showSnack('Inserted on ${server.name}.');
+      return true;
+    }
     switch (routeDictation(
       awaitingVoice: _aiBubble.awaitingVoice,
       aiThinking: _aiBubble.isThinking,
-      routeToAi: shouldRouteToAi(mode: mode, aiEnabled: _aiEnabled),
+      routeToAi: routeToAi,
     )) {
       case DictationRoute.replyToCard:
-        _aiBubble.voiceReply(text);
+        _aiBubble.voiceReply(
+          text,
+          insertAsText: () => _speech.insertAsText(text),
+        );
         return true;
       case DictationRoute.busy:
-        _showVoiceMessage('The AI is still working on your last request.');
+        _speech.offer(text, 'The AI is still working on your last request.');
         return true;
       case DictationRoute.insert:
         return insert();
       case DictationRoute.ai:
         break;
     }
-    final existing = await _readComposerText();
+    final existing = await _readFrom(server);
     if (existing == null) {
-      _showVoiceMessage('Could not read the chat input.');
+      _speech.offer(text, 'Could not read the chat input.');
       return true;
     }
     // Nothing to edit — the dictation is the message itself.
     if (existing.trim().isEmpty) return insert();
     // Detached from the PTT session: the mic is free again right away, so
     // the user can hold it to answer / refine the card.
-    unawaited(_runAiFlow(text, insert));
+    unawaited(_runAiFlow(server, text, existing, insert));
     return true;
   }
 
-  /// One Smart-apply round for [instruction] on the active server.
+  /// One Smart-apply round for [instruction] on [server], whose message box
+  /// holds [existing].
   Future<void> _runAiFlow(
+    Server server,
     String instruction,
+    String existing,
     Future<bool> Function() insertFallback,
   ) async {
-    final serverId = _activeServerId;
+    final serverId = server.id;
     _aiFlowServerId = serverId;
+    // "No, only the last one" refers to the text the last instruction left,
+    // not to another message.
+    final last = _lastAiEdit;
+    final sameText =
+        last != null &&
+        last.serverId == serverId &&
+        last.text.trim() == existing.trim();
     // Each flow has its own token: cancelling/dismissing drops exactly
     // this flow, never the one the user starts right after.
-    final flowId = _aiBubble.beginFlow();
+    final flowId = _aiBubble.beginFlow(
+      insertAsText: () => _speech.insertAsText(instruction),
+    );
     final flow = VoiceEditFlow(
-      readComposer: _readComposerText,
+      readComposer: () => _readFrom(server),
       analyze: _analyzeAiEdit,
       apply: (text) => _applyAiEditOn(serverId, text),
       present: _aiBubble.present,
       settings: _currentAiSettings,
-      previousInstruction: _lastAiInstruction,
-      onError: _showVoiceMessage,
-      onApplied: (edit) => _onAiApplied(serverId, edit),
+      previousInstruction: sameText ? last.instruction : null,
+      onFailure: (message, dictation) => _speech.offer(dictation, message),
+      onApplied: (edit) {
+        // Only what was taken: the AI is told to combine the next instruction
+        // with this one.
+        _lastAiEdit = (
+          serverId: serverId,
+          instruction: instruction,
+          text: edit.newText,
+        );
+        _onAiApplied(serverId, edit);
+      },
       onNoChange: (message) =>
           _aiBubble.showToast(message, icon: Icons.info_outline_rounded),
       onThinking: (thinking) => thinking
@@ -888,38 +1025,46 @@ class _HomeScreenState extends State<HomeScreen>
           : _aiBubble.stopThinking(flowId),
       isCancelled: () => _aiBubble.isCancelled(flowId),
     );
-    _lastAiInstruction = instruction;
     final outcome = await flow.process(instruction);
     // The composer emptied meanwhile: insert the dictation as is.
-    if (outcome == VoiceEditOutcome.empty && mounted) await insertFallback();
+    if (outcome != VoiceEditOutcome.empty || !mounted) return;
+    try {
+      await insertFallback();
+    } on InsertFailure {
+      _speech.offer(instruction, voiceErrorMessage('insert-failed'));
+    }
   }
 
-  String? get _activeServerId =>
-      _servers.isEmpty || _activeIndex >= _servers.length
-      ? null
-      : _servers[_activeIndex].id;
+  String? get _activeServerId => _activeServer?.id;
 
   /// Applies an AI edit only while [serverId] is still the active server
   /// (the user may have switched while the AI was thinking).
   Future<bool> _applyAiEditOn(String? serverId, String text) async {
-    if (!mounted || _activeServerId != serverId) return false;
-    return _applyAiEdit(text);
+    final server = _activeServer;
+    if (!mounted || server == null || server.id != serverId) return false;
+    return _applyAiEdit(server, text);
   }
 
   /// "✓ Fixed 2 typos · Undo": Undo restores the exact previous text.
-  void _onAiApplied(String? serverId, AiAppliedEdit edit) {
+  void _onAiApplied(String serverId, AiAppliedEdit edit) {
     if (!mounted) return;
     _aiBubble.showToast(
       edit.summary,
       onUndo: () async {
         // Only while the composer still holds exactly the AI's text —
         // never wipe what the user typed after the edit.
-        final now = await _readComposerText();
+        final now = await _readFrom(_serverById(serverId));
         if (now == null || now.trim() != edit.newText.trim()) {
           _showVoiceMessage('The text changed since the edit — Undo skipped.');
           return;
         }
-        if (await _applyAiEditOn(serverId, edit.previousText)) {
+        bool undone;
+        try {
+          undone = await _applyAiEditOn(serverId, edit.previousText);
+        } on InsertFailure {
+          undone = false;
+        }
+        if (undone) {
           _aiBubble.showToast('Undone', icon: Icons.undo_rounded);
         } else {
           _showVoiceMessage('Could not undo the AI edit.');
@@ -935,17 +1080,18 @@ class _HomeScreenState extends State<HomeScreen>
     if (result is! AiEditCancel) _aiBubble.decide(result);
   }
 
-  /// Reads the ACTIVE server's composer content (null when unavailable).
-  Future<String?> _readComposerText() async {
-    if (_servers.isEmpty || _activeIndex >= _servers.length) return null;
-    final server = _servers[_activeIndex];
-    final key = _webViewKeys['${server.id}|${server.url}|${server.pcMode}'];
-    return key?.currentState?.evaluateText(
-      buildReadScript(
-        composerSelector: _composerSelector,
-        editorHandlesInput: _editorHandlesInput,
+  /// What stands in [server]'s message box (null when unavailable).
+  Future<String?> _readFrom(Server? server) async {
+    final profile = _profileOf(server) ?? kOpencodeProfile;
+    return parseReadResult(
+      await _runOn(
+        server,
+        buildReadScript(
+          composerSelector: profile.composerSelector,
+          editorHandlesInput: profile.editorHandlesInput,
+        ),
       ),
-    );
+    ).text;
   }
 
   Future<AiEditOutcome> _analyzeAiEdit(
@@ -958,9 +1104,11 @@ class _HomeScreenState extends State<HomeScreen>
     final settings = _currentAiSettings;
     // Clients are cached: their shared HttpClient keeps the TLS connection
     // alive between dictations (see _HttpLlmClient).
-    final client = settings.provider.isAnthropic
-        ? _anthropicClient
-        : _openAiCompatibleClient;
+    final client =
+        widget.llmClient ??
+        (settings.provider.isAnthropic
+            ? _anthropicClient
+            : _openAiCompatibleClient);
     final outcome = await AiEditController(client: client).analyze(
       existingText: existing,
       instruction: instruction,
@@ -969,34 +1117,23 @@ class _HomeScreenState extends State<HomeScreen>
       answer: answer,
       previousInstruction: previousInstruction,
     );
-    // Diagnosability: what went into the LLM call and what came back
-    // (logcat only; no key is ever logged).
-    debugPrint(
-      '[ai-edit] existing=${_truncateForLog(existing)} '
-      'instruction=${_truncateForLog(instruction)} '
-      'action=${outcome.action} conf=${outcome.confidence} '
-      'result=${_truncateForLog(outcome.result)}',
-    );
+    // Sizes and the decision only: what was dictated and what stands in the
+    // message box is nobody's business in a log.
+    if (kDebugMode) {
+      debugPrint(
+        '[ai-edit] existing=${existing.length}ch '
+        'instruction=${instruction.length}ch action=${outcome.action.name} '
+        'conf=${outcome.confidence} result=${outcome.result.length}ch',
+      );
+    }
     return outcome;
-  }
-
-  static String _truncateForLog(String value, {int max = 120}) {
-    if (value.length <= max) return value;
-    return '${value.substring(0, max)}…(${value.length}ch)';
   }
 
   /// Replaces the composer content with the final text. Never sends the
   /// message and never grabs focus — an applied edit is for review, not
   /// for firing.
-  Future<bool> _applyAiEdit(String text) => _evaluateVoiceScript(
-    buildInsertScript(
-      text: text,
-      replace: true,
-      keepFocus: false,
-      composerSelector: _composerSelector,
-      editorHandlesInput: _editorHandlesInput,
-    ),
-  );
+  Future<bool> _applyAiEdit(Server server, String text) =>
+      _insertOn(server, _insertScript(server, text, replace: true));
 
   Future<AiEditPopupResult> _showAiEditPopup(AiEditPreview preview) async {
     if (!mounted) return const AiEditCancel();
@@ -1046,7 +1183,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// The press/release click, at the configured volume.
   void _playClick() {
-    NativeSpeechService().playClick(_pttSoundVolume / 100.0);
+    _speechService.playClick(_pttSoundVolume / 100.0);
   }
 
   // ---- VPN -----------------------------------------------------------------
@@ -1057,6 +1194,9 @@ class _HomeScreenState extends State<HomeScreen>
     // Auto-connect on launch only when the VPN is enabled; the server
     // pages then wait (see _vpnPauseServerLoading) until the tunnel is up.
     if (!await widget.settingsStore.loadVpnEnabled()) return;
+    // Up already: the VPN's service goes on when codeview's screen is
+    // closed. Dialing again would only cut it.
+    if (!mounted || _vpn.isConnected) return;
     _connectConfiguredVpn();
   }
 
@@ -1071,6 +1211,11 @@ class _HomeScreenState extends State<HomeScreen>
     final username = await store.loadVpnUsername();
     final password = await store.loadVpnPassword();
     if (!mounted) return;
+    // A profile imported in Settings: from here on the pages wait for its
+    // tunnel (they must not run without it, see lib/vpn/stuck_pages.dart).
+    if (config != _vpnConfig) setState(() => _vpnConfig = config);
+    _vpnReconnectTimer?.cancel();
+    _vpnReconnectTimer = null;
     _vpnConnectTimer?.cancel();
     _vpnConnectTimer = Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
     _vpn.connect(
@@ -1142,10 +1287,23 @@ class _HomeScreenState extends State<HomeScreen>
   /// App-level connect timeout: engines that hang in 'connecting' would
   /// otherwise block the server pages forever.
   static const Duration _vpnConnectTimeout = Duration(seconds: 45);
+
+  /// How long the engine may mend a break by itself ([_onVpnMendLimit]).
+  static const Duration _vpnMendLimit = Duration(minutes: 2);
   Timer? _vpnConnectTimer;
 
-  /// Backoff for auto-reconnect (seconds), one entry per attempt.
-  static const List<int> _vpnRetryDelaysSeconds = [1, 2, 5, 15, 30];
+  /// How long after a mended break the pages are looked at: one that was
+  /// loading comes by itself then, or not ([ServerWebViewState.vpnMended]).
+  static const Duration _vpnMendedDelay = Duration(seconds: 1);
+  Timer? _vpnMendedTimer;
+
+  /// That time is over, in the background: dial when codeview is back.
+  bool _mendOverdue = false;
+
+  /// Backoff for auto-reconnect (seconds), one entry per attempt; the last
+  /// one repeats. It never gives up: a PC or router that was off for an
+  /// hour must not need the user to switch the VPN off and on.
+  static const List<int> _vpnRetryDelaysSeconds = [1, 2, 5, 15, 30, 60];
 
   /// True while a reconnect is scheduled — shown as 'Reconnecting…'.
   bool get _vpnReconnecting => _vpnReconnectTimer != null;
@@ -1166,22 +1324,37 @@ class _HomeScreenState extends State<HomeScreen>
       _awaitingTunnelDown = false;
       _tunnelDownFallback?.cancel();
     }
-    final connected = _vpn.state == VpnConnectionState.connected;
+    // The engine mends a short break by itself, and the tunnel keeps what
+    // the pages send: they stay as they are. Not yet shown, they wait.
+    final up = _vpn.isConnected || (_vpn.tunnelUp && _vpnLoadReady);
     if (_vpn.state == VpnConnectionState.error) _vpnConnectFailed = true;
-    if (!connected) _stuckCheckTimer?.cancel();
-    if (connected && !_lastVpnConnected) {
+    if (_vpn.state == VpnConnectionState.connecting) {
+      // An attempt runs: a planned one would cut it.
+      _vpnReconnectTimer?.cancel();
+      _vpnReconnectTimer = null;
+      if (_vpn.reconnecting) {
+        _vpnConnectTimer ??= Timer(_vpnMendLimit, _onVpnMendLimit);
+      }
+    } else {
+      // The attempt is over: its timeout must not replace the reason.
+      _vpnConnectTimer?.cancel();
+      _vpnConnectTimer = null;
+    }
+    if (_vpn.isConnected) _mendOverdue = false;
+    if (!up) _stuckCheckTimer?.cancel();
+    if (!_vpn.isConnected) _vpnMendedTimer?.cancel();
+    if (up != _lastTunnelUp) {
+      if (up) _noteDirectPages();
+      _newPages(_servers);
+    }
+    if (up && !_lastTunnelUp) {
       _vpnConnectFailed = false;
       _vpnReconnectAttempts = 0;
       _vpnReconnectTimer?.cancel();
       _vpnReconnectTimer = null;
       _vpnConnectTimer?.cancel();
       _vpnConnectTimer = null;
-      // Tunnel up: flash the status pill for 3 seconds, then hide it.
-      _vpnHintTimer?.cancel();
-      _vpnConnectedHint = true;
-      _vpnHintTimer = Timer(const Duration(seconds: 3), () {
-        if (mounted) setState(() => _vpnConnectedHint = false);
-      });
+      _flashConnected();
       // Hold the pages for the configured delay so the network settles,
       // then reveal (and reload) the servers.
       _vpnLoadTimer?.cancel();
@@ -1194,7 +1367,18 @@ class _HomeScreenState extends State<HomeScreen>
           _releasePagesAfterConnect,
         );
       }
-    } else if (!connected) {
+    } else if (up) {
+      if (_vpn.isConnected && !_lastVpnConnected) {
+        _flashConnected();
+        _vpnMendedTimer?.cancel();
+        _vpnMendedTimer = Timer(_vpnMendedDelay, () {
+          for (final server in _servers) {
+            _pageOf(server)?.vpnMended();
+            _terminalOf(server)?.vpnMended();
+          }
+        });
+      }
+    } else {
       // Left the connected state (drop/interruption/failure) — the pill
       // returns and the reconnect cycle may start.
       _vpnHintTimer?.cancel();
@@ -1203,10 +1387,25 @@ class _HomeScreenState extends State<HomeScreen>
       _vpnLoadReady = false;
       _scheduleVpnReconnect();
     }
-    _lastVpnConnected = connected;
+    _lastTunnelUp = up;
+    _lastVpnConnected = _vpn.isConnected;
     _syncDirectProbing();
+    _syncPreload();
     // The body swaps between the webviews and the VPN-waiting view.
     if (mounted) setState(() {});
+  }
+
+  /// Connected: the status pill shows it for 3 seconds, then hides.
+  void _flashConnected() {
+    final app = WidgetsBinding.instance.lifecycleState;
+    if (app == null || app == AppLifecycleState.resumed) {
+      askForNotifications(widget.settingsStore);
+    }
+    _vpnHintTimer?.cancel();
+    _vpnConnectedHint = true;
+    _vpnHintTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _vpnConnectedHint = false);
+    });
   }
 
   /// The tunnel is up and settled: the pages are created (they were held
@@ -1218,6 +1417,7 @@ class _HomeScreenState extends State<HomeScreen>
       _vpnLoadReady = true;
       _vpnFirstLoadDone = true;
     });
+    _syncPreload();
     _stuckCheckTimer?.cancel();
     if (_stuckPages.mayBeStuck) {
       _stuckCheckTimer = Timer(_stuckCheckDelay, _checkStuckPages);
@@ -1232,16 +1432,20 @@ class _HomeScreenState extends State<HomeScreen>
   bool get _directOnly =>
       _vpnProfileConfigured &&
       !_vpnPauseServerLoading &&
-      !(_vpnEnabled && _vpn.state == VpnConnectionState.connected);
+      !(_vpnEnabled && _vpn.tunnelUp);
 
   /// No tunnel to pass through: a direct check now tells the truth.
-  bool get _tunnelGone =>
-      !_awaitingTunnelDown && _vpn.state != VpnConnectionState.connected;
+  bool get _tunnelGone => !_awaitingTunnelDown && !_vpn.tunnelUp;
 
   /// Starts or stops the direct checks to match [_directOnly].
   void _syncDirectProbing() {
     if (!_directOnly) _direct.clear();
-    final want = _loaded && _settingsLoaded && _directOnly && _tunnelGone;
+    final want =
+        _loaded &&
+        _settingsLoaded &&
+        _directOnly &&
+        _tunnelGone &&
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.paused;
     if (!want) {
       _directProbeTimer?.cancel();
       _directProbeTimer = null;
@@ -1265,7 +1469,7 @@ class _HomeScreenState extends State<HomeScreen>
         for (final server in _servers)
           if (_direct[server.id] != true)
             () async {
-              final url = Uri.tryParse(server.url);
+              final url = Uri.tryParse(_urlOf(server));
               // Not a network address: nothing to check, just show it.
               if (url == null || url.host.isEmpty) return (server.id, true);
               return (server.id, await probe(url));
@@ -1288,10 +1492,14 @@ class _HomeScreenState extends State<HomeScreen>
   /// The tunnel dropped under live pages (not switched off: then the pages
   /// go first): their requests may now be stuck, see [_checkStuckPages].
   void _notePagesWithoutTunnel() {
-    if (_vpnEnabled &&
-        _lastVpnConnected &&
-        _vpnLoadReady &&
-        _vpn.state != VpnConnectionState.connected) {
+    if (_vpnEnabled && _lastTunnelUp && _vpnLoadReady && !_vpn.tunnelUp) {
+      _stuckPages.pagesRanWithoutTunnel();
+    }
+  }
+
+  /// The same for pages that ran directly until now.
+  void _noteDirectPages() {
+    if (_servers.any((s) => _live.contains(s.id) && _direct[s.id] == true)) {
       _stuckPages.pagesRanWithoutTunnel();
     }
   }
@@ -1305,12 +1513,13 @@ class _HomeScreenState extends State<HomeScreen>
     if (_vpn.state != VpnConnectionState.connected) return;
     final pages = <PageLoadStatus>[];
     for (final server in _servers) {
-      final url = Uri.tryParse(server.url);
+      final url = Uri.tryParse(_urlOf(server));
       if (url == null || url.host.isEmpty) continue;
-      final state = _webViewKeys['${server.id}|${server.url}|${server.pcMode}']
-          ?.currentState;
       final waiting =
-          widget.pageWaiting?.call(server) ?? state?.waitingForServer ?? false;
+          widget.pageWaiting?.call(server) ??
+          _pageOf(server)?.waitingForServer ??
+          _terminalOf(server)?.waitingForServer ??
+          false;
       pages.add(PageLoadStatus(url: url, waiting: waiting));
     }
     final lastRestart = await widget.settingsStore.loadStuckRestartAt();
@@ -1336,19 +1545,23 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// Schedules a backoff re-dial after an engine/network-caused drop.
   /// No-ops for deliberate user disconnects, when the VPN is disabled,
-  /// without a profile, or once the retry budget is spent.
+  /// without a profile, or when only the user can help (a refused password
+  /// or permission: dialing on would lock the login or ask again).
   void _scheduleVpnReconnect() {
     if (!_vpnEnabled || !_vpnProfileConfigured) return;
-    if (_vpn.userDisconnected) return;
+    if (_vpn.userDisconnected || _vpn.failure != null) return;
     // An attempt is already running (or tearing down) — the state change
     // when it lands will re-trigger scheduling if needed.
     if (_vpn.state == VpnConnectionState.connecting ||
         _vpn.state == VpnConnectionState.disconnecting) {
       return;
     }
-    if (_vpnReconnectAttempts >= _vpnRetryDelaysSeconds.length) return;
     _vpnReconnectTimer?.cancel();
-    final delay = _vpnRetryDelaysSeconds[_vpnReconnectAttempts];
+    final delay =
+        _vpnRetryDelaysSeconds[math.min(
+          _vpnReconnectAttempts,
+          _vpnRetryDelaysSeconds.length - 1,
+        )];
     _vpnReconnectTimer = Timer(Duration(seconds: delay), () {
       if (!mounted) return;
       _vpnReconnectTimer = null;
@@ -1358,12 +1571,59 @@ class _HomeScreenState extends State<HomeScreen>
     if (mounted) setState(() {});
   }
 
+  /// Back in codeview: a VPN that dropped meanwhile is dialed now, not when
+  /// its next try is due (Android often refuses to start a VPN from the
+  /// background, so the tries made there may all have failed).
+  void _redialAfterResume() {
+    if (!_vpnEnabled || !_vpnProfileConfigured) return;
+    if (_vpn.userDisconnected || _vpn.failure != null) return;
+    if (_mendOverdue) {
+      _mendOverdue = false;
+      _vpnConnectTimer?.cancel();
+      _onVpnMendLimit();
+      return;
+    }
+    if (_vpn.state != VpnConnectionState.disconnected &&
+        _vpn.state != VpnConnectionState.error) {
+      return;
+    }
+    _vpnReconnectAttempts = 0;
+    _connectConfiguredVpn();
+  }
+
   void _onVpnConnectTimeout() {
     if (!mounted) return;
     _vpnConnectTimer = null;
-    if (_vpn.state == VpnConnectionState.connected) return;
+    if (_vpn.state != VpnConnectionState.connecting) return;
+    // Android's "allow this VPN?" question is open: the user decides how
+    // long that takes.
+    if (_vpn.waitingForPermission) {
+      _vpnConnectTimer = Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
+      return;
+    }
     // Sets the error state; _onVpnChanged then starts the retry cycle.
     _vpn.abortConnect(reason: 'Connection timed out.');
+  }
+
+  /// The engine could not mend the break so far. It goes on with the
+  /// server's address it once looked up; a new session looks it up again
+  /// (it changes at home connections). But the pages go with the tunnel, so
+  /// not while the phone has no network, and not from the background, where
+  /// Android often refuses to start a VPN: then once codeview is back.
+  Future<void> _onVpnMendLimit() async {
+    _vpnConnectTimer = null;
+    final app = WidgetsBinding.instance.lifecycleState;
+    if (app != null && app != AppLifecycleState.resumed) {
+      _mendOverdue = true;
+      return;
+    }
+    final dial = await _vpn.isOnline();
+    if (!mounted || !_vpn.reconnecting || _vpnConnectTimer != null) return;
+    if (dial) {
+      _connectConfiguredVpn();
+    } else {
+      _vpnConnectTimer = Timer(_vpnMendLimit, _onVpnMendLimit);
+    }
   }
 
   /// The status pill only shows while the VPN is connecting (or during
@@ -1380,10 +1640,38 @@ class _HomeScreenState extends State<HomeScreen>
     };
   }
 
+  /// A tap on the VPN pill: says what is wrong and does what helps.
+  void _onVpnPillTap() {
+    switch (_vpn.state) {
+      case VpnConnectionState.connected:
+        _showSnack('The VPN is connected.');
+      case VpnConnectionState.connecting when _vpn.reconnecting:
+        _showSnack('Connecting the VPN again…');
+        _connectConfiguredVpn();
+      case VpnConnectionState.connecting || VpnConnectionState.disconnecting:
+        _showSnack('VPN: ${_vpnStateLabel.toLowerCase()}');
+      case _ when _vpn.failure == VpnFailure.credentials:
+        _showSnack(_vpn.error ?? 'The VPN refused the login.');
+        _openSettings(tab: SettingsTab.vpn);
+      case VpnConnectionState.error || VpnConnectionState.disconnected:
+        final reason = _vpn.error;
+        _showSnack(
+          reason == null
+              ? 'Connecting the VPN again…'
+              : '$reason Connecting again…',
+        );
+        _vpnReconnectAttempts = 0;
+        _connectConfiguredVpn();
+    }
+  }
+
   /// Master switch in the drawer: enabling connects now (when a profile
   /// exists), disabling disconnects and lets servers load normally.
   void _onVpnEnabledChanged(bool enabled) {
-    if (enabled) _vpnConnectFailed = false;
+    if (enabled) {
+      _vpnConnectFailed = false;
+      _noteDirectPages();
+    }
     _vpnReconnectTimer?.cancel();
     _vpnReconnectTimer = null;
     _vpnConnectTimer?.cancel();
@@ -1395,7 +1683,10 @@ class _HomeScreenState extends State<HomeScreen>
     // all give way (their webviews end) in this frame — BEFORE the tunnel
     // goes, leaving nothing to retry over the other network.
     _awaitingTunnelDown = !enabled;
-    setState(() => _vpnEnabled = enabled);
+    setState(() {
+      _vpnEnabled = enabled;
+      _onlyShownPage();
+    });
     widget.settingsStore.setVpnEnabled(enabled);
     if (enabled) {
       _connectConfiguredVpn();
@@ -1409,7 +1700,14 @@ class _HomeScreenState extends State<HomeScreen>
   /// webviews are destroyed; the direct checks start when the tunnel is
   /// gone (the engine says so, or [_tunnelDownFallbackDelay] later).
   Future<void> _disconnectAfterPagesGone() async {
-    await WidgetsBinding.instance.endOfFrame;
+    // In the background (Disconnect in the notification) a frame comes only
+    // when forced; the VPN ends also without one.
+    final binding = WidgetsBinding.instance;
+    if (!binding.framesEnabled) binding.scheduleForcedFrame();
+    await binding.endOfFrame.timeout(
+      const Duration(seconds: 1),
+      onTimeout: () {},
+    );
     await Future<void>.delayed(const Duration(milliseconds: 300));
     if (!mounted || _vpnEnabled) return; // switched back on meanwhile
     _vpn.disconnect();
@@ -1450,7 +1748,8 @@ class _HomeScreenState extends State<HomeScreen>
   /// System-back behavior (browser-style):
   ///
   /// 1. The active webview has history -> go back inside the page.
-  /// 2. Otherwise the FIRST back shows a hint; a SECOND back within two
+  /// 2. A tab without history closes and leads back to where it was opened.
+  /// 3. Otherwise the FIRST back shows a hint; a SECOND back within two
   ///    seconds exits the app.
   ///
   /// The drawer (local history) and pushed routes (Settings) are popped by
@@ -1463,14 +1762,16 @@ class _HomeScreenState extends State<HomeScreen>
       scaffold.closeDrawer();
       return;
     }
-    if (_servers.isNotEmpty && _activeIndex < _servers.length) {
-      final server = _servers[_activeIndex];
-      final key = _webViewKeys['${server.id}|${server.url}|${server.pcMode}'];
-      final webview = key?.currentState;
-      if (webview != null && await webview.canGoBack()) {
-        await webview.goBack();
-        return;
-      }
+    final webview = _pageOf(_activeServer);
+    if (webview != null && await webview.canGoBack()) {
+      await webview.goBack();
+      return;
+    }
+    if (!mounted) return;
+    final shown = _activeServer;
+    if (shown != null && _openers.containsKey(shown.id)) {
+      await _closeTab(shown);
+      return;
     }
     final now = DateTime.now();
     if (_lastBackPress != null &&
@@ -1479,183 +1780,353 @@ class _HomeScreenState extends State<HomeScreen>
       return;
     }
     _lastBackPress = now;
-    if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(const SnackBar(content: Text('Press back again to exit')));
+    _showSnack('Press back again to exit');
   }
 
   // ---- Browser (temporary tabs + bookmarks) ------------------------------
 
-  ServerWebViewState? get _activeWebView {
-    if (_servers.isEmpty || _activeIndex >= _servers.length) return null;
-    final server = _servers[_activeIndex];
-    return _webViewKeys['${server.id}|${server.url}|${server.pcMode}']
-        ?.currentState;
-  }
+  void _webviewBack() => _pageOf(_activeServer)?.goBack();
 
-  void _webviewBack() => _activeWebView?.goBack();
+  void _webviewForward() => _pageOf(_activeServer)?.goForward();
 
-  void _webviewForward() => _activeWebView?.goForward();
-
-  void _showSnack(String message) {
+  /// Shown above everything, the open menu included (see [build]), and
+  /// above the keyboard.
+  void _showSnack(String message, {SnackBarAction? action}) {
     if (!mounted) return;
+    final mq = MediaQuery.of(context);
+    // Above the open menu's bottom buttons, which it must not cover.
+    final menuOpen = _scaffoldKey.currentState?.isDrawerOpen ?? false;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(message)));
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(
+            16,
+            0,
+            16,
+            (menuOpen ? 72 : 16) + mq.viewInsets.bottom,
+          ),
+          content: Text(message),
+          action: action,
+          persist: false,
+        ),
+      );
   }
 
-  /// Opens [raw] as a temporary tab (a closeable, persistent web page).
+  /// A link that is not a web address (`mailto:`, …). Another app opens it
+  /// only when the user says so: a page alone must not leave codeview.
+  void _openForeignLink(Uri link) {
+    final question = otherAppQuestion(link);
+    if (question == null) {
+      _showSnack('codeview cannot open "${link.scheme}:" links.');
+      return;
+    }
+    _showSnack(
+      question,
+      action: SnackBarAction(
+        label: 'Open',
+        onPressed: () async {
+          if (await openInOtherApp(link)) return;
+          _showSnack('No app on this phone opens this link.');
+        },
+      ),
+    );
+  }
+
+  /// A server was chosen in the launcher while codeview runs.
+  void _openFromLauncher(String id) {
+    if (!mounted) return;
+    if (!_loaded) {
+      _launchedWith = id;
+      return;
+    }
+    // Whatever is open above the pages is in the way.
+    Navigator.of(context).popUntil((route) => route.isFirst);
+    _scaffoldKey.currentState?.closeDrawer();
+    final index = _servers.indexWhere((s) => s.id == id);
+    if (index < 0) {
+      _showSnack('That server is not in codeview any more.');
+      return;
+    }
+    _goTo(index);
+  }
+
+  /// Opens [raw] on the page of the server it belongs to, else in a tab (a
+  /// closeable page that stays until it is closed). An address that is open
+  /// in a tab already is shown there.
   Future<void> _openUrl(String raw) async {
     final url = normalizeUrl(raw);
     if (url == null) {
       _showSnack('Enter a valid URL, e.g. http://192.168.1.10:8080');
       return;
     }
-    setState(() {
-      _servers = [
-        ..._servers,
-        Server(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
-          name: displayNameForUrl(url),
-          url: url,
-          type: ServerType.web,
-          temporary: true,
-        ),
-      ];
-      _activeIndex = _servers.length - 1;
-    });
-    _syncControlsZoom();
+    final uri = Uri.parse(url);
+    final home = serverForUrl(_servers, uri, preferId: _activeServerId);
+    if (home != null) {
+      _openOnServer(home, uri);
+      return;
+    }
+    final open = _servers.indexWhere((s) => s.temporary && s.url == url);
+    if (open >= 0) {
+      _goTo(open);
+      return;
+    }
+    final tab = Server(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      name: displayNameForUrl(url),
+      url: url,
+      type: ServerType.web,
+      temporary: true,
+    );
+    final from = _activeServerId;
+    if (from != null) _openers[tab.id] = from;
+    _setServers([..._servers, tab], show: tab.id);
     await _persist();
   }
 
-  Future<void> _closeTemporary(Server server) async {
-    setState(() {
-      _servers = _servers.where((s) => s.id != server.id).toList();
-      if (_activeIndex >= _servers.length) {
-        _activeIndex = math.max(0, _servers.length - 1);
-      }
-    });
-    _syncControlsZoom();
+  /// [uri] belongs to [server]: goes to its page, and there to [uri]. Just
+  /// the server's address leaves a page behind it where it is.
+  void _openOnServer(Server server, Uri uri) {
+    if (server.type == ServerType.dsh && parseDshLoginLink('$uri') != null) {
+      setState(() => _signInLinks[server.id] = DshLink(uri));
+    } else if (server.id == _activeServerId || !isServerAddress(server, uri)) {
+      final page = _pageOf(server);
+      page == null ? _startUrls[server.id] = uri : page.open(uri);
+    }
+    _goTo(_servers.indexWhere((s) => s.id == server.id));
+  }
+
+  /// Closes a tab; when it was the shown page, back to where it was opened.
+  Future<void> _closeTab(Server tab) async {
+    final at = _servers.indexWhere((s) => s.id == tab.id);
+    if (at < 0) return;
+    final shown = _activeServerId == tab.id;
+    final opener = _openers[tab.id];
+    _setServers([
+      for (final s in _servers)
+        if (s.id != tab.id) s,
+    ], show: shown ? opener : null);
+    _showSnack(
+      'Tab closed',
+      action: SnackBarAction(
+        label: 'Undo',
+        onPressed: () {
+          if (!mounted || _serverById(tab.id) != null) return;
+          if (opener != null) _openers[tab.id] = opener;
+          _setServers(
+            [..._servers]..insert(math.min(at, _servers.length), tab),
+            show: shown ? tab.id : null,
+          );
+          _persist();
+        },
+      ),
+    );
     await _persist();
   }
 
   Future<void> _showBookmarks() async {
-    final bookmarks = await widget.bookmarksStore.load();
+    var unreadable = 0;
+    final bookmarks = await widget.bookmarksStore.load(
+      onUnreadable: (n) => unreadable = n,
+    );
+    final server = _activeServer;
+    final current = server == null || server.type == ServerType.terminal
+        ? null
+        : await _pageOf(server)?.bookmark() ??
+              Bookmark(name: displayNameForUrl(server.url), url: server.url);
     if (!mounted) return;
-    showModalBottomSheet<void>(
+    if (unreadable > 0) {
+      _showSnack('Some bookmarks could not be read. A copy is kept.');
+    }
+    await showModalBottomSheet<void>(
       context: context,
-      builder: (context) => _BookmarksSheet(
+      builder: (sheet) => BookmarksSheet(
         bookmarks: bookmarks,
-        currentUrl: _servers.isEmpty ? null : _servers[_activeIndex].url,
+        current: current,
         store: widget.bookmarksStore,
         onOpen: (url) {
-          Navigator.of(context).pop();
-          _openUrl(url);
+          Navigator.of(sheet).pop();
+          _openFromMenu(url);
         },
-        onBookmarkCurrent: () async {
-          final server = _servers[_activeIndex];
-          final updated = [
-            ...bookmarks.where((b) => b.url != server.url),
-            Bookmark(name: displayNameForUrl(server.url), url: server.url),
-          ];
-          await widget.bookmarksStore.save(updated);
-          if (!context.mounted) return;
-          Navigator.of(context).pop();
-          _showSnack('Bookmarked ${displayNameForUrl(server.url)}');
+        onBookmarked: (bookmark) {
+          Navigator.of(sheet).pop();
+          _showSnack('Bookmarked ${bookmark.name}');
         },
       ),
     );
   }
 
-  /// Drawer width (Flutter's default); the header-in-the-band check needs
-  /// it.
-  static const double _drawerWidth = 304;
+  /// An address chosen in the menu, which has done its work then.
+  void _openFromMenu(String url) {
+    setState(() => _browserOpen = false);
+    _closeDrawer();
+    _openUrl(url);
+  }
 
-  /// The left menu, laid out so the server list gets the room:
+  // ---- The server list in the menu ---------------------------------------
+
+  /// Asks the servers now and every 10 s while the menu is open.
+  void _askWhoAnswers(bool menuOpen) {
+    _answeringTimer?.cancel();
+    _answeringTimer = null;
+    if (!menuOpen) return;
+    _askServers();
+    _answeringTimer = Timer.periodic(
+      const Duration(seconds: 10),
+      (_) => _askServers(),
+    );
+  }
+
+  Future<void> _askServers() async {
+    // On the way to the tunnel nothing answers, which says nothing.
+    if (_vpnPauseServerLoading) {
+      if (_answering.isNotEmpty) setState(_answering.clear);
+      return;
+    }
+    final probe = widget.serverProbe ?? probeServer;
+    await Future.wait([
+      for (final server in _servers)
+        // Of a terminal GoProxy would answer, which says nothing about the PC.
+        if (!server.temporary && server.type != ServerType.terminal)
+          () async {
+            final url = Uri.tryParse(server.url);
+            if (url == null || url.host.isEmpty) return;
+            final answers = await probe(url);
+            if (!mounted || _answering[server.id] == answers) return;
+            setState(() => _answering[server.id] = answers);
+          }(),
+    ]);
+  }
+
+  void _moveServer(int from, int to) {
+    final servers = _savedServers;
+    servers.insert(to, servers.removeAt(from));
+    // Browser pages keep their places between them.
+    var next = 0;
+    _setServers([for (final s in _servers) s.temporary ? s : servers[next++]]);
+    _persist();
+  }
+
+  List<Server> get _savedServers => [
+    for (final s in _servers)
+      if (!s.temporary) s,
+  ];
+
+  /// The left menu:
   ///
-  /// - **Header** ("Servers" + add) inside the top band the camera cutout
-  ///   reserves (the app is immersive, so it is otherwise empty), unless
-  ///   the camera hole sits over the title or the button: then below it.
-  /// - **Servers**: one line each (name · address); Edit / Copy address /
-  ///   Delete in a ⋮ menu (or a long-press); temporary tabs close with ✕.
+  /// - **Top**: the browser: its address field and the pages open in it.
+  /// - **Bottom**, near the thumb: the servers under their title, from the
+  ///   bottom up (the first one is the lowest), in tall rows; Edit / Copy
+  ///   address / Delete in a ⋮ menu (or a long-press).
   /// - **Page tools** for the current server (reload, PC mode, zoom).
   /// - **One strip**: VPN switch, GoProxy, Browser, Settings.
   Widget _buildDrawer(BuildContext context) {
-    final mq = MediaQuery.of(context);
-    final band = mq.padding.top;
-    final inBand = band >= 28 && !_cutoutOverHeader(mq, band);
+    final servers = _savedServers;
+    final pages = [
+      for (final s in _servers)
+        if (s.temporary) s,
+    ];
     return SafeArea(
-      top: false,
       child: Column(
         children: [
-          SizedBox(height: inBand ? 0 : band),
-          SizedBox(
-            height: inBand ? band : 48,
-            child: Row(
-              children: [
-                const SizedBox(width: 20),
-                Text('Servers', style: Theme.of(context).textTheme.titleMedium),
-                const Spacer(),
-                IconButton(
-                  icon: const Icon(Icons.add),
-                  tooltip: 'Add server',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _addServer,
-                ),
-                const SizedBox(width: 4),
-              ],
-            ),
-          ),
           // The browser panel: back/forward, bookmarks and a URL field
           // (auto-focused so typing can start right away). Near the TOP so
           // the keyboard never covers it.
-          if (_browserOpen) ...[
-            const Divider(height: 1),
-            _BrowserBar(
-              autofocus: true,
-              enabled: _servers.isNotEmpty,
-              onBack: _webviewBack,
-              onForward: _webviewForward,
-              onBookmarks: _showBookmarks,
-              onOpenUrl: (url) {
-                _openUrl(url);
-                setState(() => _browserOpen = false);
-                _scaffoldKey.currentState?.closeDrawer();
-              },
-            ),
-          ],
-          const Divider(height: 1),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: !_browserOpen
+                ? const SizedBox(width: double.infinity)
+                : Column(
+                    children: [
+                      BrowserBar(
+                        autofocus: true,
+                        hasPage: _servers.isNotEmpty,
+                        onBack: _webviewBack,
+                        onForward: _webviewForward,
+                        onBookmarks: _showBookmarks,
+                        onOpenUrl: _openFromMenu,
+                      ),
+                      const Divider(height: 1),
+                    ],
+                  ),
+          ),
           Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              itemCount: _servers.length,
-              itemBuilder: (context, index) {
-                final server = _servers[index];
-                return _ServerRow(
-                  key: Key('server-row-${server.id}'),
-                  server: server,
-                  selected: index == _activeIndex,
-                  onTap: () {
-                    Navigator.of(context).pop();
-                    _animatedSwitchTo(index);
-                  },
-                  onClose: () => _closeTemporary(server),
-                  onEdit: () => _editServer(server),
-                  onDelete: () => _deleteServer(server),
-                );
-              },
+            child: LayoutBuilder(
+              builder: (context, room) => Column(
+                children: [
+                  if (pages.isNotEmpty) ...[
+                    _drawerTitle(context, 'Browser pages'),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: _pagesHeight(room.maxHeight, servers.length),
+                      ),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.only(bottom: 4),
+                        children: [for (final s in pages) _drawerRow(s)],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                  ],
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        _drawerTitle(
+                          context,
+                          'Servers',
+                          action: _reordering
+                              ? TextButton(
+                                  key: const Key('reorder-done'),
+                                  onPressed: () =>
+                                      setState(() => _reordering = false),
+                                  child: const Text('Done'),
+                                )
+                              : IconButton(
+                                  icon: const Icon(Icons.add),
+                                  tooltip: 'Add server',
+                                  onPressed: _addServer,
+                                ),
+                        ),
+                        Flexible(
+                          child: ReorderableListView.builder(
+                            shrinkWrap: true,
+                            reverse: true,
+                            buildDefaultDragHandles: false,
+                            onReorderItem: _moveServer,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            itemCount: servers.length,
+                            itemBuilder: (context, index) => _drawerRow(
+                              servers[index],
+                              handle: !_reordering
+                                  ? null
+                                  : _reorderHandle(servers[index], index),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           const Divider(height: 1),
           // Page tools for the current server: reload, PC mode, zoom.
           _WebControlsBar(
             controls: _controls,
-            pcMode: _servers.isEmpty ? false : _servers[_activeIndex].pcMode,
+            pcMode: _activeServer?.pcMode ?? false,
             enabled: _servers.isNotEmpty,
-            onPcModeChanged: _togglePcMode,
+            onPcModeChanged: _activeServer?.type == ServerType.terminal
+                ? null
+                : _togglePcMode,
           ),
           _DrawerStrip(
+            vpnConfigured: _vpnProfileConfigured,
+            onVpnAdd: () => _openSettings(tab: SettingsTab.vpn),
             vpnEnabled: _vpnEnabled,
             vpnState: _vpnEnabled ? _vpnStateLabel : 'Off',
             onVpnChanged: _onVpnEnabledChanged,
@@ -1663,27 +2134,75 @@ class _HomeScreenState extends State<HomeScreen>
             onGoProxy: _openGoProxy,
             browserOpen: _browserOpen,
             onBrowser: () => setState(() => _browserOpen = !_browserOpen),
-            onSettings: _openSettings,
+            dictations: _speech.recent,
+            onDictations: _voiceButtonVisible ? _openRecentDictations : null,
+            onSettings: () => _openSettings(),
           ),
         ],
       ),
     );
   }
 
-  /// A camera cutout over the header's title or its add button (in the
-  /// drawer's top band).
-  static bool _cutoutOverHeader(MediaQueryData mq, double band) {
-    const title = Rect.fromLTWH(0, 0, 140, 1);
-    const add = Rect.fromLTWH(_drawerWidth - 56, 0, 56, 1);
-    for (final f in mq.displayFeatures) {
-      if (f.type != DisplayFeatureType.cutout) continue;
-      final hole = f.bounds;
-      if (hole.top >= band) continue;
-      final span = Rect.fromLTRB(hole.left, 0, hole.right, 1);
-      if (span.overlaps(title) || span.overlaps(add)) return true;
-    }
-    return false;
+  /// What the browser pages may take of the menu's [room]: what [servers]
+  /// rows leave, one page at least and about a third at most.
+  static double _pagesHeight(double room, int servers) {
+    const titles = 2 * 48.0;
+    const serverRow = 76.0;
+    const pageRow = 56.0;
+    final left = room - titles - servers * serverRow - 12;
+    return math.min(math.max(left, pageRow), room * 0.35);
   }
+
+  Widget _drawerTitle(BuildContext context, String title, {Widget? action}) =>
+      SizedBox(
+        height: 48,
+        child: Row(
+          children: [
+            const SizedBox(width: 20),
+            Expanded(
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            ?action,
+            const SizedBox(width: 8),
+          ],
+        ),
+      );
+
+  Widget _drawerRow(Server server, {Widget? handle}) => _ServerRow(
+    key: Key('server-row-${server.id}'),
+    server: server,
+    selected: server.id == _activeServerId,
+    answers: _answering[server.id],
+    handle: handle,
+    onReorder: () => setState(() => _reordering = true),
+    onTap: () {
+      _closeDrawer();
+      _goTo(_servers.indexWhere((s) => s.id == server.id));
+    },
+    onClose: () => _closeTab(server),
+    onCopy: () {
+      Clipboard.setData(ClipboardData(text: server.url));
+      _showSnack('Address copied');
+    },
+    onEdit: () => _editServer(server),
+    onDelete: () => _deleteServer(server),
+  );
+
+  Widget _reorderHandle(Server server, int index) =>
+      ReorderableDragStartListener(
+        key: Key('server-handle-${server.id}'),
+        index: index,
+        child: Semantics(
+          label: 'Move ${server.name}',
+          child: const Padding(
+            padding: EdgeInsets.all(12),
+            child: Icon(Icons.drag_handle),
+          ),
+        ),
+      );
 
   /// DSH answered "sign in" for [server]: get a login link from GoProxy.
   /// When the PC's address changed, the server follows it first (DSH's
@@ -1698,16 +2217,11 @@ class _HomeScreenState extends State<HomeScreen>
       case DshSignInLoad(:final link, :final serverUrl):
         final current = _servers.where((s) => s.id == server.id).firstOrNull;
         if (current == null) return null;
-        setState(() {
-          if (serverUrl != current.url) {
-            _servers = [
-              for (final s in _servers)
-                if (s.id == server.id) s.copyWith(url: serverUrl) else s,
-            ];
-          }
-          _signInLinks[server.id] = DshLink(link);
-        });
-        if (serverUrl != current.url) await _persist();
+        setState(() => _signInLinks[server.id] = DshLink(link));
+        if (serverUrl != current.url) {
+          _updateServer(server.id, (s) => s.copyWith(url: serverUrl));
+          await _persist();
+        }
         return null;
     }
   }
@@ -1721,7 +2235,11 @@ class _HomeScreenState extends State<HomeScreen>
           controller: _goProxy,
           onOpenPc: (machine) => _openGoProxyPc(routeContext, machine),
           onOpenDsh: (machine) => _openGoProxyDsh(routeContext, machine),
-          onImportPcs: () => _importGoProxyPcsInteractive(routeContext),
+          onImportPcs: () async =>
+              (await _chooseGoProxyImport(routeContext))?.summary,
+          onRefreshPc: (machine) => _refreshGoProxyPc(routeContext, machine),
+          onTerminalAsServer: (machine, shell) =>
+              _showTerminalAsServer(routeContext, machine, shell),
           onOpenWebUi: () {
             Navigator.of(routeContext).popUntil((r) => r.isFirst);
             _openUrl(_goProxy.connection.adminUrl);
@@ -1735,45 +2253,132 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  /// Merges GoProxy's Remote PCs into the servers (web [session] needed
-  /// to read the web UI passwords) and persists the result.
-  Future<PcImportPlan> _applyGoProxyImport(
-    GoProxyClient session,
-    String? adminPassword,
-  ) async {
-    final plan = await importGoProxyPcs(
-      session: session,
-      existing: _servers,
-      adminPassword: adminPassword,
-    );
-    if (!mounted) return plan;
-    setState(() {
-      _servers = plan.servers;
-      _activeIndex = _servers.isEmpty
-          ? 0
-          : _activeIndex.clamp(0, _servers.length - 1);
-    });
-    _syncControlsZoom();
+  /// The user chooses which of GoProxy's web UIs and terminals become servers.
+  /// [session] and [password]: from a login a moment ago. Null: nothing was
+  /// imported.
+  Future<PcImportPlan?> _chooseGoProxyImport(
+    BuildContext context, {
+    GoProxyClient? session,
+    String? password,
+  }) => showPcImportSheet(
+    context,
+    machines: () => (session ?? _goProxy.api).machines(),
+    existing: () => _servers,
+    import: (context, chosen) {
+      final sheet = ModalRoute.of(context);
+      return _importFromGoProxy(
+        context,
+        chosen,
+        session: session,
+        password: password,
+        wanted: () => sheet?.isActive ?? true,
+      );
+    },
+  );
+
+  /// Makes [chosen] servers, or updates them, and saves the list. Asks the
+  /// admin password only when GoProxy's web login is needed for them and
+  /// there is none (never stored here). Null: cancelled there, or not
+  /// [wanted] any more when GoProxy has answered.
+  Future<PcImportPlan?> _importFromGoProxy(
+    BuildContext context,
+    List<PcImportItem> chosen, {
+    GoProxyClient? session,
+    String? password,
+    bool Function()? wanted,
+  }) async {
+    Future<PcImportPlan> run(GoProxyClient client, String? password) =>
+        importFromGoProxy(
+          session: client,
+          chosen: chosen,
+          existing: () => _servers,
+          adminUrl: _goProxy.connection.adminUrl,
+          adminPassword: password,
+        );
+    final plan = session != null
+        ? await run(session, password)
+        : !chosen.any((i) => i.needsWeb)
+        ? await run(_goProxy.api, null)
+        : await _goProxy.withWeb(
+            () => askGoProxyAdminPassword(
+              context,
+              username: _goProxy.connection.username,
+            ),
+            run,
+          );
+    if (plan == null || !mounted || wanted?.call() == false) return null;
+    _listChanged(plan.servers);
     await _persist();
     return plan;
   }
 
-  /// "Add / update all": imports with GoProxy's web session (asks the admin
-  /// password only when there is none, or GoProxy wants it again; never
-  /// stored). Returns a summary for a snackbar.
-  Future<String?> _importGoProxyPcsInteractive(BuildContext context) async {
+  /// "Open" on a Remote PC whose [kind] is not in codeview yet (or moved):
+  /// adds just that, and says what became of it.
+  Future<void> _importOne(
+    BuildContext context,
+    GpMachine machine,
+    PcImportKind kind,
+  ) async {
+    String? says;
     try {
-      final plan = await _goProxy.withWeb(
-        () => askGoProxyAdminPassword(
-          context,
-          username: _goProxy.connection.username,
-        ),
-        _applyGoProxyImport,
-      );
-      return plan?.summary;
+      final plan = await _importFromGoProxy(context, [
+        PcImportItem(machine: machine, kind: kind),
+      ]);
+      says = plan?.summary;
+    } on GoProxyException catch (e) {
+      says = e.message;
+    }
+    if (says == null || !context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(says)));
+  }
+
+  /// An action on [machine] may have moved its web UIs: codeview's servers of
+  /// it follow. Adds none. Null: nothing changed.
+  Future<String?> _refreshGoProxyPc(
+    BuildContext context,
+    GpMachine machine,
+  ) async {
+    final here = [
+      for (final i in pcImportItems([machine], _servers))
+        if (i.present && i.problem.isEmpty) i,
+    ];
+    if (here.isEmpty) return null;
+    try {
+      final plan = await _importFromGoProxy(context, here);
+      return plan == null || plan.updated.isEmpty && plan.skipped.isEmpty
+          ? null
+          : plan.summary;
     } on GoProxyException catch (e) {
       return e.message;
     }
+  }
+
+  /// "Show as server" on a terminal of [machine]: it becomes one, when it is
+  /// none yet, and goes on there in the same [shell].
+  void _showTerminalAsServer(
+    BuildContext context,
+    GpMachine machine,
+    String shell,
+  ) {
+    final id = terminalServerId(machine.id);
+    final server = _serverById(id);
+    _startShells[id] = shell;
+    if (server == null) {
+      _listChanged([
+        ..._servers,
+        terminalServer(
+          machineId: machine.id,
+          pcName: machine.name,
+          adminUrl: _goProxy.connection.adminUrl,
+        ),
+      ]);
+      _persist();
+    } else if (_terminalOf(server) != null) {
+      // It has another shell open, or had this one until it was opened there.
+      setState(() => _newPages([server]));
+    }
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    _goTo(_servers.indexWhere((s) => s.id == id));
   }
 
   int _serverIndexForPc(GpMachine machine) {
@@ -1785,6 +2390,7 @@ class _HomeScreenState extends State<HomeScreen>
     return _servers.indexWhere((s) {
       final u = Uri.tryParse(s.url);
       return s.type == ServerType.opencode &&
+          !isImportedServer(s) &&
           u != null &&
           url != null &&
           u.host == url.host &&
@@ -1801,6 +2407,7 @@ class _HomeScreenState extends State<HomeScreen>
     return _servers.indexWhere((s) {
       final u = Uri.tryParse(s.url);
       return s.type == ServerType.dsh &&
+          !isImportedServer(s) &&
           u != null &&
           url != null &&
           u.host == url.host &&
@@ -1808,23 +2415,21 @@ class _HomeScreenState extends State<HomeScreen>
     });
   }
 
-  /// "Open DSH" on a Remote PC: switch to its DSH server (importing the
-  /// PCs first when it is not in codeview yet).
+  /// "Open DSH" on a Remote PC: switch to its DSH server (importing it
+  /// first when it is not in codeview yet, or when DSH now answers only
+  /// on the PC itself and its server still has the PC's address).
   Future<void> _openGoProxyDsh(BuildContext context, GpMachine machine) async {
+    bool usable(int i) =>
+        i >= 0 && (machine.dshOpenable || isDshThroughGoProxy(_servers[i].url));
     var index = _serverIndexForDsh(machine);
-    if (index < 0) {
-      final summary = await _importGoProxyPcsInteractive(context);
-      if (summary != null && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(summary)));
-      }
+    if (!usable(index)) {
+      await _importOne(context, machine, PcImportKind.dsh);
       index = _serverIndexForDsh(machine);
-      if (index < 0) return;
+      if (!usable(index)) return;
     }
     if (!context.mounted) return;
     Navigator.of(context).popUntil((r) => r.isFirst);
-    if (mounted) await _animatedSwitchTo(index);
+    if (mounted) _goTo(index);
   }
 
   /// "Open" on a Remote PC: switch to its server (importing it first when
@@ -1832,29 +2437,26 @@ class _HomeScreenState extends State<HomeScreen>
   Future<void> _openGoProxyPc(BuildContext context, GpMachine machine) async {
     var index = _serverIndexForPc(machine);
     if (index < 0) {
-      final summary = await _importGoProxyPcsInteractive(context);
-      if (summary != null && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(summary)));
-      }
+      await _importOne(context, machine, PcImportKind.opencode);
       index = _serverIndexForPc(machine);
       if (index < 0) return;
     }
-    if (context.mounted) Navigator.of(context).pop();
-    if (mounted) await _animatedSwitchTo(index);
+    if (!context.mounted) return;
+    Navigator.of(context).popUntil((r) => r.isFirst);
+    if (mounted) _goTo(index);
   }
 
-  Future<void> _openSettings() async {
+  Future<void> _openSettings({SettingsTab? tab}) async {
     _scaffoldKey.currentState?.closeDrawer();
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SettingsScreen(
+          initialTab: tab ?? SettingsTab.voice,
           store: widget.settingsStore,
           vpnController: _vpn,
-          onVpnConnect: _connectConfiguredVpn,
+          onVpnSwitch: _onVpnEnabledChanged,
           goProxy: _goProxy,
-          onGoProxyImport: _applyGoProxyImport,
+          onGoProxyImport: _chooseGoProxyImport,
           onOpenGoProxyWebUi: (url) {
             Navigator.of(context).pop();
             _openUrl(url);
@@ -1869,26 +2471,12 @@ class _HomeScreenState extends State<HomeScreen>
     _reconcileVpnAfterSettings();
   }
 
-  /// Aligns the running VPN state with the (possibly changed) settings
-  /// after returning from the settings screen.
-  Future<void> _reconcileVpnAfterSettings() async {
+  /// After the settings screen: a VPN that is on and has a profile must be
+  /// up, on its way, or waiting for its next try.
+  void _reconcileVpnAfterSettings() {
     if (!mounted) return;
-    final enabled = await widget.settingsStore.loadVpnEnabled();
-    final hasConfig = (await widget.settingsStore.loadVpnConfig()).isNotEmpty;
-    if (!mounted) return;
-    if (enabled != _vpnEnabled) {
-      _onVpnEnabledChanged(enabled);
-      return;
-    }
-    if (!enabled || !hasConfig) return;
-    // Enabled with a profile: make sure a connect attempt is in flight or
-    // scheduled (covers a fresh import while disabled, and re-dials after
-    // a removed-then-reimported profile).
-    if (_vpn.state == VpnConnectionState.disconnected &&
-        !_vpnReconnecting &&
-        !_vpn.userDisconnected) {
-      _connectConfiguredVpn();
-    }
+    _syncDirectProbing();
+    if (!_vpnReconnecting) _redialAfterResume();
   }
 
   Future<void> _persist() async {
@@ -1906,29 +2494,32 @@ class _HomeScreenState extends State<HomeScreen>
     if (result == null) return;
     if (!mounted) return;
     final server = result.server;
-    setState(() {
-      _servers = [..._servers, server];
-      _activeIndex = _servers.length - 1;
-      final link = result.signInLink;
-      if (link != null) _signInLinks[server.id] = DshLink(link);
-    });
-    _syncControlsZoom();
+    final link = result.signInLink;
+    if (link != null) _signInLinks[server.id] = DshLink(link);
+    _listChanged([..._servers, server], show: server.id);
     await _persist();
+  }
+
+  /// Servers were added or imported. The first ones bring the swipes with
+  /// them, which nothing on the screen shows.
+  void _listChanged(List<Server> servers, {String? show}) {
+    final first = _servers.isEmpty && servers.isNotEmpty;
+    _setServers(servers, show: show);
+    if (first && !_gestureHintSeen) setState(() => _showGestureHint = true);
   }
 
   Future<void> _editServer(Server server) async {
     final result = await showServerFormSheet(context, existing: server);
     if (result == null) return;
     if (!mounted) return;
-    final updated = result.server;
-    setState(() {
-      _servers = [
-        for (final s in _servers)
-          if (s.id == server.id) updated else s,
-      ];
-      final link = result.signInLink;
-      if (link != null) _signInLinks[server.id] = DshLink(link);
-    });
+    final link = result.signInLink;
+    if (link != null) _signInLinks[server.id] = DshLink(link);
+    // What a page is made with. (Its address makes a new one by itself.)
+    if (result.server.type != server.type ||
+        result.server.password != server.password) {
+      _newPages([server]);
+    }
+    _updateServer(server.id, (_) => result.server);
     await _persist();
   }
 
@@ -1937,7 +2528,12 @@ class _HomeScreenState extends State<HomeScreen>
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete server?'),
-        content: Text('Remove "${server.name}"?'),
+        content: Text(
+          server.type == ServerType.terminal
+              ? 'Remove "${server.name}"? What runs in it goes on for up to '
+                    '24 hours: GoProxy > PCs shows it.'
+              : 'Remove "${server.name}"?',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -1952,15 +2548,11 @@ class _HomeScreenState extends State<HomeScreen>
     );
     if (confirmed != true) return;
     if (!mounted) return;
-    setState(() {
-      _servers = _servers.where((s) => s.id != server.id).toList();
-      // Never -1: an empty list keeps 0, so a list filled later (an
-      // import) is not read at index -1.
-      if (_activeIndex >= _servers.length) {
-        _activeIndex = math.max(0, _servers.length - 1);
-      }
-    });
-    _syncControlsZoom();
+    _terminalOf(server)?.endUnused();
+    _setServers([
+      for (final s in _servers)
+        if (s.id != server.id) s,
+    ]);
     await _persist();
   }
 
@@ -1975,45 +2567,55 @@ class _HomeScreenState extends State<HomeScreen>
   /// already loaded keeps the bar hidden, one still loading starts it at 0
   /// (live progress events then drive it).
   void _syncLoadProgressFor(int index) {
-    if (index < 0 || index >= _servers.length) {
-      _loadProgress.value = 1;
-      return;
-    }
-    final server = _servers[index];
-    final state = _webViewKeys['${server.id}|${server.url}|${server.pcMode}']
-        ?.currentState;
-    _loadProgress.value = (state == null || state.hasLoaded) ? 1.0 : 0.0;
+    final page = _pageOf(index < _servers.length ? _servers[index] : null);
+    _loadProgress.value = page == null || page.hasLoaded ? 1.0 : 0.0;
   }
 
   Widget _webViewFor(Server server, int index) {
-    final key = _webViewKeys.putIfAbsent(
-      '${server.id}|${server.url}|${server.pcMode}',
-      GlobalKey<ServerWebViewState>.new,
-    );
+    final key = _webViewKeys.putIfAbsent(_pageKey(server), GlobalKey.new);
     if (widget.webViewBuilder != null) {
+      widget.onPageCreated?.call(server, _openUrl);
+      widget.onForeignLinks?.call(_openForeignLink);
       return widget.webViewBuilder!(
         server,
         index == _activeIndex ? _controls : null,
       );
     }
+    if (server.type == ServerType.terminal) {
+      return _goProxyUrl.isEmpty
+          ? TerminalNeedsGoProxyView(
+              onConnect: () => _openSettings(tab: SettingsTab.goProxy),
+            )
+          : TerminalPage(
+              key: key,
+              controller: _goProxy,
+              machineId: terminalMachineIdOf(server),
+              label: server.name,
+              terminal: _startShells.remove(server.id) ?? '',
+              inList: true,
+              shown: index == _activeIndex,
+              zoom: _zoomPercentFor(server),
+              controls: index == _activeIndex ? _controls : null,
+            );
+    }
     return ServerWebView(
       key: key,
       server: server,
       controls: index == _activeIndex ? _controls : null,
+      zoom: _zoomPercentFor(server),
       // Persist a manually entered opencode/VS Code password into the
       // server config so every future session auto-submits it.
       onManualAuth: (password) {
-        setState(() {
-          _servers = [
-            for (final s in _servers)
-              if (s.id == server.id) s.copyWith(password: password) else s,
-          ];
-        });
+        _updateServer(server.id, (s) => s.copyWith(password: password));
         _persist();
       },
       // Links to other sites (and target=_blank windows) become
       // closeable temporary tabs inside the app.
       onOpenExternalUrl: _openUrl,
+      onUnsupportedLink: _openForeignLink,
+      startUrl: _startUrls.remove(server.id),
+      // Its picture for the next swipe.
+      onLoaded: () => _switch.photographSoon(server.id),
       // Load progress drives the top loading bar (active server only).
       onLoadProgress: index == _activeIndex ? _onLoadProgress : null,
       // DSH sign-in: a link from GoProxy, loaded once.
@@ -2047,6 +2649,7 @@ class _HomeScreenState extends State<HomeScreen>
     if (!_loaded || !_settingsLoaded) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
+    final size = MediaQuery.sizeOf(context);
     return PopScope(
       // Back is handled here (webview history first, then double-back to
       // exit); the drawer and pushed routes keep their default behavior.
@@ -2055,390 +2658,267 @@ class _HomeScreenState extends State<HomeScreen>
         if (didPop) return;
         _handleSystemBack();
       },
+      // Two scaffolds: messages are shown by the outer one, so the open menu
+      // of the inner one does not hide them.
       child: Scaffold(
-        key: _scaffoldKey,
-        // The GoProxy row is fresh whenever the drawer opens (no polling).
-        onDrawerChanged: (open) {
-          if (open) _goProxy.refresh();
-        },
-        drawer: Drawer(child: _buildDrawer(context)),
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (_servers.isEmpty)
-              _EmptyState(onAdd: _addServer)
-            else if (_vpnPauseServerLoading)
-              // Hold the pages back until the tunnel is up: loading them
-              // before the VPN connects leaves black pages that need a
-              // manual reload.
-              _VpnConnectingView(state: _vpn.state)
-            else
-              IndexedStack(
-                index: _activeIndex,
-                children: [
-                  // Key by server id AND url: deleting a server must never
-                  // re-parent another server's live webview state in place,
-                  // and editing a URL recreates the webview so the new URL
-                  // goes through the reliable first-load path (the platform
-                  // layer can silently drop loadUrl on a live view).
-                  for (var i = 0; i < _servers.length; i++)
-                    KeyedSubtree(
-                      key: ValueKey('${_servers[i].id}|${_servers[i].url}'),
-                      child: _directOnly && _direct[_servers[i].id] != true
-                          ? _ServerUnreachableView(
-                              server: _servers[i],
-                              checking: _direct[_servers[i].id] == null,
-                              onVpnOn: _vpnEnabled
-                                  ? null
-                                  : () => _onVpnEnabledChanged(true),
-                              onRetry: _probeDirect,
-                            )
-                          : _webViewFor(_servers[i], i),
-                    ),
-                ],
-              ),
-            // Thin page-load progress bar along the very top edge, driven
-            // by the ACTIVE webview's progress. Hidden once loaded (fades).
-            if (_servers.isNotEmpty && !_vpnPauseServerLoading)
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: ValueListenableBuilder<double>(
-                  valueListenable: _loadProgress,
-                  builder: (context, progress, _) => AnimatedOpacity(
-                    opacity: progress < 1 ? 1 : 0,
+        resizeToAvoidBottomInset: false,
+        body: Scaffold(
+          key: _scaffoldKey,
+          // The GoProxy row is fresh whenever the drawer opens (no polling).
+          onDrawerChanged: (open) {
+            if (open) _goProxy.refresh();
+            _askWhoAnswers(open);
+            if (!open && _reordering) setState(() => _reordering = false);
+          },
+          drawer: Drawer(child: _buildDrawer(context)),
+          body: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => _switch.touchDown(),
+            onPointerUp: (_) => _switch.touchUp(),
+            onPointerCancel: (_) => _switch.touchUp(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (_servers.isEmpty)
+                  StartView(
+                    onAdd: _addServer,
+                    onGoProxy: () => _openSettings(tab: SettingsTab.goProxy),
+                    onVpn: () => _openSettings(tab: SettingsTab.vpn),
+                    onSettings: _openSettings,
+                  )
+                else if (!_vpnPauseServerLoading)
+                  IndexedStack(
+                    index: _activeIndex,
+                    children: [
+                      // Key by server id AND url (and more): deleting a server must never
+                      // re-parent another server's live webview state in place,
+                      // and editing a URL recreates the webview so the new URL
+                      // goes through the reliable first-load path (the platform
+                      // layer can silently drop loadUrl on a live view).
+                      for (var i = 0; i < _servers.length; i++)
+                        KeyedSubtree(
+                          key: ValueKey(_pageKey(_servers[i])),
+                          child: !_live.contains(_servers[i].id)
+                              ? const SizedBox.expand()
+                              : _directOnly && _direct[_servers[i].id] != true
+                              ? ServerUnreachableView(
+                                  server: _servers[i].copyWith(
+                                    url: _urlOf(_servers[i]),
+                                  ),
+                                  checking: _direct[_servers[i].id] == null,
+                                  onVpnOn: _vpnEnabled
+                                      ? null
+                                      : () => _onVpnEnabledChanged(true),
+                                  onRetry: _probeDirect,
+                                )
+                              : _webViewFor(_servers[i], i),
+                        ),
+                    ],
+                  ),
+                // The pages are held back until the tunnel is up: loading them
+                // before the VPN connects leaves black pages that need a manual
+                // reload. Fades out over the pages that are being created.
+                Positioned.fill(
+                  child: AnimatedSwitcher(
                     duration: const Duration(milliseconds: 250),
-                    child: LinearProgressIndicator(
-                      value: progress,
-                      minHeight: 2.5,
-                    ),
+                    child: _servers.isNotEmpty && _vpnPauseServerLoading
+                        ? VpnWaitingView(
+                            vpn: _vpn,
+                            retrying: _vpnReconnecting,
+                            onSwitchOff: () => _onVpnEnabledChanged(false),
+                          )
+                        : const IgnorePointer(child: SizedBox.expand()),
                   ),
                 ),
-              ),
-            // Drawer swipe strip — position and height are configurable
-            // (Settings > Gestures). Rightward drag opens the drawer,
-            // leftward closes it. The zone is enforced by layout (the
-            // detector only receives events inside its bounds); the webview
-            // platform view competes in the gesture arena normally, and the
-            // Android system-back exclusion in MainActivity keeps
-            // edge-starting swipes inside the app. No hamburger button.
-            if (_servers.isNotEmpty)
-              Positioned(
-                top: MediaQuery.sizeOf(context).height * (_drawerZoneTop / 100),
-                left: 0,
-                right: 0,
-                height:
-                    MediaQuery.sizeOf(context).height *
-                    (_drawerZoneHeight / 100),
-                child: _DrawerSwipeDetector(
-                  key: const Key('drawer-swipe-detector'),
-                  threshold:
-                      MediaQuery.sizeOf(context).width * (_drawerSwipe / 100),
-                  onOpen: () => _openDrawer(),
-                  onClose: () => _closeDrawer(),
-                ),
-              ),
-            // Server-switch strip — position and height are configurable
-            // (Settings > Gestures). Left = next server, right = previous,
-            // cyclic. Only when there are at least two servers.
-            if (_servers.length >= 2)
-              Positioned(
-                bottom:
-                    MediaQuery.sizeOf(context).height *
-                    (_switchZoneBottom / 100),
-                left: 0,
-                right: 0,
-                height:
-                    MediaQuery.sizeOf(context).height *
-                    (_switchZoneHeight / 100),
-                child: _ServerSwitchDetector(
-                  key: const Key('server-switch-detector'),
-                  onSwitchStart: _onSwitchStart,
-                  onSwitchUpdate: _onSwitchUpdate,
-                  onSwitchEnd: _onSwitchEnd,
-                  onSwitchCancel: _onSwitchCancel,
-                ),
-              ),
-            // The slide overlay while a switch is being dragged, settling,
-            // or holding the commit swap. Only this subtree rebuilds on
-            // every drag move (progress is a ValueNotifier) — that keeps
-            // the swipe smooth.
-            if (_switchActive || _switchHolding)
-              Positioned.fill(
-                child: ValueListenableBuilder<double>(
-                  valueListenable: _switchProgress,
-                  builder: (context, progress, _) => ServerSwitchTransition(
-                    currentSnapshot: _switchCurrent,
-                    targetSnapshot: _switchTarget,
-                    currentFailed: _switchCurrentFailed,
-                    targetFailed: _switchTargetFailed,
-                    progress: progress,
-                    direction: _switchDirection,
-                    currentSlideBase: _switchCurrentBase,
-                  ),
-                ),
-              ),
-            // Server-name banner shown after a server change.
-            if (_bannerName != null)
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                child: SafeArea(
-                  child: Center(
-                    child: _ServerNameBanner(
-                      visible: _bannerVisible,
-                      name: _bannerName!,
-                    ),
-                  ),
-                ),
-              ),
-            // VPN status indicator, top-left: only while connecting, for
-            // 3s after connect, or on an interruption/error.
-            if (_vpnIndicatorVisible)
-              Positioned(
-                top: 0,
-                left: 0,
-                child: SafeArea(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 8, left: 8),
-                    child: _VpnIndicator(vpn: _vpn, retrying: _vpnReconnecting),
-                  ),
-                ),
-              ),
-            // Live CPU/RAM debug overlay (Settings > Debug), top-right.
-            // IgnorePointer: it must never block the webview or gestures.
-            if (_debugOverlay)
-              Positioned(
-                top: 0,
-                right: 0,
-                child: SafeArea(
-                  child: IgnorePointer(
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 8, right: 8),
-                      child: DebugOverlay(),
-                    ),
-                  ),
-                ),
-              ),
-            // Push-to-talk dock (Settings > Voice Input), right edge,
-            // above the bottom server-switch gesture zone: the bar button
-            // (tap = hide/show opencode's touch bar, hold = mic), the
-            // AI-edit mic when the AI assistant's second-button option is
-            // on, and the mic. Press-and-hold to dictate into the OpenCode
-            // composer; a hold anywhere on the dock means "microphone".
-            if (_voiceButtonVisible) ...[
-              // Live text preview window, left of the dock.
-              if (_pttPreview)
-                Positioned(
-                  right: 12 + 60 + 10,
-                  bottom: MediaQuery.sizeOf(context).height * 0.20,
-                  child: DockAutoHide(
-                    hidden: _bottomSheetOpen,
-                    child: ListenableBuilder(
-                      listenable: _aiBubble,
-                      // The AI bubble takes this spot while it is open.
-                      builder: (context, _) =>
-                          _aiBubble.kind == AiBubbleKind.hidden
-                          ? _PttPreview(controller: _speech)
-                          : const SizedBox.shrink(),
-                    ),
-                  ),
-                ),
-              // The AI assistant bubble, born from the dock (left of it).
-              Positioned(
-                right: 12 + 60 + 2,
-                bottom: MediaQuery.sizeOf(context).height * 0.20,
-                child: DockAutoHide(
-                  hidden: _bottomSheetOpen,
-                  child: AiBubble(
-                    controller: _aiBubble,
-                    maxWidth: math.min(
-                      MediaQuery.sizeOf(context).width - (12 + 60 + 2) - 12,
-                      360,
-                    ),
-                    onEditManually: _editAiProposalManually,
-                  ),
-                ),
-              ),
-              Positioned(
-                right: 12,
-                bottom: MediaQuery.sizeOf(context).height * 0.20,
-                // opencode bottom sheets ("More…", model picker…) push the
-                // dock (and its bubbles) out of the way while open.
-                child: DockAutoHide(
-                  hidden: _bottomSheetOpen,
-                  child: ListenableBuilder(
-                    listenable: _aiBubble,
-                    builder: (context, _) => PttDock(
-                      aiThinking: _aiBubble.isThinking,
-                      controller: _speech,
-                      showAi: _aiSecondButton && _aiEnabled,
-                      onMicStart: () => _voiceStart(_micMode),
-                      onAiStart: () => _voiceStart(PttMode.aiEdit),
-                      onPressEnd: _voiceEnd,
-                      onPressCancel: _speech.cancel,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// In place of a server page while the tunnel is down and the PC does not
-/// answer directly (or is being checked): no webview, so no requests that
-/// would get stuck.
-class _ServerUnreachableView extends StatelessWidget {
-  const _ServerUnreachableView({
-    required this.server,
-    required this.checking,
-    required this.onRetry,
-    this.onVpnOn,
-  });
-
-  final Server server;
-  final bool checking;
-  final VoidCallback onRetry;
-
-  /// Null when the VPN is already switched on.
-  final VoidCallback? onVpnOn;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final url = Uri.tryParse(server.url);
-    final address = url == null ? server.url : '${url.host}:${url.port}';
-    return ColoredBox(
-      key: Key('server-unreachable-${server.id}'),
-      color: theme.colorScheme.surface,
-      child: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (checking)
-                const SizedBox(
-                  width: 28,
-                  height: 28,
-                  child: CircularProgressIndicator(strokeWidth: 2.5),
-                )
-              else
-                Icon(
-                  Icons.vpn_lock_rounded,
-                  size: 40,
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-              const SizedBox(height: 16),
-              Text(
-                checking
-                    ? 'Checking ${server.name}…'
-                    : 'Can\'t reach ${server.name} without the VPN',
-                style: theme.textTheme.titleMedium,
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                checking
-                    ? address
-                    : '$address does not answer on this network. The page '
-                          'opens by itself once it does.',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                ),
-                textAlign: TextAlign.center,
-              ),
-              if (!checking) ...[
-                const SizedBox(height: 20),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    if (onVpnOn != null)
-                      FilledButton.icon(
-                        onPressed: onVpnOn,
-                        icon: const Icon(Icons.vpn_key_rounded),
-                        label: const Text('Turn VPN on'),
+                // Thin page-load progress bar along the very top edge, driven
+                // by the ACTIVE webview's progress. Hidden once loaded (fades).
+                if (_servers.isNotEmpty && !_vpnPauseServerLoading)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: ValueListenableBuilder<double>(
+                      valueListenable: _loadProgress,
+                      builder: (context, progress, _) => AnimatedOpacity(
+                        opacity: progress < 1 ? 1 : 0,
+                        duration: const Duration(milliseconds: 250),
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          minHeight: 2.5,
+                        ),
                       ),
-                    OutlinedButton(
-                      onPressed: onRetry,
-                      child: const Text('Try again'),
                     ),
-                  ],
+                  ),
+                // Drawer swipe strip — position and height are configurable
+                // (Settings > Gestures). Rightward drag opens the drawer,
+                // leftward closes it. The zone is enforced by layout (the
+                // detector only receives events inside its bounds); the webview
+                // platform view competes in the gesture arena normally, and the
+                // Android system-back exclusion in MainActivity keeps
+                // edge-starting swipes inside the app. No hamburger button.
+                if (_servers.isNotEmpty)
+                  Positioned(
+                    top: size.height * (_drawerZoneTop / 100),
+                    left: 0,
+                    right: 0,
+                    height: size.height * (_drawerZoneHeight / 100),
+                    child: DrawerSwipeDetector(
+                      key: const Key('drawer-swipe-detector'),
+                      threshold: size.width * (_drawerSwipe / 100),
+                      onOpen: _openDrawer,
+                      onClose: _closeDrawer,
+                    ),
+                  ),
+                // Server-switch strip — position and height are configurable
+                // (Settings > Gestures). Left = next server, right = previous,
+                // cyclic. Only when there are at least two servers.
+                if (_servers.length >= 2)
+                  Positioned(
+                    bottom:
+                        size.height * (_switchZoneBottom / 100) + _keysHeight,
+                    left: 0,
+                    right: 0,
+                    height: size.height * (_switchZoneHeight / 100),
+                    child: ServerSwipeDetector(
+                      key: const Key('server-switch-detector'),
+                      onStart: _switch.dragStart,
+                      onUpdate: _switch.dragUpdate,
+                      onEnd: _switch.dragEnd,
+                      onCancel: _switch.dragCancel,
+                    ),
+                  ),
+                // The next page while it is swiped in. Draws nothing otherwise.
+                Positioned.fill(
+                  child: ServerSwitchTransition(
+                    controller: _switch,
+                    nameOf: (id) => _serverById(id)?.name ?? '',
+                    iconOf: (id) => switch (_serverById(id)) {
+                      final s? => ServerIcon(server: s, size: 56),
+                      null => const SizedBox.shrink(),
+                    },
+                  ),
                 ),
+                // Server-name banner shown after a server change.
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  child: IgnorePointer(
+                    child: SafeArea(
+                      child: Center(child: ServerNameBanner(name: _bannerName)),
+                    ),
+                  ),
+                ),
+                if (_showGestureHint && _pageShown)
+                  Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 360),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: GestureHint(onDone: _gestureHintDone),
+                      ),
+                    ),
+                  ),
+                // VPN status indicator, top-left: only while connecting, for
+                // 3s after connect, or on an interruption/error.
+                if (_vpnIndicatorVisible)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    child: SafeArea(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 8, left: 8),
+                        child: VpnPill(
+                          vpn: _vpn,
+                          retrying: _vpnReconnecting,
+                          onTap: _onVpnPillTap,
+                        ),
+                      ),
+                    ),
+                  ),
+                // Live CPU/RAM debug overlay (Settings > Debug), top-right.
+                // IgnorePointer: it must never block the webview or gestures.
+                if (_debugOverlay)
+                  Positioned(
+                    top: 0,
+                    right: 0,
+                    child: SafeArea(
+                      child: IgnorePointer(
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: 8, right: 8),
+                          child: DebugOverlay(),
+                        ),
+                      ),
+                    ),
+                  ),
+                // Push-to-talk dock (Settings > Voice Input), right edge,
+                // above the bottom server-switch gesture zone: the bar button
+                // (tap = hide/show opencode's touch bar, hold = mic), the
+                // AI-edit mic when the AI assistant's second-button option is
+                // on, and the mic. Press-and-hold to dictate into the OpenCode
+                // composer; a hold anywhere on the dock means "microphone".
+                if (_voiceButtonVisible) ...[
+                  // Live text preview window, left of the dock.
+                  if (_pttPreview)
+                    Positioned(
+                      right: 12 + 60 + 10,
+                      bottom: MediaQuery.sizeOf(context).height * 0.20,
+                      child: DockAutoHide(
+                        hidden: _bottomSheetOpen,
+                        child: ListenableBuilder(
+                          listenable: _aiBubble,
+                          // The AI bubble takes this spot while it is open.
+                          builder: (context, _) =>
+                              _aiBubble.kind == AiBubbleKind.hidden
+                              ? _PttPreview(controller: _speech)
+                              : const SizedBox.shrink(),
+                        ),
+                      ),
+                    ),
+                  // The AI assistant bubble, born from the dock (left of it).
+                  Positioned(
+                    right: 12 + 60 + 2,
+                    // Limits a tall card, also above the keyboard.
+                    top: MediaQuery.paddingOf(context).top + 8,
+                    bottom: MediaQuery.sizeOf(context).height * 0.20,
+                    child: DockAutoHide(
+                      hidden: _bottomSheetOpen,
+                      child: AiBubble(
+                        controller: _aiBubble,
+                        maxWidth: math.min(
+                          MediaQuery.sizeOf(context).width - (12 + 60 + 2) - 12,
+                          360,
+                        ),
+                        onEditManually: _editAiProposalManually,
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    right: 12,
+                    bottom: MediaQuery.sizeOf(context).height * 0.20,
+                    // opencode bottom sheets ("More…", model picker…) push the
+                    // dock (and its bubbles) out of the way while open.
+                    child: DockAutoHide(
+                      hidden: _bottomSheetOpen,
+                      child: ListenableBuilder(
+                        listenable: _aiBubble,
+                        builder: (context, _) => PttDock(
+                          aiThinking: _aiBubble.isThinking,
+                          controller: _speech,
+                          showAi: _aiSecondButton && _aiHere,
+                          onMicStart: () => _voiceStart(_micMode),
+                          onAiStart: () => _voiceStart(PttMode.aiEdit),
+                          onPressEnd: _voiceEnd,
+                          onPressCancel: _speech.cancel,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _VpnConnectingView extends StatelessWidget {
-  const _VpnConnectingView({required this.state});
-
-  final VpnConnectionState state;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Center(
-      key: const Key('vpn-waiting-view'),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.vpn_lock, size: 48, color: theme.colorScheme.primary),
-          const SizedBox(height: 16),
-          Text('Waiting for VPN…', style: theme.textTheme.titleMedium),
-          const SizedBox(height: 4),
-          Text(
-            'Server pages load once the tunnel is up.',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
             ),
           ),
-        ],
-      ),
-    );
-  }
-}
-
-class _EmptyState extends StatelessWidget {
-  const _EmptyState({required this.onAdd});
-
-  final VoidCallback onAdd;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.public, size: 64, color: theme.colorScheme.outline),
-          const SizedBox(height: 16),
-          Text('No servers yet', style: theme.textTheme.titleLarge),
-          const SizedBox(height: 8),
-          Text(
-            'Add an opencode, DSH or VS Code web UI to start browsing.',
-            style: theme.textTheme.bodyMedium,
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 24),
-          FilledButton.icon(
-            onPressed: onAdd,
-            icon: const Icon(Icons.add),
-            label: const Text('Add server'),
-          ),
-        ],
+        ),
       ),
     );
   }
@@ -2460,7 +2940,9 @@ class _WebControlsBar extends StatelessWidget {
   final WebViewControls controls;
   final bool enabled;
   final bool pcMode;
-  final ValueChanged<bool> onPcModeChanged;
+
+  /// Null: the shown page has only one layout.
+  final ValueChanged<bool>? onPcModeChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -2494,21 +2976,34 @@ class _WebControlsBar extends StatelessWidget {
             icon: const Icon(Icons.refresh),
             visualDensity: VisualDensity.compact,
           ),
-          // PC-mode toggle: icon + switch only (no label).
-          Icon(
-            Icons.desktop_windows_outlined,
-            size: 20,
-            color: enabled
-                ? scheme.onSurfaceVariant
-                : scheme.onSurfaceVariant.withValues(alpha: 0.4),
-          ),
-          Transform.scale(
-            scale: 0.85,
-            child: Switch(
-              key: const Key('pc-mode-switch'),
-              value: pcMode,
-              onChanged: enabled ? onPcModeChanged : null,
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          // PC-mode toggle: icon + switch only (its name is the tooltip).
+          Tooltip(
+            message: 'PC mode: the desktop layout',
+            excludeFromSemantics: true,
+            child: MergeSemantics(
+              child: Semantics(
+                label: 'PC mode',
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.desktop_windows_outlined,
+                      size: 20,
+                      color: enabled && onPcModeChanged != null
+                          ? scheme.onSurfaceVariant
+                          : scheme.onSurfaceVariant.withValues(alpha: 0.4),
+                    ),
+                    Transform.scale(
+                      scale: 0.85,
+                      child: Switch(
+                        key: const Key('pc-mode-switch'),
+                        value: pcMode,
+                        onChanged: enabled ? onPcModeChanged : null,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
           Container(
@@ -2554,416 +3049,6 @@ class _WebControlsBar extends StatelessWidget {
           ),
           const SizedBox(width: 4),
         ],
-      ),
-    );
-  }
-}
-
-/// Opens the drawer when the user swipes right on the webview — anywhere
-/// on the screen, not just the edge (same UX as codesync's drawer).
-///
-/// Implemented with a [Listener], NOT a GestureDetector: a recognizer in
-/// the gesture arena would hold every pointer over the webview until the
-/// arena resolves, which breaks the webview's native scrolling. A Listener
-/// only observes events, so vertical scrolls reach the page untouched. A
-/// rightward drag past the threshold opens the drawer; a leftward drag
-/// closes it. The Android system-back gesture exclusion in MainActivity
-/// keeps edge-starting swipes inside the app.
-class _DrawerSwipeDetector extends StatefulWidget {
-  const _DrawerSwipeDetector({
-    super.key,
-    required this.threshold,
-    required this.onOpen,
-    required this.onClose,
-  });
-
-  /// Horizontal drag distance (logical px) that counts as a swipe —
-  /// configurable via Settings > Gestures.
-  final double threshold;
-  final VoidCallback onOpen;
-  final VoidCallback onClose;
-
-  @override
-  State<_DrawerSwipeDetector> createState() => _DrawerSwipeDetectorState();
-}
-
-class _DrawerSwipeDetectorState extends State<_DrawerSwipeDetector> {
-  int? _pointer;
-  double _startX = 0;
-  double _dx = 0;
-  double _dy = 0;
-
-  /// Direction lock: undecided until the pointer has moved enough to show
-  /// intent; a VERTICAL-leaning move (page scroll) disarms this detector
-  /// for the rest of the gesture, so scrolling never opens/closes the
-  /// drawer. A HORIZONTAL-leaning move arms it.
-  bool _decided = false;
-  bool _horizontal = false;
-
-  void _onPointerDown(PointerDownEvent event) {
-    _pointer = event.pointer;
-    _startX = event.position.dx;
-    _dx = 0;
-    _dy = 0;
-    _decided = false;
-    _horizontal = false;
-  }
-
-  void _onPointerMove(PointerMoveEvent event) {
-    if (event.pointer != _pointer) return;
-    _dx += event.delta.dx;
-    _dy += event.delta.dy;
-    if (!_decided) {
-      if (_dx.abs() < 10 && _dy.abs() < 10) return; // wait for intent
-      _decided = true;
-      _horizontal = _dx.abs() >= _dy.abs();
-    }
-  }
-
-  void _onPointerUp(PointerUpEvent event) {
-    if (event.pointer != _pointer) return;
-    _pointer = null;
-    if (!_horizontal) return; // vertical scroll or a tap — never the drawer
-    final threshold = widget.threshold;
-    final moved = event.position.dx - _startX;
-    if (_dx > threshold || moved > threshold) {
-      widget.onOpen();
-    } else if (_dx < -threshold || moved < -threshold) {
-      widget.onClose();
-    }
-  }
-
-  void _onPointerCancel(PointerCancelEvent event) {
-    if (event.pointer == _pointer) _pointer = null;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: _onPointerDown,
-      onPointerMove: _onPointerMove,
-      onPointerUp: _onPointerUp,
-      onPointerCancel: _onPointerCancel,
-      child: const SizedBox.expand(),
-    );
-  }
-}
-
-/// Horizontal-drag detector for the BOTTOM gesture zone: switching between
-class _ServerSwitchDetector extends StatefulWidget {
-  const _ServerSwitchDetector({
-    super.key,
-    required this.onSwitchStart,
-    required this.onSwitchUpdate,
-    required this.onSwitchEnd,
-    required this.onSwitchCancel,
-  });
-
-  final void Function(double startX, double initialDx) onSwitchStart;
-  final void Function(double dx, Duration timestamp, double screenWidth)
-  onSwitchUpdate;
-  final VoidCallback onSwitchEnd;
-  final VoidCallback onSwitchCancel;
-
-  @override
-  State<_ServerSwitchDetector> createState() => _ServerSwitchDetectorState();
-}
-
-class _ServerSwitchDetectorState extends State<_ServerSwitchDetector> {
-  int? _pointer;
-  double _startX = 0;
-  double _dx = 0;
-  double _dy = 0;
-
-  /// Direction lock: the switch gesture only arms when the first decisive
-  /// movement is HORIZONTAL — a vertical drag in the zone is a page scroll
-  /// and never triggers the overlay. The start callback is delayed until
-  /// the lock engages (carrying the distance already travelled), so
-  /// progress never jumps.
-  bool _decided = false;
-  bool _horizontal = false;
-
-  void _onPointerDown(PointerDownEvent event) {
-    _pointer = event.pointer;
-    _startX = event.position.dx;
-    _dx = 0;
-    _dy = 0;
-    _decided = false;
-    _horizontal = false;
-  }
-
-  void _onPointerMove(PointerMoveEvent event) {
-    if (event.pointer != _pointer) return;
-    _dx += event.delta.dx;
-    _dy += event.delta.dy;
-    if (!_decided) {
-      if (_dx.abs() < 10 && _dy.abs() < 10) return; // wait for intent
-      _decided = true;
-      _horizontal = _dx.abs() >= _dy.abs();
-      // Arm with the distance already travelled, so progress never jumps.
-      if (_horizontal) widget.onSwitchStart(_startX, _dx - event.delta.dx);
-    }
-    if (_horizontal) {
-      widget.onSwitchUpdate(
-        event.delta.dx,
-        event.timeStamp,
-        MediaQuery.sizeOf(context).width,
-      );
-    }
-  }
-
-  void _onPointerUp(PointerUpEvent event) {
-    if (event.pointer != _pointer) return;
-    _pointer = null;
-    widget.onSwitchEnd();
-  }
-
-  void _onPointerCancel(PointerCancelEvent event) {
-    if (event.pointer != _pointer) return;
-    _pointer = null;
-    widget.onSwitchCancel();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: _onPointerDown,
-      onPointerMove: _onPointerMove,
-      onPointerUp: _onPointerUp,
-      onPointerCancel: _onPointerCancel,
-      child: const SizedBox.expand(),
-    );
-  }
-}
-
-/// Top-center pill showing the active server's name after a change;
-/// fades in, holds, fades out (the home screen owns the timing).
-class _ServerNameBanner extends StatelessWidget {
-  const _ServerNameBanner({required this.visible, required this.name});
-
-  final bool visible;
-  final String name;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return AnimatedOpacity(
-      opacity: visible ? 1.0 : 0.0,
-      duration: const Duration(milliseconds: 250),
-      child: Padding(
-        padding: const EdgeInsets.only(top: 12),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          decoration: BoxDecoration(
-            color: scheme.inverseSurface,
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.25),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: Text(
-            name,
-            style: TextStyle(
-              color: scheme.onInverseSurface,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Browser controls in the drawer (above Settings): back/forward,
-/// bookmarks and a URL field that opens temporary tabs.
-class _BrowserBar extends StatefulWidget {
-  const _BrowserBar({
-    required this.enabled,
-    this.autofocus = false,
-    required this.onBack,
-    required this.onForward,
-    required this.onBookmarks,
-    required this.onOpenUrl,
-  });
-
-  final bool enabled;
-  final bool autofocus;
-  final VoidCallback onBack;
-  final VoidCallback onForward;
-  final VoidCallback onBookmarks;
-  final ValueChanged<String> onOpenUrl;
-
-  @override
-  State<_BrowserBar> createState() => _BrowserBarState();
-}
-
-class _BrowserBarState extends State<_BrowserBar> {
-  final _url = TextEditingController();
-
-  @override
-  void dispose() {
-    _url.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    final value = _url.text;
-    if (value.trim().isEmpty) return;
-    widget.onOpenUrl(value);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
-      child: Container(
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-        child: Row(
-          children: [
-            IconButton(
-              key: const Key('browser-back'),
-              tooltip: 'Back',
-              visualDensity: VisualDensity.compact,
-              onPressed: widget.enabled ? widget.onBack : null,
-              icon: const Icon(Icons.arrow_back),
-            ),
-            IconButton(
-              key: const Key('browser-forward'),
-              tooltip: 'Forward',
-              visualDensity: VisualDensity.compact,
-              onPressed: widget.enabled ? widget.onForward : null,
-              icon: const Icon(Icons.arrow_forward),
-            ),
-            IconButton(
-              key: const Key('browser-bookmarks'),
-              tooltip: 'Bookmarks',
-              visualDensity: VisualDensity.compact,
-              onPressed: widget.enabled ? widget.onBookmarks : null,
-              icon: const Icon(Icons.bookmarks_outlined),
-            ),
-            Expanded(
-              child: TextField(
-                key: const Key('browser-url-field'),
-                controller: _url,
-                autofocus: widget.autofocus,
-                enabled: widget.enabled,
-                decoration: InputDecoration(
-                  hintText: 'Enter URL',
-                  isDense: true,
-                  border: InputBorder.none,
-                ),
-                keyboardType: TextInputType.url,
-                textInputAction: TextInputAction.go,
-                onSubmitted: (_) => _submit(),
-              ),
-            ),
-            IconButton(
-              key: const Key('browser-go'),
-              tooltip: 'Open',
-              visualDensity: VisualDensity.compact,
-              onPressed: widget.enabled ? _submit : null,
-              icon: const Icon(Icons.open_in_new),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Bottom sheet listing the bookmarks: tap to open as a temporary tab,
-/// trash to delete, plus "Bookmark current page".
-class _BookmarksSheet extends StatefulWidget {
-  const _BookmarksSheet({
-    required this.bookmarks,
-    required this.currentUrl,
-    required this.store,
-    required this.onOpen,
-    required this.onBookmarkCurrent,
-  });
-
-  final List<Bookmark> bookmarks;
-  final String? currentUrl;
-  final BookmarksStore store;
-  final ValueChanged<String> onOpen;
-  final VoidCallback onBookmarkCurrent;
-
-  @override
-  State<_BookmarksSheet> createState() => _BookmarksSheetState();
-}
-
-class _BookmarksSheetState extends State<_BookmarksSheet> {
-  late final List<Bookmark> _bookmarks = List.of(widget.bookmarks);
-
-  Future<void> _delete(Bookmark bookmark) async {
-    setState(() => _bookmarks.removeWhere((b) => b.url == bookmark.url));
-    await widget.store.save(_bookmarks);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SafeArea(
-      child: SizedBox(
-        height: 420,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-              child: Text('Bookmarks', style: theme.textTheme.titleMedium),
-            ),
-            if (widget.currentUrl != null)
-              ListTile(
-                key: const Key('bookmark-current'),
-                leading: const Icon(Icons.star_outline),
-                title: const Text('Bookmark current page'),
-                subtitle: Text(widget.currentUrl!),
-                onTap: widget.onBookmarkCurrent,
-              ),
-            const Divider(height: 1),
-            Expanded(
-              child: _bookmarks.isEmpty
-                  ? Center(
-                      child: Text(
-                        'No bookmarks yet',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.outline,
-                        ),
-                      ),
-                    )
-                  : ListView.builder(
-                      itemCount: _bookmarks.length,
-                      itemBuilder: (context, index) {
-                        final bookmark = _bookmarks[index];
-                        return ListTile(
-                          key: Key('bookmark-${bookmark.url}'),
-                          leading: const Icon(Icons.bookmark_outline),
-                          title: Text(bookmark.name),
-                          subtitle: Text(bookmark.url),
-                          onTap: () => widget.onOpen(bookmark.url),
-                          trailing: IconButton(
-                            icon: const Icon(Icons.delete_outline),
-                            tooltip: 'Delete bookmark',
-                            onPressed: () => _delete(bookmark),
-                          ),
-                        );
-                      },
-                    ),
-            ),
-          ],
-        ),
       ),
     );
   }
@@ -3033,62 +3118,6 @@ class _PttPreview extends StatelessWidget {
   }
 }
 
-/// Small VPN status pill (top-left of the home screen).
-class _VpnIndicator extends StatelessWidget {
-  const _VpnIndicator({required this.vpn, this.retrying = false});
-
-  final VpnController vpn;
-
-  /// True while a reconnect attempt is scheduled after a drop.
-  final bool retrying;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ListenableBuilder(
-      listenable: vpn,
-      builder: (context, _) {
-        final (label, color) = switch (vpn.state) {
-          VpnConnectionState.connected => ('VPN on', Colors.green),
-          VpnConnectionState.connecting ||
-          VpnConnectionState.disconnecting => ('VPN…', Colors.amber),
-          VpnConnectionState.error => ('VPN error', scheme.error),
-          VpnConnectionState.disconnected =>
-            retrying
-                ? ('VPN retry…', Colors.amber)
-                : ('VPN off', scheme.outline),
-        };
-        return Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest.withValues(alpha: 0.85),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: scheme.outlineVariant),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(shape: BoxShape.circle, color: color),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                key: const Key('vpn-indicator'),
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-    );
-  }
-}
-
 /// GoProxy health dot in the drawer row.
 class _GoProxyDot extends StatelessWidget {
   const _GoProxyDot({required this.level});
@@ -3116,8 +3145,8 @@ class _GoProxyDot extends StatelessWidget {
   }
 }
 
-/// One server in the drawer: icon, name · address on ONE line; the active
-/// one highlighted. Edit / Copy address / Delete in the ⋮ menu (also on a
+/// One server in the drawer: icon, name and under it the address, in a row
+/// that is easy to hit; the active one highlighted. Edit / Copy address / Delete in the ⋮ menu (also on a
 /// long-press); a temporary tab has ✕ instead.
 class _ServerRow extends StatefulWidget {
   const _ServerRow({
@@ -3125,16 +3154,28 @@ class _ServerRow extends StatefulWidget {
     required this.server,
     required this.selected,
     required this.onTap,
+    required this.answers,
+    required this.handle,
+    required this.onReorder,
     required this.onClose,
     required this.onEdit,
+    required this.onCopy,
     required this.onDelete,
   });
+
+  /// Whether its PC answers; null: not known.
+  final bool? answers;
+
+  /// Shown in place of the menu while the order is changed.
+  final Widget? handle;
+  final VoidCallback onReorder;
 
   final Server server;
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback onClose;
   final VoidCallback onEdit;
+  final VoidCallback onCopy;
   final VoidCallback onDelete;
 
   @override
@@ -3143,16 +3184,6 @@ class _ServerRow extends StatefulWidget {
 
 class _ServerRowState extends State<_ServerRow> {
   final _menu = GlobalKey<PopupMenuButtonState<String>>();
-
-  static IconData _iconFor(Server s) {
-    if (s.temporary) return Icons.public;
-    return switch (s.type) {
-      ServerType.opencode => Icons.terminal_rounded,
-      ServerType.dsh => Icons.smart_toy_outlined,
-      ServerType.vscode => Icons.code_rounded,
-      ServerType.web => Icons.public,
-    };
-  }
 
   /// `host[:port][/path]`: the scheme adds nothing here.
   static String _addressOf(String url) {
@@ -3168,10 +3199,9 @@ class _ServerRowState extends State<_ServerRow> {
       case 'edit':
         widget.onEdit();
       case 'copy':
-        Clipboard.setData(ClipboardData(text: widget.server.url));
-        ScaffoldMessenger.maybeOf(context)
-          ?..hideCurrentSnackBar()
-          ..showSnackBar(const SnackBar(content: Text('Address copied')));
+        widget.onCopy();
+      case 'reorder':
+        widget.onReorder();
       case 'delete':
         widget.onDelete();
     }
@@ -3183,87 +3213,132 @@ class _ServerRowState extends State<_ServerRow> {
     final scheme = theme.colorScheme;
     final s = widget.server;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: ListTile(
-        dense: true,
-        visualDensity: const VisualDensity(vertical: -2),
-        contentPadding: const EdgeInsets.only(left: 12),
+        // Two lines need both: the higher one of them counts.
+        minTileHeight: s.temporary ? 52 : 72,
+        minVerticalPadding: s.temporary ? 4 : 12,
+        contentPadding: const EdgeInsets.only(left: 12, right: 4),
         horizontalTitleGap: 12,
-        minLeadingWidth: 20,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         selected: widget.selected,
         selectedTileColor: scheme.primaryContainer.withValues(alpha: 0.45),
-        leading: Icon(_iconFor(s), size: 20),
-        title: Row(
-          children: [
-            // The name keeps what it needs (up to a cap); the address gets
-            // ALL the rest (Flexible + Expanded would split it in half).
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 130),
-              child: Text(
-                s.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                _addressOf(s.url),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
+        leading: _ServerIcon(server: s, answers: widget.answers),
+        title: Text(
+          s.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+            color: widget.selected ? scheme.primary : null,
+          ),
+        ),
+        subtitle: Text(
+          s.type == ServerType.terminal ? 'Terminal' : _addressOf(s.url),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
         ),
         onTap: widget.onTap,
         onLongPress: s.temporary
             ? null
             : () => _menu.currentState?.showButtonMenu(),
-        trailing: s.temporary
-            ? IconButton(
-                key: Key('close-tab-${s.id}'),
-                icon: const Icon(Icons.close),
-                tooltip: 'Close tab',
-                visualDensity: VisualDensity.compact,
-                onPressed: widget.onClose,
-              )
-            : PopupMenuButton<String>(
-                key: _menu,
-                tooltip: 'Server options',
-                icon: Icon(Icons.more_vert, key: Key('server-menu-${s.id}')),
-                onSelected: _act,
-                itemBuilder: (_) => const [
-                  PopupMenuItem(
-                    key: Key('server-edit'),
-                    value: 'edit',
-                    child: ListTile(
-                      leading: Icon(Icons.edit_outlined),
-                      title: Text('Edit'),
+        trailing:
+            widget.handle ??
+            (s.temporary
+                ? IconButton(
+                    key: Key('close-tab-${s.id}'),
+                    icon: const Icon(Icons.close),
+                    tooltip: 'Close tab',
+                    onPressed: widget.onClose,
+                  )
+                : PopupMenuButton<String>(
+                    key: _menu,
+                    tooltip: 'Server options',
+                    icon: Icon(
+                      Icons.more_vert,
+                      key: Key('server-menu-${s.id}'),
                     ),
-                  ),
-                  PopupMenuItem(
-                    key: Key('server-copy'),
-                    value: 'copy',
-                    child: ListTile(
-                      leading: Icon(Icons.copy_rounded),
-                      title: Text('Copy address'),
-                    ),
-                  ),
-                  PopupMenuItem(
-                    key: Key('server-delete'),
-                    value: 'delete',
-                    child: ListTile(
-                      leading: Icon(Icons.delete_outline),
-                      title: Text('Delete'),
-                    ),
-                  ),
-                ],
+                    onSelected: _act,
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        key: Key('server-edit'),
+                        value: 'edit',
+                        child: ListTile(
+                          leading: Icon(Icons.edit_outlined),
+                          title: Text('Edit'),
+                        ),
+                      ),
+                      if (s.type != ServerType.terminal)
+                        const PopupMenuItem(
+                          key: Key('server-copy'),
+                          value: 'copy',
+                          child: ListTile(
+                            leading: Icon(Icons.copy_rounded),
+                            title: Text('Copy address'),
+                          ),
+                        ),
+                      const PopupMenuItem(
+                        key: Key('server-reorder'),
+                        value: 'reorder',
+                        child: ListTile(
+                          leading: Icon(Icons.swap_vert),
+                          title: Text('Change the order'),
+                        ),
+                      ),
+                      const PopupMenuItem(
+                        key: Key('server-delete'),
+                        value: 'delete',
+                        child: ListTile(
+                          leading: Icon(Icons.delete_outline),
+                          title: Text('Delete'),
+                        ),
+                      ),
+                    ],
+                  )),
+      ),
+    );
+  }
+}
+
+/// A server's symbol, with a dot that says whether its PC answers.
+class _ServerIcon extends StatelessWidget {
+  const _ServerIcon({required this.server, required this.answers});
+
+  final Server server;
+  final bool? answers;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final icon = ServerIcon(server: server, size: server.temporary ? 32 : 40);
+    final answers = this.answers;
+    if (answers == null) return icon;
+    return Tooltip(
+      message: answers
+          ? '${server.name} answers'
+          : '${server.name} does not answer',
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          icon,
+          Positioned(
+            right: -4,
+            bottom: -4,
+            child: Container(
+              key: Key('server-dot-${server.id}-${answers ? 'on' : 'off'}'),
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: answers ? Colors.green.shade500 : scheme.outline,
+                border: Border.all(color: scheme.surface, width: 2),
               ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -3273,6 +3348,8 @@ class _ServerRowState extends State<_ServerRow> {
 /// (health dot; only once connected), Browser and Settings.
 class _DrawerStrip extends StatelessWidget {
   const _DrawerStrip({
+    required this.vpnConfigured,
+    required this.onVpnAdd,
     required this.vpnEnabled,
     required this.vpnState,
     required this.onVpnChanged,
@@ -3280,9 +3357,14 @@ class _DrawerStrip extends StatelessWidget {
     required this.onGoProxy,
     required this.browserOpen,
     required this.onBrowser,
+    required this.dictations,
+    required this.onDictations,
     required this.onSettings,
   });
 
+  /// A profile is imported: without one there is nothing to switch on.
+  final bool vpnConfigured;
+  final VoidCallback onVpnAdd;
   final bool vpnEnabled;
   final String vpnState;
   final ValueChanged<bool> onVpnChanged;
@@ -3290,6 +3372,11 @@ class _DrawerStrip extends StatelessWidget {
   final VoidCallback onGoProxy;
   final bool browserOpen;
   final VoidCallback onBrowser;
+
+  /// The entry shows once something was dictated, on pages that take text
+  /// ([onDictations] not null).
+  final RecentDictations dictations;
+  final VoidCallback? onDictations;
   final VoidCallback onSettings;
 
   @override
@@ -3345,28 +3432,42 @@ class _DrawerStrip extends StatelessWidget {
       child: Row(
         children: [
           // VPN: icon + switch (its state is the icon's tooltip).
-          Row(
-            key: const Key('vpn-enabled-toggle'),
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Tooltip(
-                message: 'VPN: ${vpnState.toLowerCase()}',
-                child: Icon(
-                  vpnEnabled ? Icons.vpn_lock : Icons.vpn_lock_outlined,
-                  size: 22,
-                  color: vpnEnabled ? scheme.primary : null,
+          if (!vpnConfigured)
+            action(
+              key: const Key('vpn-add'),
+              icon: Icons.vpn_lock_outlined,
+              label: 'Add VPN',
+              onTap: onVpnAdd,
+            )
+          else
+            MergeSemantics(
+              child: Semantics(
+                label: 'VPN, ${vpnState.toLowerCase()}',
+                child: Row(
+                  key: const Key('vpn-enabled-toggle'),
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Tooltip(
+                      message: 'VPN: ${vpnState.toLowerCase()}',
+                      excludeFromSemantics: true,
+                      child: Icon(
+                        vpnEnabled ? Icons.vpn_lock : Icons.vpn_lock_outlined,
+                        size: 22,
+                        color: vpnEnabled ? scheme.primary : null,
+                      ),
+                    ),
+                    Transform.scale(
+                      scale: 0.8,
+                      child: Switch(
+                        key: const Key('vpn-enabled-switch'),
+                        value: vpnEnabled,
+                        onChanged: onVpnChanged,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              Transform.scale(
-                scale: 0.8,
-                child: Switch(
-                  key: const Key('vpn-enabled-switch'),
-                  value: vpnEnabled,
-                  onChanged: onVpnChanged,
-                ),
-              ),
-            ],
-          ),
+            ),
           ListenableBuilder(
             listenable: goProxy,
             builder: (context, _) => goProxy.isConfigured
@@ -3383,6 +3484,14 @@ class _DrawerStrip extends StatelessWidget {
             active: browserOpen,
             onTap: onBrowser,
           ),
+          if (onDictations != null && dictations.entries.isNotEmpty)
+            action(
+              key: const Key('recent-dictations'),
+              icon: Icons.history_rounded,
+              label: 'Dictated',
+              tooltip: 'Recent dictations',
+              onTap: onDictations!,
+            ),
           action(
             key: const Key('settings-button'),
             icon: Icons.settings_outlined,

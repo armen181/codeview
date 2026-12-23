@@ -6,7 +6,9 @@ import 'package:codeview/goproxy/goproxy_connection.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/ui/goproxy_settings_tab.dart';
 import 'package:codeview/data/settings_store.dart';
+import 'package:codeview/platform/app_theme.dart';
 import 'package:codeview/speech/speech_service.dart';
+import 'package:codeview/screens/vpn_settings_section.dart';
 import 'package:codeview/vpn/vpn_controller.dart';
 
 /// Fallback recognition languages when the device's recognizer doesn't
@@ -23,6 +25,9 @@ const Map<String, String> kFallbackRecognitionLanguages = {
   'de-DE': 'German',
 };
 
+/// The tabs of [SettingsScreen], in their order.
+enum SettingsTab { voice, gestures, vpn, display, aiEditing, goProxy }
+
 /// App settings screen.
 ///
 /// Sections: Voice Input (push-to-talk), Debug. New settings are added as
@@ -31,8 +36,9 @@ class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
     super.key,
     required this.store,
+    this.initialTab = SettingsTab.voice,
     this.vpnController,
-    this.onVpnConnect,
+    this.onVpnSwitch,
     this.aiConnectionCheck = checkAiConnection,
     this.goProxy,
     this.onGoProxyImport,
@@ -56,6 +62,9 @@ class SettingsScreen extends StatefulWidget {
 
   final SettingsStore store;
 
+  /// The tab to open with.
+  final SettingsTab initialTab;
+
   /// Settings > AI Editing > Test connection (injectable for tests).
   final Future<AiConnectionResult> Function(AiSettings settings)
   aiConnectionCheck;
@@ -64,10 +73,9 @@ class SettingsScreen extends StatefulWidget {
   /// VPN status/controls row is hidden and only the reload setting shows.
   final VpnController? vpnController;
 
-  /// The home screen's unified connect path (reads profile + credentials
-  /// from the store, with the connect timeout and retry bookkeeping).
-  /// Every connect action in the VPN tab must go through this.
-  final Future<void> Function()? onVpnConnect;
+  /// The home screen's VPN switch, the same as in the drawer. Every connect
+  /// and disconnect in the VPN tab goes through it.
+  final ValueChanged<bool>? onVpnSwitch;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -108,6 +116,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// Test connection: running, and the last result (null = not run).
   bool _aiTesting = false;
   AiConnectionResult? _aiTestResult;
+
+  /// Counts the tests: only the last one may show its result.
+  int _aiTestRun = 0;
+
+  /// A test result (or a running test) was about the settings as they were.
+  void _dropAiTest() {
+    _aiTestRun++;
+    _aiTesting = false;
+    _aiTestResult = null;
+  }
 
   @override
   void initState() {
@@ -208,6 +226,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _aiModel = values[2] as String;
       _aiEndpoint = values[3] as String;
       _aiApiKey = values[4] as String;
+      _dropAiTest();
       _aiModelController.text = _aiModel;
       _aiEndpointController.text = _aiEndpoint;
       _aiApiKeyController.text = _aiApiKey;
@@ -225,11 +244,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _resetGestures() async {
+    final store = widget.store;
+    await store.resetGestures();
+    final values = await Future.wait([
+      store.loadDrawerZoneTop(),
+      store.loadDrawerZoneHeight(),
+      store.loadDrawerSwipe(),
+      store.loadSwitchZoneBottom(),
+      store.loadSwitchZoneHeight(),
+      store.loadSwitchSwipe(),
+    ]);
+    if (!mounted) return;
+    setState(() {
+      _drawerZoneTop = values[0];
+      _drawerZoneHeight = values[1];
+      _drawerSwipe = values[2];
+      _switchZoneBottom = values[3];
+      _switchZoneHeight = values[4];
+      _switchSwipe = values[5];
+    });
+  }
+
   String get _voiceLanguagesSummary {
-    if (_voiceLanguages.isEmpty) return 'System default';
-    return _voiceLanguages
-        .map((code) => _languageNames[code] ?? code)
-        .join(', ');
+    if (_voiceLanguages.isEmpty) return 'Phone language';
+    final code = _voiceLanguages.first;
+    return _languageNames[code] ?? code;
   }
 
   Future<void> _pickVoiceLanguages() async {
@@ -240,14 +280,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     // curated list — recognition still works, unsupported codes are
     // silently ignored by the service.
     final available = queried.isEmpty ? kFallbackRecognitionLanguages : queried;
-    final picked = await showDialog<List<String>>(
+    final code = await showDialog<String>(
       context: context,
       builder: (context) => _LanguagePickerDialog(
         available: available,
-        selected: _voiceLanguages,
+        selected: _voiceLanguages.firstOrNull ?? '',
       ),
     );
-    if (picked == null || !mounted) return;
+    if (code == null || !mounted) return;
+    final picked = [if (code.isNotEmpty) code];
     setState(() {
       _voiceLanguages = picked;
       _languageNames = available;
@@ -259,7 +300,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return DefaultTabController(
-      length: 6,
+      length: SettingsTab.values.length,
+      initialIndex: widget.initialTab.index,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Settings'),
@@ -320,7 +362,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               ListTile(
                 key: const Key('voice-languages-tile'),
-                title: const Text('Recognition languages'),
+                title: const Text('Recognition language'),
                 subtitle: Text(_voiceLanguagesSummary),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _pickVoiceLanguages,
@@ -460,13 +502,25 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   widget.store.setSwitchSwipe(v);
                 },
               ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                  child: TextButton.icon(
+                    key: const Key('gestures-reset'),
+                    onPressed: _resetGestures,
+                    icon: const Icon(Icons.restart_alt),
+                    label: const Text('Back to the defaults'),
+                  ),
+                ),
+              ),
             ]),
             _sectionList(<Widget>[
               if (widget.vpnController != null)
-                _VpnSettingsRow(
+                VpnSettingsSection(
                   vpn: widget.vpnController!,
                   store: widget.store,
-                  onConnect: widget.onVpnConnect,
+                  onSwitch: widget.onVpnSwitch,
                 ),
               _PercentSliderTile(
                 key: const Key('vpn-reload-delay-slider'),
@@ -482,6 +536,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ]),
             _sectionList(<Widget>[
+              const ListTile(
+                title: Text('Theme'),
+                subtitle: Text(
+                  "For codeview's own screens. The servers' pages follow the "
+                  'phone.',
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: ValueListenableBuilder(
+                  valueListenable: appTheme,
+                  builder: (context, mode, _) => SegmentedButton<ThemeMode>(
+                    key: const Key('theme-selector'),
+                    segments: const [
+                      ButtonSegment(
+                        value: ThemeMode.system,
+                        label: Text('Phone'),
+                        icon: Icon(Icons.brightness_auto_outlined),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.light,
+                        label: Text('Light'),
+                        icon: Icon(Icons.light_mode_outlined),
+                      ),
+                      ButtonSegment(
+                        value: ThemeMode.dark,
+                        label: Text('Dark'),
+                        icon: Icon(Icons.dark_mode_outlined),
+                      ),
+                    ],
+                    selected: {mode},
+                    onSelectionChanged: (selection) =>
+                        setAppTheme(widget.store, selection.first),
+                  ),
+                ),
+              ),
               SwitchListTile(
                 key: const Key('keep-screen-on-toggle'),
                 title: const Text('Keep screen awake'),
@@ -545,6 +635,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// "Test connection": one real mini edit with the CURRENT settings
   /// (unsaved typing included), result shown inline.
   Future<void> _runAiTest() async {
+    final run = ++_aiTestRun;
     setState(() {
       _aiTesting = true;
       _aiTestResult = null;
@@ -561,7 +652,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         applyMode: _aiApplyMode,
       ),
     );
-    if (!mounted) return;
+    if (!mounted || run != _aiTestRun) return;
     setState(() {
       _aiTesting = false;
       _aiTestResult = result;
@@ -674,7 +765,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               border: const OutlineInputBorder(),
             ),
             onChanged: (v) {
-              setState(() => _aiModel = v);
+              setState(() {
+                _aiModel = v;
+                _dropAiTest();
+              });
               widget.store.setAiModel(v);
             },
           ),
@@ -697,7 +791,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 helperMaxLines: 2,
               ),
               onChanged: (v) {
-                setState(() => _aiEndpoint = v);
+                setState(() {
+                  _aiEndpoint = v;
+                  _dropAiTest();
+                });
                 widget.store.setAiEndpoint(v);
               },
             ),
@@ -722,7 +819,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             onChanged: (v) {
-              setState(() => _aiApiKey = v);
+              setState(() {
+                _aiApiKey = v;
+                _dropAiTest();
+              });
               widget.store.setAiApiKey(v);
             },
           ),
@@ -748,6 +848,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               Slider(
                 key: const Key('ai-temperature-slider'),
+                semanticFormatterCallback: (v) =>
+                    'Temperature ${v.toStringAsFixed(2)}',
                 value: _aiTemperature,
                 min: 0,
                 max: 1,
@@ -831,14 +933,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ]);
   }
 
-  /// Applies a provider selection: prefills the endpoint (empty for
-  /// providers without one, e.g. Custom Endpoint) and the model default.
-  void _onAiProviderChanged(String id) {
+  /// Applies a provider selection. Model, endpoint and key belong to ONE
+  /// provider: the old one's are put aside, the new one's come back (or its
+  /// defaults, with an empty key).
+  Future<void> _onAiProviderChanged(String id) async {
+    if (id == _aiProvider) return;
+    final store = widget.store;
+    await store.rememberAiSetup();
+    final before = await store.loadAiSetup(id);
+    if (!mounted) return;
     final provider = aiProviderById(id);
     setState(() {
       _aiProvider = id;
-      if (provider.defaultModel.isNotEmpty) _aiModel = provider.defaultModel;
-      _aiEndpoint = provider.defaultEndpoint;
+      _aiModel = before?.model ?? provider.defaultModel;
+      _aiEndpoint = before?.endpoint ?? provider.defaultEndpoint;
+      _aiApiKey = before?.apiKey ?? '';
       // GoProxy has no fixed address: use the connected one.
       final goProxy = widget.goProxy;
       if (id == 'goproxy' && goProxy != null && goProxy.isConfigured) {
@@ -846,10 +955,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       _aiModelController.text = _aiModel;
       _aiEndpointController.text = _aiEndpoint;
+      _aiApiKeyController.text = _aiApiKey;
+      _dropAiTest();
     });
-    widget.store.setAiProvider(id);
-    widget.store.setAiModel(_aiModel);
-    widget.store.setAiEndpoint(_aiEndpoint);
+    await store.setAiProvider(id);
+    await store.setAiModel(_aiModel);
+    await store.setAiEndpoint(_aiEndpoint);
+    await store.setAiApiKey(_aiApiKey);
   }
 
   /// A scrollable group of settings items inside one card (used as the
@@ -900,89 +1012,84 @@ class _PercentSliderTile extends StatelessWidget {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(child: Text(title, style: theme.textTheme.bodyMedium)),
-              Text(
-                '$value $suffix',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.colorScheme.primary,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+      // One thing for a screen reader: the slider, named by its title.
+      child: MergeSemantics(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(child: Text(title, style: theme.textTheme.bodyMedium)),
+                ExcludeSemantics(
+                  child: Text(
+                    '$value$suffix',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: theme.colorScheme.primary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ),
-              ),
-            ],
-          ),
-          Slider(
-            value: value.toDouble(),
-            min: min.toDouble(),
-            max: max.toDouble(),
-            divisions: max - min,
-            label: '$value%',
-            onChanged: (v) => onChanged(v.round()),
-          ),
-        ],
+              ],
+            ),
+            Slider(
+              value: value.toDouble(),
+              min: min.toDouble(),
+              max: max.toDouble(),
+              divisions: max - min,
+              label: '$value%',
+              semanticFormatterCallback: (v) => '${v.round()}$suffix',
+              onChanged: (v) => onChanged(v.round()),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-/// Multi-select dialog for the push-to-talk recognition languages.
-///
-/// "System default" (empty selection) is the first row; checking any
-/// language turns it off. Languages are sorted by display name.
-class _LanguagePickerDialog extends StatefulWidget {
+/// Chooses the push-to-talk recognition language; a tap is enough. One, not
+/// several: the speech service hears one language per dictation. Pops with
+/// its code, '' for the phone's language.
+class _LanguagePickerDialog extends StatelessWidget {
   const _LanguagePickerDialog({
     required this.available,
     required this.selected,
   });
 
   final Map<String, String> available;
-  final List<String> selected;
-
-  @override
-  State<_LanguagePickerDialog> createState() => _LanguagePickerDialogState();
-}
-
-class _LanguagePickerDialogState extends State<_LanguagePickerDialog> {
-  late final Set<String> _selected = widget.selected.toSet();
+  final String selected;
 
   @override
   Widget build(BuildContext context) {
-    final entries = widget.available.entries.toList()
+    final entries = available.entries.toList()
       ..sort((a, b) => a.value.compareTo(b.value));
     return AlertDialog(
-      title: const Text('Recognition languages'),
+      title: const Text('Recognition language'),
+      contentPadding: const EdgeInsets.symmetric(vertical: 16),
       content: SizedBox(
         width: double.maxFinite,
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            CheckboxListTile(
-              key: const Key('lang-system-default'),
-              title: const Text('System default'),
-              subtitle: const Text('Let the device pick the language'),
-              value: _selected.isEmpty,
-              onChanged: (_) => setState(_selected.clear),
-            ),
-            const Divider(height: 1),
-            for (final entry in entries)
-              CheckboxListTile(
-                key: Key('lang-${entry.key}'),
-                title: Text(entry.value),
-                value: _selected.contains(entry.key),
-                onChanged: (checked) => setState(() {
-                  if (checked == true) {
-                    _selected.add(entry.key);
-                  } else {
-                    _selected.remove(entry.key);
-                  }
-                }),
+        child: RadioGroup<String>(
+          groupValue: selected,
+          onChanged: (code) => Navigator.of(context).pop(code),
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const RadioListTile<String>(
+                key: Key('lang-system-default'),
+                title: Text('Phone language'),
+                value: '',
+                toggleable: false,
               ),
-          ],
+              const Divider(height: 1),
+              for (final entry in entries)
+                RadioListTile<String>(
+                  key: Key('lang-${entry.key}'),
+                  title: Text(entry.value),
+                  value: entry.key,
+                ),
+            ],
+          ),
         ),
       ),
       actions: [
@@ -990,258 +1097,7 @@ class _LanguagePickerDialogState extends State<_LanguagePickerDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(_selected.toList()),
-          child: const Text('Save'),
-        ),
       ],
-    );
-  }
-}
-
-/// VPN controls inside the Settings VPN tab: status, import, connect/
-/// disconnect, credentials and profile removal. The flow lives here — the
-/// home screen only shares the controller (for the top indicator), the
-/// unified connect path, and the auto-connect.
-class _VpnSettingsRow extends StatefulWidget {
-  const _VpnSettingsRow({
-    required this.vpn,
-    required this.store,
-    this.onConnect,
-  });
-
-  final VpnController vpn;
-  final SettingsStore store;
-
-  /// The home screen's unified connect path; falls back to a direct
-  /// credential-less connect when absent (never the case in the app).
-  final Future<void> Function()? onConnect;
-
-  @override
-  State<_VpnSettingsRow> createState() => _VpnSettingsRowState();
-}
-
-class _VpnSettingsRowState extends State<_VpnSettingsRow> {
-  final _username = TextEditingController();
-  final _password = TextEditingController();
-  bool _passwordVisible = false;
-  bool _loaded = false;
-  String _profileName = '';
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _username.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  /// The profile's display name — also the title of the VPN's own
-  /// notification (passed to the engine on connect).
-  final TextEditingController _name = TextEditingController();
-
-  Future<void> _load() async {
-    _username.text = await widget.store.loadVpnUsername();
-    _password.text = await widget.store.loadVpnPassword();
-    _profileName = await widget.store.loadVpnName();
-    _name.text = _profileName;
-    if (mounted) setState(() => _loaded = true);
-  }
-
-  Future<void> _connect() async {
-    final config = await widget.store.loadVpnConfig();
-    if (!mounted) return;
-    if (config.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Import an .ovpn profile first')),
-      );
-      return;
-    }
-    if (widget.onConnect != null) {
-      await widget.onConnect!();
-      return;
-    }
-    widget.vpn.connect(
-      config,
-      await widget.store.loadVpnName(),
-      username: _username.text.isEmpty ? null : _username.text,
-      password: _password.text.isEmpty ? null : _password.text,
-    );
-  }
-
-  Future<void> _import() async {
-    final pick = await pickVpnProfile();
-    if (!mounted || !pick.ok || pick.config.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Profile import cancelled')),
-        );
-      }
-      return;
-    }
-    await widget.store.setVpnConfig(pick.config);
-    await widget.store.setVpnName(pick.name);
-    if (!mounted) return;
-    _name.text = pick.name;
-    setState(() => _profileName = pick.name);
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('Profile ${pick.name} imported')));
-    await _connect();
-  }
-
-  Future<void> _removeProfile() async {
-    await widget.store.setVpnConfig('');
-    await widget.store.setVpnName('');
-    await widget.store.setVpnUsername('');
-    await widget.store.setVpnPassword('');
-    widget.vpn.disconnect();
-    if (!mounted) return;
-    _name.clear();
-    _username.clear();
-    _password.clear();
-    setState(() => _profileName = '');
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('VPN profile removed')));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return ListenableBuilder(
-      listenable: widget.vpn,
-      builder: (context, _) {
-        final connected = widget.vpn.state == VpnConnectionState.connected;
-        final busy =
-            widget.vpn.state == VpnConnectionState.connecting ||
-            widget.vpn.state == VpnConnectionState.disconnecting;
-        final (label, color) = switch (widget.vpn.state) {
-          VpnConnectionState.connected => ('Connected', Colors.green),
-          VpnConnectionState.connecting ||
-          VpnConnectionState.disconnecting => ('Connecting…', Colors.amber),
-          VpnConnectionState.error => ('Error', scheme.error),
-          VpnConnectionState.disconnected => ('Disconnected', scheme.outline),
-        };
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ListTile(
-              key: const Key('vpn-settings-row'),
-              leading: Icon(Icons.vpn_lock, color: color),
-              title: Text(_profileName.isEmpty ? 'VPN' : 'VPN — $_profileName'),
-              subtitle: Text(
-                widget.vpn.state == VpnConnectionState.error &&
-                        widget.vpn.error != null
-                    ? 'Error — ${widget.vpn.error}'
-                    : label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-              ),
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    key: const Key('vpn-import'),
-                    tooltip: 'Import .ovpn',
-                    onPressed: _import,
-                    icon: const Icon(Icons.file_open_outlined),
-                  ),
-                  IconButton(
-                    key: const Key('vpn-toggle'),
-                    tooltip: connected ? 'Disconnect' : 'Connect',
-                    onPressed: busy
-                        ? null
-                        : (connected ? widget.vpn.disconnect : _connect),
-                    icon: Icon(
-                      connected ? Icons.power_settings_new : Icons.power,
-                      color: connected ? Colors.green : null,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            // Credentials for profiles with an `auth-user-pass`:
-            // sent through the unified connect path with the profile.
-            if (_loaded) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: TextField(
-                  key: const Key('vpn-name-field'),
-                  controller: _name,
-                  decoration: const InputDecoration(
-                    labelText: 'Name',
-                    helperText:
-                        'Shown in the VPN notification (from the next connect)',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (v) {
-                    setState(() => _profileName = v.trim());
-                    widget.store.setVpnName(v.trim());
-                  },
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: TextField(
-                  key: const Key('vpn-username-field'),
-                  controller: _username,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: const InputDecoration(
-                    labelText: 'VPN username',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                  onChanged: (v) => widget.store.setVpnUsername(v),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-                child: TextField(
-                  key: const Key('vpn-password-field'),
-                  controller: _password,
-                  obscureText: !_passwordVisible,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: 'VPN password',
-                    border: const OutlineInputBorder(),
-                    isDense: true,
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        _passwordVisible
-                            ? Icons.visibility_off
-                            : Icons.visibility,
-                      ),
-                      tooltip: _passwordVisible ? 'Hide' : 'Show',
-                      onPressed: () =>
-                          setState(() => _passwordVisible = !_passwordVisible),
-                    ),
-                  ),
-                  onChanged: (v) => widget.store.setVpnPassword(v),
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: TextButton.icon(
-                  key: const Key('vpn-remove-profile'),
-                  onPressed: _removeProfile,
-                  icon: const Icon(Icons.delete_outline),
-                  label: const Text('Remove profile'),
-                ),
-              ),
-            ],
-          ],
-        );
-      },
     );
   }
 }

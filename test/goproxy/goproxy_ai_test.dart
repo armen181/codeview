@@ -58,6 +58,9 @@ void main() {
     });
     final base = 'http://127.0.0.1:${server.port}';
     final store = SettingsStore();
+    await store.setAiProvider('openai');
+    await store.setAiModel('my-model');
+    await store.setAiApiKey('sk-test-mine');
 
     final model = await configureAiEditingFromGoProxy(
       connection: GoProxyConnection(
@@ -76,5 +79,63 @@ void main() {
     expect(await store.loadAiEndpoint(), base);
     expect(await store.loadAiApiKey(), 'utok');
     expect(await store.loadAiModel(), 'deepseek-v4.1-flash');
+    // Going back to the provider before finds its key again.
+    final before = await store.loadAiSetup('openai');
+    expect(before?.apiKey, 'sk-test-mine');
+    expect(before?.model, 'my-model');
+  });
+
+  test('set up again, the model list fails: the new key is kept, because '
+      'GoProxy took the old one back', () async {
+    SharedPreferences.setMockInitialValues({});
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      await utf8.decoder.bind(request).join();
+      final key = '${request.method} ${request.uri.path}';
+      request.response
+        ..statusCode = key == 'GET /v1/models' ? 502 : 200
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode(switch (key) {
+            'GET /api/users' => {
+              'users': [
+                {'id': 'u1', 'name': 'codeview', 'enabled': true},
+              ],
+            },
+            'POST /api/users/u1/regenerate-token' => {'token': 'new-token'},
+            _ => {'error': 'nope'},
+          }),
+        );
+      await request.response.close();
+    });
+    final base = 'http://127.0.0.1:${server.port}';
+    final store = SettingsStore();
+    Future<void> setUpAgain() => configureAiEditingFromGoProxy(
+      connection: GoProxyConnection(
+        adminUrl: base,
+        proxyUrl: base,
+        deviceToken: 'gpx_dev',
+      ),
+      store: store,
+    );
+    await store.setAiProvider('goproxy');
+    await store.setAiEndpoint(base);
+    await store.setAiModel('kimi-k3');
+    await store.setAiApiKey('old-token');
+    await expectLater(setUpAgain(), throwsA(anything));
+    expect(await store.loadAiApiKey(), 'new-token');
+    expect(await store.loadAiModel(), 'kimi-k3');
+
+    // Another GoProxy's key, or another provider's, is not touched.
+    await store.setAiEndpoint('http://192.0.2.7:4880');
+    await store.setAiApiKey('of-the-other');
+    await expectLater(setUpAgain(), throwsA(anything));
+    expect(await store.loadAiApiKey(), 'of-the-other');
+    await store.setAiProvider('openai');
+    await store.setAiEndpoint(base);
+    await store.setAiApiKey('sk-test-mine');
+    await expectLater(setUpAgain(), throwsA(anything));
+    expect(await store.loadAiApiKey(), 'sk-test-mine');
   });
 }

@@ -116,4 +116,33 @@ void main() {
     expect(result!.username, 'opencode');
     expect(result!.password, 'Test-pass-12');
   });
+
+  testWidgets('with the user name known, typing starts in the password; the '
+      'dialog scrolls when the keyboard leaves little room', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(700, 260); // landscape + keyboard
+    addTearDown(tester.view.reset);
+    HttpAuthCredentials? result;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => TextButton(
+            onPressed: () async => result = await showHttpAuthDialog(
+              context,
+              host: 'pc:1',
+              defaultUsername: 'opencode',
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    tester.testTextInput.enterText('pw-test');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(result, (username: 'opencode', password: 'pw-test'));
+  });
 }

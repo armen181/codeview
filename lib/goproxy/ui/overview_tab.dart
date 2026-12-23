@@ -1,12 +1,13 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
+import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
+import 'package:codeview/goproxy/ui/request_details.dart';
 import 'package:codeview/goproxy/ui/requests_page.dart';
 import 'package:codeview/goproxy/ui/stats_tab.dart';
 
@@ -17,37 +18,125 @@ String _hm(DateTime t) {
 
 /// GoProxy → Overview: the web UI's Dashboard.
 class OverviewTab extends StatefulWidget {
-  const OverviewTab({super.key, required this.controller, this.active = true});
+  const OverviewTab({super.key, required this.controller});
 
   final GoProxyController controller;
-  final bool active;
 
   @override
   State<OverviewTab> createState() => _OverviewTabState();
 }
 
-class _OverviewTabState extends State<OverviewTab> {
+class _OverviewTabState extends State<OverviewTab> with GpWhileShown {
   GpStats? _today;
   DateTime? _todayAt;
-  Timer? _timer;
+  List<GpActive> _open = const [];
+
+  /// An older GoProxy does not say what is open.
+  bool _noOpenList = false;
 
   GoProxyController get _gp => widget.controller;
 
   @override
-  void initState() {
-    super.initState();
-    _loadToday();
-    // The today strip refreshes at most every 15 s (like the web UI).
-    _timer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (widget.active) _loadToday();
-    });
+  List<GpRead> get reads => [
+    // As often as the web UI.
+    (every: const Duration(seconds: 15), read: _loadToday),
+    (every: const Duration(seconds: 2), read: _loadOpen),
+  ];
+
+  bool _loadingOpen = false;
+
+  /// What GoProxy does right now.
+  Future<void> _loadOpen() async {
+    if (_loadingOpen || _noOpenList) return;
+    _loadingOpen = true;
+    try {
+      final open = await _gp.api.activeRequests();
+      if (mounted) setState(() => _open = open);
+    } on GoProxyException catch (e) {
+      if (e.status == 404) _noOpenList = true;
+      if (mounted && _open.isNotEmpty) setState(() => _open = const []);
+    } finally {
+      _loadingOpen = false;
+    }
   }
 
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
+  Future<void> _openAction(Future<void> Function() call) async {
+    await gpCall(context, () async {
+      try {
+        await call();
+      } on GoProxyException catch (e) {
+        if (e.status != 404) rethrow;
+        // It ended by itself meanwhile.
+      }
+    });
+    await _loadOpen();
   }
+
+  Future<void> _stop(GpActive a) async {
+    if (!await gpConfirm(
+      context,
+      title: 'Stop this request?',
+      body:
+          '${a.model.split('/').last}: ${a.doing}. The program that sent it '
+          'gets an error.',
+      ok: 'Stop',
+      danger: true,
+    )) {
+      return;
+    }
+    await _openAction(() => _gp.api.cancelActive(a.id));
+  }
+
+  List<Widget> _nowList(BuildContext context, GpState state) => [
+    if (_open.isNotEmpty) GpSection('Now · ${_open.length} open'),
+    for (final a in _open)
+      Card(
+        key: ValueKey('goproxy-now-${a.id}'),
+        margin: const EdgeInsets.only(bottom: 8),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      a.model.split('/').last,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      [
+                        if (a.accountId.isNotEmpty)
+                          'on ${state.accountName(a.accountId)}',
+                        a.doing,
+                        if (a.sessionId.isEmpty && a.userName.isNotEmpty)
+                          a.userName,
+                      ].join(' · '),
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ],
+                ),
+              ),
+              if (a.canResume)
+                TextButton(
+                  key: Key('goproxy-now-resume-${a.id}'),
+                  onPressed: () =>
+                      _openAction(() => _gp.api.resumeActive(a.id)),
+                  child: const Text('Resume now'),
+                ),
+              if (a.canCancel)
+                IconButton(
+                  key: Key('goproxy-now-cancel-${a.id}'),
+                  tooltip: 'Stop this request',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => _stop(a),
+                ),
+            ],
+          ),
+        ),
+      ),
+  ];
 
   Future<void> _loadToday() async {
     try {
@@ -196,6 +285,15 @@ class _OverviewTabState extends State<OverviewTab> {
           ),
         ),
       ),
+      const SizedBox(height: 8),
+      _routingCard(context, state),
+      // Below the switches: these come and go all the time.
+      GpSmoothSize(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: _nowList(context, state),
+        ),
+      ),
       if (_today != null) ..._todayStrip(context, _today!),
       if (state.sessionsActive > 0 || state.peakActive)
         Padding(
@@ -214,8 +312,6 @@ class _OverviewTabState extends State<OverviewTab> {
             style: theme.textTheme.bodySmall,
           ),
         ),
-      const SizedBox(height: 8),
-      _routingCard(context, state),
       if (state.groups.isNotEmpty) ...[
         const GpSection('Provider groups'),
         for (final g in state.groups) _GroupCard(group: g, state: state),
@@ -248,7 +344,12 @@ class _OverviewTabState extends State<OverviewTab> {
           child: Text('No requests yet.'),
         ),
       for (final r in state.requests.take(6))
-        GpRequestRow(request: r, accountName: state.accountName(r.accountId)),
+        GpRequestRow(
+          request: r,
+          accountName: state.accountName(r.accountId),
+          onTap: () =>
+              gpShowRequest(context, api: _gp.api, r: r, state: _gp.state),
+        ),
       if (state.version.isNotEmpty)
         Padding(
           padding: const EdgeInsets.only(top: 16),
@@ -306,7 +407,9 @@ class _OverviewTabState extends State<OverviewTab> {
             subtitle: Text(
               state.paused
                   ? 'Paused — turn on to serve requests again'
-                  : 'On — requests go to the next free account',
+                  : state.activeAccount == null
+                  ? 'On'
+                  : 'On — next: ${state.activeAccount!.name}',
             ),
             value: !state.paused,
             onChanged: (on) async {
@@ -316,31 +419,23 @@ class _OverviewTabState extends State<OverviewTab> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: DropdownButtonFormField<String>(
+            child: GpChoice<String>(
               key: const Key('goproxy-preferred'),
-              initialValue: preferredValid ? state.preferred : '',
-              isExpanded: true,
-              decoration: const InputDecoration(
-                labelText: 'Preferred account',
-                isDense: true,
-              ),
-              items: [
-                const DropdownMenuItem(
-                  value: '',
-                  child: Text('Auto (health + order)'),
-                ),
+              label: 'Use first',
+              value: preferredValid ? state.preferred : '',
+              options: {
+                '': 'My order',
                 for (final a in state.accounts)
-                  DropdownMenuItem(
-                    value: a.id,
-                    child: Text('${a.name} [${a.providerLabel}]'),
-                  ),
-              ],
-              onChanged: (v) async {
+                  a.id: '${a.name} [${a.providerLabel}]',
+              },
+              onPicked: (v) async {
                 await gpCall(
                   context,
                   () => _gp.api.setRouting(
-                    rules: [for (final r in state.rules) r.toJson()],
-                    preferred: v ?? '',
+                    rules: [
+                      for (final r in (_gp.state ?? state).rules) r.toJson(),
+                    ],
+                    preferred: v,
                   ),
                 );
                 await _gp.refresh();
@@ -351,9 +446,11 @@ class _OverviewTabState extends State<OverviewTab> {
             leading: const Icon(Icons.sync_rounded),
             title: const Text('Re-check quotas now'),
             onTap: () async {
-              await gpCall(context, _gp.api.recheckQuotas);
+              final done = await gpCallDone(context, _gp.api.recheckQuotas);
               await _gp.refresh();
-              if (context.mounted) gpSnack(context, 'Quotas re-checked');
+              if (done && context.mounted) {
+                gpSnack(context, 'Quotas re-checked');
+              }
             },
           ),
         ],
@@ -361,6 +458,17 @@ class _OverviewTabState extends State<OverviewTab> {
     );
   }
 }
+
+/// "$3.00 of $12.00 · resets in 2h · full ~14:30"; for Open-Design also
+/// what GoProxy itself sent in the window.
+String _windowText(GpQuotaWindow w) => [
+  if (w.amount.isNotEmpty) w.amount,
+  if (w.known && w.resetsAt != null) 'resets ${fmtUntil(w.resetsAt!)}',
+  if (w.fullAt != null) 'full ~${_hm(w.fullAt!)}',
+  if (w.goproxyListUsd > 0)
+    'GoProxy sent ${fmtCount(w.goproxyCredits)} credits, list price '
+        '${fmtUsd(w.goproxyListUsd)}',
+].join(' · ');
 
 /// A provider group: highest member percent per window, earliest reset.
 class _GroupCard extends StatelessWidget {
@@ -379,7 +487,7 @@ class _GroupCard extends StatelessWidget {
     ];
     final windows = <String, ({double percent, DateTime? resets})>{};
     for (final a in members) {
-      for (final w in a.windows) {
+      for (final w in a.windows.where((w) => w.known)) {
         final cur = windows[w.label];
         final resets = cur?.resets == null
             ? w.resetsAt
@@ -464,10 +572,6 @@ class _AccountCard extends StatelessWidget {
     final a = account;
     final (statusText, statusColor) = gpAccountStatus(a, scheme);
     final vpn = state.vpn[a.id];
-    final soonest = [
-      for (final w in a.windows)
-        if (w.resetsAt != null && w.percent >= 70) w,
-    ];
     return Card(
       margin: const EdgeInsets.only(bottom: 8),
       elevation: compact ? 0 : null,
@@ -487,7 +591,7 @@ class _AccountCard extends StatelessWidget {
                   ),
                 ),
                 if (state.preferred == a.id) ...[
-                  gpChip('preferred', scheme.primary),
+                  gpChip('used first', scheme.primary),
                   const SizedBox(width: 4),
                 ],
                 gpChip(statusText, statusColor),
@@ -514,17 +618,8 @@ class _AccountCard extends StatelessWidget {
                 label: w.label,
                 percent: w.percent,
                 limited: w.limited,
-                trailing: w.allowance == null
-                    ? ''
-                    : ' · ${fmtUsd(w.allowance! * w.percent / 100)}',
-              ),
-            if (soonest.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(
-                  '${soonest.first.label} resets ${fmtUntil(soonest.first.resetsAt!)}',
-                  style: theme.textTheme.labelSmall,
-                ),
+                known: w.known,
+                detail: _windowText(w),
               ),
             if (a.tracked5h != null && a.control.isEmpty)
               Text(

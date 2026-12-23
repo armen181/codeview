@@ -200,4 +200,27 @@ void main() {
     // silently turn it into a configured server).
     expect(s.copyWith(zoomPortrait: 150).temporary, isTrue);
   });
+
+  test('a terminal is saved as one', () {
+    const s = Server(
+      id: 'goproxy-terminal-m1',
+      name: 'Office · Terminal',
+      url: 'http://gp:4881',
+      type: ServerType.terminal,
+    );
+    expect(s.toJson()['type'], 'terminal');
+    expect(Server.fromJson(s.toJson()), s);
+    expect(Server.fromJson(s.toJson()).type, ServerType.terminal);
+  });
+
+  test('a terminal an older codeview saved as opencode is one again', () {
+    final read = Server.fromJson(const {
+      'id': 'goproxy-terminal-m1',
+      'name': 'Mine',
+      'url': 'http://gp:4881',
+      'type': 'opencode',
+    });
+    expect(read.type, ServerType.terminal);
+    expect(read.name, 'Mine');
+  });
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
+import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/models/server.dart';
 
 /// Prefix of the ids of DSH servers imported from GoProxy's Remote PCs.
@@ -52,8 +53,23 @@ class DshNotice extends DshSignInResult {
   final bool offerGoProxy;
 }
 
+/// A fresh login link for [server], the DSH of GoProxy PC [pcId]: the PC's
+/// own, or one through GoProxy when DSH answers only on the PC itself.
+Future<String> fetchDshLink(
+  GoProxyClient web,
+  Server server,
+  String pcId, {
+  String? password,
+}) async {
+  if (!isDshThroughGoProxy(server.url)) {
+    final link = await web.dshLogin(pcId, password: password);
+    if (!isLoopbackHost(Uri.tryParse(link)?.host ?? '')) return link;
+  }
+  return web.dshOpen(pcId, password: password);
+}
+
 /// Turns DSH's "sign in" answer (a main-frame 401) into a login link from
-/// GoProxy (`POST /api/machines/{id}/dsh/login`) or a notice. At most one
+/// GoProxy (`POST /api/machines/{id}/dsh/login` or `…/dsh/open`) or a notice. At most one
 /// automatic attempt per server per minute: a second 401 right after one
 /// means DSH refused it, and asking again would loop. Runs one at a time:
 /// two DSH pages never send GoProxy two logins (a wrong remembered password
@@ -69,7 +85,7 @@ class DshSignIn {
 
   /// The login link of the PC's DSH (null = the admin password prompt was
   /// cancelled); throws [GoProxyException].
-  final Future<String?> Function(String machineId) _fetchLink;
+  final Future<String?> Function(Server server, String machineId) _fetchLink;
   final DateTime Function() _now;
 
   static const Duration _gap = Duration(seconds: 60);
@@ -114,7 +130,7 @@ class DshSignIn {
     _lastAttempt[server.id] = now;
     final String? raw;
     try {
-      raw = await _fetchLink(pcId);
+      raw = await _fetchLink(server, pcId);
     } on GoProxyException catch (e) {
       return switch (e.status) {
         // GoProxy says why: not installed or not running, PC unreachable,

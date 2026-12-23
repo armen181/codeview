@@ -1,211 +1,259 @@
-/// The Models page's catalog (go-proxy web UI `providerGroups`): OpenCode
-/// Go, Command Code and Open-Design models joined by a normalized id.
-library;
+part of 'goproxy_models.dart';
 
-/// One provider's offer of a model. Prices are USD per 1M tokens.
-class CatalogOffer {
-  const CatalogOffer({
+/// `GET /api/models`: every model once, by family, the most used first.
+/// GoProxy joins the providers' lists; codeview only shows them.
+class GpCatalog {
+  const GpCatalog({required this.days, required this.families});
+
+  factory GpCatalog.fromJson(Object? json) {
+    final m = _map(json);
+    return GpCatalog(
+      days: _int(m['days']),
+      families: [
+        for (final f in _list(m['families']))
+          GpFamily(
+            name: _str(_map(f)['name']),
+            requests: _int(_map(f)['requests']),
+            models: [
+              for (final x in _list(_map(f)['models'])) GpModel.fromJson(x),
+            ],
+          ),
+      ],
+    );
+  }
+
+  /// "Most used" counts the last [days] days.
+  final int days;
+  final List<GpFamily> families;
+
+  List<GpModel> get models => [for (final f in families) ...f.models];
+
+  /// The model a client means by any of its names, else null.
+  GpModel? find(String id) {
+    final want = _plain(id);
+    return models
+        .where(
+          (m) =>
+              m.key == want ||
+              _plain(m.id) == want ||
+              m.offers.any((o) => _plain(o.id) == want),
+        )
+        .firstOrNull;
+  }
+
+  /// Without the provider and vendor in front, letters and digits only.
+  static String _plain(String id) =>
+      id.split('/').last.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
+
+  /// The full "Show in opencode" list after turning [model] on or off.
+  /// Until the first choice ([modelsSet]) opencode gets every model.
+  List<String> opencodeModels(
+    List<String> current, {
+    required bool modelsSet,
+    required GpModel model,
+    required bool show,
+  }) {
+    final base = modelsSet
+        ? current
+        : [for (final m in models) ...m.opencodeIds];
+    return [
+      for (final id in base)
+        if (!model.opencodeIds.contains(id)) id,
+      if (show) ...model.opencodeIds,
+    ];
+  }
+}
+
+class GpFamily {
+  const GpFamily({
+    required this.name,
+    required this.requests,
+    required this.models,
+  });
+
+  final String name;
+  final int requests;
+  final List<GpModel> models;
+}
+
+class GpModel {
+  const GpModel({
+    required this.key,
+    required this.id,
+    required this.name,
+    this.requests = 0,
+    this.pinned = false,
+    this.popular = false,
+    this.context = 0,
+    this.maxOutput = 0,
+    this.vision = false,
+    this.offers = const [],
+    this.next,
+    this.because = '',
+    this.unavailable = '',
+    this.opencodeIds = const [],
+    this.inOpencode = false,
+  });
+
+  factory GpModel.fromJson(Object? json) {
+    final m = _map(json);
+    return GpModel(
+      key: _str(m['key']),
+      id: _str(m['id']),
+      name: _str(m['name']),
+      requests: _int(m['requests']),
+      pinned: _bool(m['pinned']),
+      popular: _bool(m['popular']),
+      context: _int(m['context']),
+      maxOutput: _int(m['maxOutput']),
+      vision: _bool(m['vision']),
+      offers: [for (final o in _list(m['offers'])) GpOffer.fromJson(o)],
+      next: GpNext.fromJson(m['next']),
+      because: _str(m['because']),
+      unavailable: _str(m['unavailable']),
+      opencodeIds: _strings(m['opencodeIds']),
+      inOpencode: _bool(m['inOpencode']),
+    );
+  }
+
+  final String key;
+
+  /// What a client writes.
+  final String id;
+  final String name;
+  final int requests;
+
+  /// Kept on top by the user.
+  final bool pinned;
+
+  /// Shown before "Show all models".
+  final bool popular;
+
+  /// Tokens; 0 = not published.
+  final int context;
+  final int maxOutput;
+  final bool vision;
+  final List<GpOffer> offers;
+
+  /// The account the router would choose now, and why; null = none can
+  /// serve it ([unavailable] says why).
+  final GpNext? next;
+  final String because;
+  final String unavailable;
+  final List<String> opencodeIds;
+  final bool inOpencode;
+}
+
+/// One provider's offer of a model.
+class GpOffer {
+  const GpOffer({
     required this.provider,
     required this.id,
-    this.input,
-    this.output,
-    this.cacheRead,
-    this.monthly,
-    this.multiplier,
-    this.inGoPlan,
-    this.protocol = '',
-    this.tiers = const [],
+    this.build = '',
+    this.free = false,
+    this.price,
+    this.cheapest = false,
+    this.usable = false,
+    this.why = '',
+    this.monthlyUsd = 0,
+    this.plans = const {},
+    this.planShare = 0,
   });
+
+  factory GpOffer.fromJson(Object? json) {
+    final m = _map(json);
+    return GpOffer(
+      provider: _str(m['provider']),
+      id: _str(m['id']),
+      build: _str(m['build']),
+      free: _bool(m['free']),
+      price: m['price'] is Map ? GpPrice.fromJson(m['price']) : null,
+      cheapest: _bool(m['cheapest']),
+      usable: _bool(m['usable']),
+      why: _str(m['why']),
+      monthlyUsd: _num(m['monthlyUsd']),
+      plans: {for (final e in _map(m['plans']).entries) e.key: _num(e.value)},
+      planShare: _num(m['planShare']),
+    );
+  }
 
   /// opencode | commandcode | open-design.
   final String provider;
 
-  /// The id opencode uses (`kimi-k3`, `commandcode/kimi-k3`, …).
+  /// With the provider in front: always goes there first.
   final String id;
-  final double? input;
-  final double? output;
-  final double? cacheRead;
 
-  /// Monthly allowance factor (`u`) or monthly credits.
-  final double? monthly;
+  /// MMDD of a dated build ('' = none).
+  final String build;
+  final bool free;
 
-  /// Open-Design credit multiplier.
-  final double? multiplier;
-  final bool? inGoPlan;
-  final String protocol;
+  /// Null = the provider publishes none.
+  final GpPrice? price;
+  final bool cheapest;
 
-  /// OpenCode pricing tiers (label, in, out, cacheRead).
-  final List<Map<String, Object?>> tiers;
+  /// An account of this provider may serve it; else [why] not.
+  final bool usable;
+  final String why;
 
-  bool get priced => input != null && output != null;
-  double get total => (input ?? 0) + (output ?? 0);
-}
+  /// What the plan allows: USD a month (Command Code), USD a month per plan
+  /// (OpenCode Go), or the share of the price that counts (Open-Design).
+  final double monthlyUsd;
+  final Map<String, double> plans;
+  final double planShare;
 
-class CatalogRow {
-  CatalogRow({required this.key, required this.name});
-
-  final String key;
-  String name;
-  CatalogOffer? oc;
-  CatalogOffer? cc;
-  CatalogOffer? od;
-  int contextWindow = 0;
-  bool vision = false;
-
-  List<CatalogOffer> get offers => [?oc, ?cc, ?od];
-  int get providers => offers.length;
-
-  /// The ids opencode lists for this row.
-  List<String> get ids => [for (final o in offers) o.id];
-
-  /// The cheapest provider (lowest input + output; a tie within 0.001 goes
-  /// to the higher monthly allowance). Null without two priced offers.
-  String? get winner {
-    final priced = offers.where((o) => o.priced).toList();
-    if (priced.length < 2) return null;
-    priced.sort((a, b) {
-      final d = a.total - b.total;
-      if (d.abs() > 0.001) return d < 0 ? -1 : 1;
-      return (b.monthly ?? 0).compareTo(a.monthly ?? 0);
-    });
-    return priced.first.provider;
-  }
-}
-
-double? _d(Object? v) => v is num ? v.toDouble() : null;
-
-String normalizeModel(String id) =>
-    id.split('/').last.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
-
-/// Builds the rows from `/api/state` ([raw]); shared rows first.
-List<CatalogRow> buildCatalogRows(Map<String, Object?> raw) {
-  final rows = <String, CatalogRow>{};
-  CatalogRow row(String key, String name) =>
-      rows.putIfAbsent(key, () => CatalogRow(key: key, name: name));
-
-  final catalog = raw['modelCatalog'] is Map
-      ? (raw['modelCatalog'] as Map).cast<String, Object?>()
-      : const <String, Object?>{};
-  final prices = raw['prices'] is Map
-      ? (raw['prices'] as Map).cast<String, Object?>()
-      : const <String, Object?>{};
-  for (final id in (raw['models'] is List ? raw['models'] as List : const [])) {
-    if (id is! String || id.toLowerCase().contains('embed')) continue;
-    final c = catalog[id] is Map
-        ? (catalog[id] as Map).cast<String, Object?>()
-        : const <String, Object?>{};
-    final tiers = [
-      for (final t in (c['tiers'] is List ? c['tiers'] as List : const []))
-        if (t is Map) t.cast<String, Object?>(),
+  /// "Dec 14" for the build 1214.
+  String get buildDate {
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
-    final p = prices[id] is Map
-        ? (prices[id] as Map).cast<String, Object?>()
-        : const <String, Object?>{};
-    final first = tiers.isNotEmpty ? tiers.first : p;
-    final r = row(
-      normalizeModel(id),
-      c['displayName'] is String ? c['displayName'] as String : id,
-    );
-    r.oc = CatalogOffer(
-      provider: 'opencode',
-      id: id,
-      input: _d(first['in']),
-      output: _d(first['out']),
-      cacheRead: _d(first['cacheRead']),
-      monthly: _d(first['u']),
-      protocol: c['protocol'] is String ? c['protocol'] as String : '',
-      tiers: tiers,
-    );
-    if (c['contextWindow'] is num) {
-      r.contextWindow = (c['contextWindow'] as num).toInt();
-    }
-    if (c['vision'] == true) r.vision = true;
+    final n = int.tryParse(build) ?? 0;
+    final month = n ~/ 100;
+    return month < 1 || month > 12 ? build : '${months[month - 1]} ${n % 100}';
   }
-  for (final m
-      in (raw['commandCatalog'] is List
-          ? raw['commandCatalog'] as List
-          : const [])) {
-    if (m is! Map || m['slug'] is! String) continue;
-    final slug = m['slug'] as String;
-    final r = row(
-      normalizeModel(slug),
-      m['name'] is String ? m['name'] as String : slug,
-    );
-    r.cc = CatalogOffer(
-      provider: 'commandcode',
-      id: 'commandcode/$slug',
-      input: _d(m['input']),
-      output: _d(m['output']),
-      cacheRead: _d(m['cacheRead']),
-      monthly: _d(m['monthly']),
-    );
-    if (r.contextWindow == 0 && m['contextWindow'] is num) {
-      r.contextWindow = (m['contextWindow'] as num).toInt();
-    }
-    if (m['vision'] == true) r.vision = true;
-  }
-  for (final m
-      in (raw['openDesignModels'] is List
-          ? raw['openDesignModels'] as List
-          : const [])) {
-    if (m is! Map || m['id'] is! String) continue;
-    final id = m['id'] as String;
-    final r = row(
-      normalizeModel(id.replaceFirst(RegExp(r'-\d{4}$'), '')),
-      m['name'] is String ? m['name'] as String : id,
-    );
-    r.od = CatalogOffer(
-      provider: 'open-design',
-      id: 'open-design/$id',
-      input: _d(m['priceIn']),
-      output: _d(m['priceOut']),
-      cacheRead: _d(m['priceCacheRead']),
-      multiplier: _d(m['multiplier']),
-      inGoPlan: m['inGoPlan'] is bool ? m['inGoPlan'] as bool : null,
-    );
-    if (r.contextWindow == 0 && m['contextWindow'] is num) {
-      r.contextWindow = (m['contextWindow'] as num).toInt();
-    }
-  }
-  final list = rows.values.toList()
-    ..sort((a, b) {
-      final shared = (b.providers >= 2 ? 1 : 0) - (a.providers >= 2 ? 1 : 0);
-      if (shared != 0) return shared;
-      return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-    });
-  return list;
 }
 
-/// Every id opencode could show (embeddings left out).
-List<String> allOpencodeIds(List<CatalogRow> rows) => [
-  for (final r in rows) ...r.ids,
-];
+/// USD per 1M tokens, as GoProxy counts requests.
+class GpPrice {
+  const GpPrice({
+    required this.input,
+    required this.output,
+    this.cacheRead = 0,
+    this.cacheWrite = 0,
+    this.peakInput = 0,
+    this.peakOutput = 0,
+    this.long = const [],
+  });
 
-/// Checked when all of the row's ids are shown; while the list was never
-/// set ([modelsSet] false) every model counts as shown.
-bool isShownInOpencode(
-  CatalogRow row,
-  List<String> shown, {
-  required bool modelsSet,
-}) => !modelsSet || row.ids.every(shown.contains);
-
-/// The full new "Show in opencode" list after turning [row] on or off.
-List<String> toggleOpencodeModels(
-  List<CatalogRow> rows, {
-  required List<String> current,
-  required bool modelsSet,
-  required CatalogRow row,
-  required bool show,
-}) {
-  final base = modelsSet ? List.of(current) : allOpencodeIds(rows);
-  if (show) {
-    for (final id in row.ids) {
-      if (!base.contains(id)) base.add(id);
-    }
-    return base;
+  factory GpPrice.fromJson(Object? json) {
+    final m = _map(json);
+    return GpPrice(
+      input: _num(m['input']),
+      output: _num(m['output']),
+      cacheRead: _num(m['cacheRead']),
+      cacheWrite: _num(m['cacheWrite']),
+      peakInput: _num(m['peakInput']),
+      peakOutput: _num(m['peakOutput']),
+      long: [
+        for (final l in _list(m['long']))
+          (
+            over: _int(_map(l)['over']),
+            input: _num(_map(l)['input']),
+            output: _num(_map(l)['output']),
+          ),
+      ],
+    );
   }
-  return [
-    for (final id in base)
-      if (!row.ids.contains(id)) id,
-  ];
+
+  final double input;
+  final double output;
+  final double cacheRead;
+  final double cacheWrite;
+
+  /// 0 = no other price in peak hours.
+  final double peakInput;
+  final double peakOutput;
+
+  /// Prices for requests over so many tokens.
+  final List<({int over, double input, double output})> long;
 }
