@@ -272,11 +272,21 @@ flutter build apk --debug
   goes back to it after a lost connection (6 tries, and again when the app
   comes to the front), and ends one nobody typed in when the page is left. An
   older GoProxy never sends an id; then nothing is kept. Live updates: `GET /api/events` with
-  the device token while the GoProxy screen is open. Its netguard rejects
+  the device token while a page that shows GoProxy is looked at
+  (`goproxy_live.dart`: 40 s without a line = lost, tried again after 3 s up
+  to 60 s; meanwhile a read every 15 s). Its netguard rejects
   Host names it doesn't know (421): connect by the PC's LAN IP. Tests:
   `test/goproxy/` (fakes subclass `GoProxyClient`; tests using real
   sockets after `TestWidgetsFlutterBinding` must reset
   `HttpOverrides.global = null`).
+- GoProxy screens, how they are built: a page that reads by itself uses
+  `GpWhileShown` or `GpLivePage` (`ui/goproxy_shown.dart`), never its own
+  timer, so nothing runs while it is not looked at. A choice that saves at
+  once is a `GpChoice`; fields in long lists sit in a `GpKeepAlive`. "Done"
+  is said only after `gpCallDone`/`gpWebDone`. Small coloured text goes
+  through `gpChip` or `gpTextColor` (contrast at least 4.5:1). Copy with
+  `gpCopy`; huge texts are shown by `GpLongText`. A change built from the
+  state reads `_gp.state` at the moment it is sent, one after the other.
 - Page profiles (`lib/pages/page_profile.dart`): every chat-page feature
   reads the server type's `PageProfile` — opencode (`kOpencodeProfile`)
   and DSH (`kDshProfile`); VS Code and plain pages have none and get NO

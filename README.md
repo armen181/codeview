@@ -124,7 +124,8 @@ phone's keystore. Then:
   statistics, sessions, Remote PCs (setup, models, web UI, a terminal
   that goes on when the phone sleeps),
   accounts, users, routing, models, settings, request log, sign-ins, MCP
-  keys and the daemon log.
+  keys, notifications and the daemon log. A tap on a request shows all of
+  it, with the full error to copy.
 
 Models, Routing, the list of open requests and opening DSH through GoProxy
 need a GoProxy newer than 1.0.0; with an older one codeview says so.
