@@ -320,10 +320,13 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
             '${_gp.summary}',
           ),
           isThreeLine: true,
-          trailing: IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _gp.refreshing ? null : _gp.refresh,
+          trailing: ValueListenableBuilder(
+            valueListenable: _gp.refreshing,
+            builder: (context, refreshing, _) => IconButton(
+              tooltip: 'Refresh',
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: refreshing ? null : _gp.refresh,
+            ),
           ),
         ),
       ),

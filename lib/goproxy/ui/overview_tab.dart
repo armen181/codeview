@@ -1,11 +1,10 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/requests_page.dart';
@@ -18,50 +17,42 @@ String _hm(DateTime t) {
 
 /// GoProxy → Overview: the web UI's Dashboard.
 class OverviewTab extends StatefulWidget {
-  const OverviewTab({super.key, required this.controller, this.active = true});
+  const OverviewTab({super.key, required this.controller});
 
   final GoProxyController controller;
-  final bool active;
 
   @override
   State<OverviewTab> createState() => _OverviewTabState();
 }
 
-class _OverviewTabState extends State<OverviewTab> {
+class _OverviewTabState extends State<OverviewTab> with GpWhileShown {
   GpStats? _today;
   DateTime? _todayAt;
-  Timer? _timer;
   List<GpActive> _open = const [];
-  Timer? _openTimer;
+
+  /// An older GoProxy does not say what is open.
+  bool _noOpenList = false;
 
   GoProxyController get _gp => widget.controller;
 
   @override
-  void initState() {
-    super.initState();
-    _loadToday();
-    // The today strip refreshes at most every 15 s (like the web UI).
-    _timer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (widget.active) _loadToday();
-    });
-    _loadOpen();
-    _openTimer = Timer.periodic(const Duration(seconds: 2), (_) {
-      if (widget.active) _loadOpen();
-    });
-  }
+  List<GpRead> get reads => [
+    // As often as the web UI.
+    (every: const Duration(seconds: 15), read: _loadToday),
+    (every: const Duration(seconds: 2), read: _loadOpen),
+  ];
 
   bool _loadingOpen = false;
 
-  /// What GoProxy does right now. An older GoProxy does not say: then the
-  /// list stays away.
+  /// What GoProxy does right now.
   Future<void> _loadOpen() async {
-    if (_loadingOpen) return;
+    if (_loadingOpen || _noOpenList) return;
     _loadingOpen = true;
     try {
       final open = await _gp.api.activeRequests();
       if (mounted) setState(() => _open = open);
     } on GoProxyException catch (e) {
-      if (e.status == 404) _openTimer?.cancel();
+      if (e.status == 404) _noOpenList = true;
       if (mounted && _open.isNotEmpty) setState(() => _open = const []);
     } finally {
       _loadingOpen = false;
@@ -123,13 +114,6 @@ class _OverviewTabState extends State<OverviewTab> {
         ),
       ),
   ];
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _openTimer?.cancel();
-    super.dispose();
-  }
 
   Future<void> _loadToday() async {
     try {

@@ -1,14 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
 import 'package:codeview/data/settings_store.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_connection.dart';
+import 'package:codeview/goproxy/goproxy_live.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
-import 'package:codeview/utils/tls_trust.dart';
 
 /// What the admin-password prompt returns.
 class GoProxyPassword {
@@ -48,8 +47,9 @@ Future<GoProxyLogin> _defaultLogin(String url, String user, String pw) =>
     GoProxyClient(adminUrl: url).login(user, pw);
 
 /// App-wide GoProxy status: the stored connection and the latest
-/// `/api/state`. It never polls by itself — the drawer refreshes it when it
-/// opens and the GoProxy screen while it is visible.
+/// `/api/state`. The drawer refreshes it when it opens. Only while a page
+/// that shows it is looked at ([startLive] … [stopLive]) it follows GoProxy by
+/// itself: live events, and a read every [livePoll] when these are missing.
 class GoProxyController extends ChangeNotifier {
   GoProxyController({
     required this.store,
@@ -58,7 +58,10 @@ class GoProxyController extends ChangeNotifier {
     GoProxyClient Function(String adminUrl, String session)? webClientFor,
     this._vault,
     this.liveRetry = const Duration(seconds: 3),
+    this.liveSilence = const Duration(seconds: 40),
     this.liveRefreshGap = const Duration(seconds: 1),
+    this.liveBusyGap = const Duration(milliseconds: 2500),
+    this.livePoll = const Duration(seconds: 15),
   }) : _clientFor = clientFor ?? _defaultClient,
        _login = login ?? _defaultLogin,
        _webClientFor = webClientFor ?? _defaultWebClient;
@@ -71,11 +74,21 @@ class GoProxyController extends ChangeNotifier {
 
   final SettingsStore store;
 
-  /// Wait before reconnecting the live stream.
+  /// Wait before reconnecting the live stream (longer after more failures).
   final Duration liveRetry;
+
+  /// A live stream without a line for this long is dead.
+  final Duration liveSilence;
 
   /// At most one snapshot refresh per this gap while events stream in.
   final Duration liveRefreshGap;
+
+  /// The same for the events which come all the time while GoProxy works
+  /// (each step of an open request, each line of a PC's job).
+  final Duration liveBusyGap;
+
+  /// How often the snapshot is read while the live events are missing.
+  final Duration livePoll;
   final GoProxyClient Function(GoProxyConnection) _clientFor;
   final GoProxyLoginCall _login;
   final GoProxyClient Function(String, String) _webClientFor;
@@ -115,12 +128,21 @@ class GoProxyController extends ChangeNotifier {
 
   // ---- live updates (GET /api/events, Server-Sent Events) -----------------
 
-  bool _liveWanted = false;
+  late final _stream = GoProxyLive(
+    onEvent: _onEvent,
+    onChange: _liveChanged,
+    retry: liveRetry,
+    silence: liveSilence,
+  );
+
+  /// The open pages that follow GoProxy now.
+  int _watchers = 0;
   bool _live = false;
-  HttpClient? _liveClient;
-  StreamSubscription<String>? _liveSub;
-  Timer? _liveRetryTimer;
+  Timer? _livePollTimer;
   Timer? _liveRefreshTimer;
+
+  /// The refresh that is due comes after [liveBusyGap].
+  bool _liveRefreshBusy = false;
   final _notices = StreamController<String>.broadcast();
 
   /// The event stream is connected (the web UI's "live" pill).
@@ -130,22 +152,34 @@ class GoProxyController extends ChangeNotifier {
   /// or invalid, a session stopped by the cache guard.
   Stream<String> get notices => _notices.stream;
 
-  /// Follows GoProxy's live events while a GoProxy screen is open.
+  /// Follows GoProxy while a page that shows it is looked at; each page ends
+  /// it with [stopLive] when it is not any more.
   void startLive() {
-    if (_liveWanted) return;
-    _liveWanted = true;
-    _connectLive();
+    _watchers++;
+    if (_watchers == 1) _follow();
   }
 
   void stopLive() {
-    _liveWanted = false;
-    _liveRetryTimer?.cancel();
+    if (_watchers == 0) return;
+    _watchers--;
+    if (_watchers == 0) _unfollow();
+  }
+
+  void _follow() {
+    if (_watchers == 0 || !isConfigured) return;
+    _stream.start(_connection);
+    _livePollTimer?.cancel();
+    _livePollTimer = Timer.periodic(livePoll, (_) {
+      // A token GoProxy refused is not tried again and again.
+      if (!_live && !_refused) refresh();
+    });
+  }
+
+  void _unfollow() {
+    _livePollTimer?.cancel();
     _liveRefreshTimer?.cancel();
     _liveRefreshTimer = null;
-    _liveSub?.cancel();
-    _liveSub = null;
-    _liveClient?.close(force: true);
-    _liveClient = null;
+    _stream.stop();
     _setLive(false);
   }
 
@@ -155,65 +189,21 @@ class GoProxyController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _connectLive() async {
-    if (!_liveWanted || !isConfigured) return;
-    final base = Uri.parse(_connection.adminUrl);
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10)
-      ..badCertificateCallback = (_, host, _) =>
-          allowUntrustedCertificate(host: host, configuredHost: base.host);
-    _liveClient = client;
-    try {
-      final request = await client.getUrl(base.resolve('/api/events'));
-      request.headers
-        ..set(
-          HttpHeaders.authorizationHeader,
-          'Bearer ${_connection.deviceToken}',
-        )
-        ..set(HttpHeaders.acceptHeader, 'text/event-stream');
-      final response = await request.close();
-      if (response.statusCode != 200) {
-        await response.drain<void>();
-        throw HttpException('events answered ${response.statusCode}');
-      }
-      _setLive(true);
-      String? event;
-      final data = StringBuffer();
-      _liveSub = response
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .listen(
-            (line) {
-              if (line.isEmpty) {
-                if (event != null) _onEvent(event!, data.toString());
-                event = null;
-                data.clear();
-              } else if (line.startsWith('event:')) {
-                event = line.substring(6).trim();
-              } else if (line.startsWith('data:')) {
-                data.write(line.substring(5).trimLeft());
-              }
-            },
-            onDone: _liveEnded,
-            onError: (Object _) => _liveEnded(),
-            cancelOnError: true,
-          );
-    } catch (_) {
-      _liveEnded();
-    }
+  void _liveChanged() {
+    final lost = _live && !_stream.connected;
+    _setLive(_stream.connected);
+    // Is GoProxy gone, or only the stream?
+    if (lost && _watchers > 0) refresh();
   }
 
-  void _liveEnded() {
-    _liveSub = null;
-    _liveClient?.close(force: true);
-    _liveClient = null;
-    _setLive(false);
-    if (!_liveWanted) return;
-    _liveRetryTimer?.cancel();
-    _liveRetryTimer = Timer(liveRetry, () {
-      // Resync after a reconnect, like the web UI.
+  /// Reads the snapshot soon: many events, one read.
+  void _refreshSoon({bool busy = false}) {
+    if (_liveRefreshTimer != null && (busy || !_liveRefreshBusy)) return;
+    _liveRefreshTimer?.cancel();
+    _liveRefreshBusy = busy;
+    _liveRefreshTimer = Timer(busy ? liveBusyGap : liveRefreshGap, () {
+      _liveRefreshTimer = null;
       refresh();
-      _connectLive();
     });
   }
 
@@ -226,10 +216,7 @@ class GoProxyController extends ChangeNotifier {
       return;
     }
     if (event == 'state') {
-      _state = GpState.fromJson(json);
-      _error = null;
-      _updatedAt = DateTime.now();
-      notifyListeners();
+      _show(GpState.fromJson(json));
       return;
     }
     final message = json['message'] is String ? json['message'] as String : '';
@@ -251,31 +238,39 @@ class GoProxyController extends ChangeNotifier {
           message.isEmpty ? 'The cache guard stopped a session' : message,
         );
     }
-    // Everything else changes the snapshot: refresh it, throttled.
-    _liveRefreshTimer ??= Timer(liveRefreshGap, () {
-      _liveRefreshTimer = null;
-      refresh();
-    });
+    // Everything else changes the snapshot.
+    _refreshSoon(busy: event == 'request.active' || event == 'machine.job');
   }
 
   @override
   void dispose() {
-    stopLive();
+    _watchers = 0;
+    _unfollow();
     _notices.close();
+    refreshing.dispose();
     super.dispose();
   }
 
   GoProxyConnection _connection = const GoProxyConnection.none();
   GpState? _state;
   String? _error;
-  bool _refreshing = false;
+  bool _refused = false;
   DateTime? _updatedAt;
+
+  /// When the listeners were last told about a snapshot.
+  DateTime? _shownAt;
 
   GoProxyConnection get connection => _connection;
   bool get isConfigured => _connection.isConfigured;
   GpState? get state => _state;
   String? get error => _error;
-  bool get refreshing => _refreshing;
+
+  /// GoProxy answered, but no longer accepts codeview's token.
+  bool get refused => _refused;
+
+  /// A read of the snapshot is under way. Not one of the changes this
+  /// controller tells its listeners about: pages do not need it.
+  final ValueNotifier<bool> refreshing = ValueNotifier(false);
   DateTime? get updatedAt => _updatedAt;
 
   /// Client with codeview's device token (monitoring + safe writes).
@@ -292,6 +287,11 @@ class GoProxyController extends ChangeNotifier {
     _connection = connection;
     _state = null;
     _error = null;
+    _refused = false;
+    if (_watchers > 0) {
+      _unfollow();
+      _follow();
+    }
     notifyListeners();
   }
 
@@ -306,7 +306,7 @@ class GoProxyController extends ChangeNotifier {
       }
     }
     _webSession = null;
-    stopLive();
+    _unfollow();
     await forgetPassword();
     await setConnection(const GoProxyConnection.none());
   }
@@ -408,22 +408,85 @@ class GoProxyController extends ChangeNotifier {
     }
   }
 
-  Future<void> refresh() async {
-    if (!isConfigured || _refreshing) return;
-    _refreshing = true;
-    notifyListeners();
+  Future<void>? _reading;
+  Future<void>? _readNext;
+
+  /// Reads the snapshot. Asked while a read is under way (which may have begun
+  /// before the change the caller made), it reads once more after that; all
+  /// who ask meanwhile share that one.
+  Future<void> refresh() {
+    if (!isConfigured) return Future.value();
+    final reading = _reading;
+    if (reading == null) {
+      return _reading = _read().whenComplete(() => _reading = null);
+    }
+    return _readNext ??= reading.then((_) {}, onError: (_) {}).then((_) {
+      _readNext = null;
+      return refresh();
+    });
+  }
+
+  Future<void> _read() async {
+    final from = _connection;
+    refreshing.value = true;
     try {
-      _state = await api.state();
-      _error = null;
-      _updatedAt = DateTime.now();
+      final state = await api.state();
+      if (from == _connection) _show(state);
     } on GoProxyException catch (e) {
-      _error = e.isUnauthorized
+      if (from != _connection) return;
+      final error = e.isUnauthorized
           ? 'GoProxy no longer accepts codeview — connect again in Settings'
           : e.message;
-    } finally {
-      _refreshing = false;
+      if (error == _error) return;
+      _error = error;
+      _refused = e.isUnauthorized;
       notifyListeners();
+    } finally {
+      refreshing.value = false;
     }
+  }
+
+  /// Takes a snapshot; the listeners hear of it when something in it changed,
+  /// and every 30 s for the times ("resets in 2h").
+  void _show(GpState state) {
+    final now = DateTime.now();
+    final same =
+        _error == null &&
+        _state != null &&
+        _sameJson(_state!.raw, state.raw, except: 'time');
+    final wasAway = _error != null;
+    _state = state;
+    _error = null;
+    _refused = false;
+    _updatedAt = now;
+    if (wasAway) _stream.hurry();
+    final shown = _shownAt;
+    if (same &&
+        shown != null &&
+        now.difference(shown) < const Duration(seconds: 30)) {
+      return;
+    }
+    _shownAt = now;
+    notifyListeners();
+  }
+
+  static bool _sameJson(Object? a, Object? b, {String? except}) {
+    if (a is Map && b is Map) {
+      if (a.length != b.length) return false;
+      for (final MapEntry(:key, :value) in a.entries) {
+        if (key == except) continue;
+        if (!b.containsKey(key) || !_sameJson(value, b[key])) return false;
+      }
+      return true;
+    }
+    if (a is List && b is List) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (!_sameJson(a[i], b[i])) return false;
+      }
+      return true;
+    }
+    return a == b;
   }
 
   /// Traffic-light level for the drawer dot (errors are red).

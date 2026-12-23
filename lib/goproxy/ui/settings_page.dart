@@ -8,6 +8,7 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/accounts_page.dart';
 import 'package:codeview/goproxy/ui/admin_pages.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 
@@ -26,7 +27,8 @@ class GpSettingsPage extends StatefulWidget {
   State<GpSettingsPage> createState() => _GpSettingsPageState();
 }
 
-class _GpSettingsPageState extends State<GpSettingsPage> {
+class _GpSettingsPageState extends State<GpSettingsPage>
+    with GpWhileShown, GpLivePage {
   Map<String, Object?>? _raw;
   String? _error;
   int _pendingSignins = -1;
@@ -35,8 +37,11 @@ class _GpSettingsPageState extends State<GpSettingsPage> {
   GoProxyClient get _api => _gp.api;
 
   @override
-  void initState() {
-    super.initState();
+  GoProxyController get liveController => _gp;
+
+  @override
+  void onShown() {
+    super.onShown();
     _load();
   }
 

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/model_picker.dart';
@@ -30,37 +31,41 @@ class RoutingPage extends StatefulWidget {
   State<RoutingPage> createState() => _RoutingPageState();
 }
 
-class _RoutingPageState extends State<RoutingPage> {
+class _RoutingPageState extends State<RoutingPage>
+    with GpWhileShown, GpLivePage {
   GpCatalog? _catalog;
   late String _model = widget.model ?? '';
   GpPreview? _preview;
   String? _error;
   int _asking = 0;
-  DateTime? _askedAt;
 
   GoProxyController get _gp => widget.controller;
 
   @override
+  GoProxyController get liveController => _gp;
+
+  /// Quotas change while the page is open: ask the router again.
+  late final _live = GpAtMost(const Duration(seconds: 5), () {
+    if (isShown) _ask();
+  });
+
+  @override
   void initState() {
     super.initState();
+    _gp.addListener(_live.call);
+  }
+
+  @override
+  void onShown() {
+    super.onShown();
     _load();
-    // After the first frame: refresh() notifies listeners right away.
-    if (_gp.state == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _gp.refresh());
-    }
-    _gp.addListener(_live);
   }
 
   @override
   void dispose() {
-    _gp.removeListener(_live);
+    _gp.removeListener(_live.call);
+    _live.cancel();
     super.dispose();
-  }
-
-  /// Quotas change while the page is open: ask the router again.
-  void _live() {
-    final last = _askedAt;
-    if (last != null && DateTime.now().difference(last).inSeconds >= 5) _ask();
   }
 
   Future<void> _load() async {
@@ -82,7 +87,7 @@ class _RoutingPageState extends State<RoutingPage> {
   Future<void> _ask() async {
     if (_model.isEmpty) return;
     final n = ++_asking;
-    _askedAt = DateTime.now();
+    _live.done();
     GpPreview? preview;
     String? error;
     try {

@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
@@ -7,6 +5,7 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/goproxy_pause_hours.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 
@@ -27,40 +26,25 @@ class SessionsTab extends StatefulWidget {
   const SessionsTab({
     super.key,
     required this.controller,
-    this.active = true,
     this.refreshEvery = const Duration(seconds: 15),
   });
 
   final GoProxyController controller;
-  final bool active;
   final Duration refreshEvery;
 
   @override
   State<SessionsTab> createState() => _SessionsTabState();
 }
 
-class _SessionsTabState extends State<SessionsTab> {
+class _SessionsTabState extends State<SessionsTab> with GpWhileShown {
   GpSessions? _sessions;
   String? _error;
-  Timer? _timer;
   final Set<String> _openSubagents = {};
 
   GoProxyClient get _api => widget.controller.api;
 
   @override
-  void initState() {
-    super.initState();
-    _load();
-    _timer = Timer.periodic(widget.refreshEvery, (_) {
-      if (widget.active) _load();
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  List<GpRead> get reads => [(every: widget.refreshEvery, read: _load)];
 
   Future<void> _load() async {
     try {

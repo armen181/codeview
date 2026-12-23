@@ -7,6 +7,7 @@ import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/terminal_page.dart';
@@ -182,8 +183,9 @@ String _terminalLabel(GpMachine m) =>
 
 // ---- list -------------------------------------------------------------------
 
-/// GoProxy → PCs: every Remote PC with its status and quick actions; the
-/// periodic auto-check runs while a web session exists (never prompts).
+/// GoProxy → PCs: every Remote PC with its status and quick actions. While
+/// it is shown the list is read again and again, and the PCs are checked as
+/// often as GoProxy's settings say (needs a web session; never prompts).
 class PcListTab extends StatefulWidget {
   const PcListTab({
     super.key,
@@ -204,7 +206,7 @@ class PcListTab extends StatefulWidget {
   State<PcListTab> createState() => _PcListTabState();
 }
 
-class _PcListTabState extends State<PcListTab> {
+class _PcListTabState extends State<PcListTab> with GpWhileShown {
   List<GpMachine>? _machines;
   String? _error;
   Timer? _autoCheck;
@@ -213,19 +215,24 @@ class _PcListTabState extends State<PcListTab> {
   GoProxyController get _gp => widget.controller;
 
   @override
-  void initState() {
-    super.initState();
-    _load();
-    final every = _gp.state?.machineCheckSec ?? 60;
-    if (every > 0) {
-      _autoCheck = Timer.periodic(Duration(seconds: every), (_) => _autoRun());
-    }
-  }
+  List<GpRead> get reads => [(every: const Duration(seconds: 30), read: _load)];
 
   @override
-  void dispose() {
+  void onShown() => _planCheck();
+
+  @override
+  void onHidden() => _autoCheck?.cancel();
+
+  /// GoProxy's setting: 0 = no checks. Read each time, as it can change.
+  int get _checkEvery => _gp.state?.machineCheckSec ?? 60;
+
+  void _planCheck() {
     _autoCheck?.cancel();
-    super.dispose();
+    final wait = Duration(seconds: _checkEvery > 0 ? _checkEvery : 60);
+    _autoCheck = Timer(wait, () async {
+      if (_checkEvery > 0) await _autoRun();
+      if (mounted && isShown) _planCheck();
+    });
   }
 
   Future<void> _load() async {
@@ -251,7 +258,7 @@ class _PcListTabState extends State<PcListTab> {
     try {
       for (final m in _machines ?? const <GpMachine>[]) {
         // Without a web login no other PC can be checked either.
-        if (!_gp.hasWebSession) break;
+        if (!_gp.hasWebSession || !isShown) break;
         if (!m.confirmed) continue;
         try {
           await _gp.withWeb(
@@ -596,7 +603,7 @@ class PcPage extends StatefulWidget {
   State<PcPage> createState() => _PcPageState();
 }
 
-class _PcPageState extends State<PcPage> {
+class _PcPageState extends State<PcPage> with GpWhileShown {
   /// Why the models are not there ('' = nothing is wrong).
   String _modelsProblem = '';
 
@@ -669,9 +676,12 @@ class _PcPageState extends State<PcPage> {
   bool get _busy => _jobId != null && !_jobLost && !(_job?.done ?? false);
 
   @override
-  void initState() {
-    super.initState();
+  List<GpRead> get reads => const [];
+
+  @override
+  void onShown() {
     _load();
+    if (_busy) _pollJob();
   }
 
   @override
@@ -830,7 +840,9 @@ class _PcPageState extends State<PcPage> {
       _jobProblem = '';
     });
     _jobTimer?.cancel();
-    _jobTimer = Timer.periodic(widget.jobPollEvery, (_) => _pollJob());
+    _jobTimer = Timer.periodic(widget.jobPollEvery, (_) {
+      if (isShown) _pollJob();
+    });
     await _pollJob();
   }
 

@@ -7,6 +7,7 @@ import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 
@@ -108,17 +109,15 @@ class ProvidersPane extends StatefulWidget {
   State<ProvidersPane> createState() => _ProvidersPaneState();
 }
 
-class _ProvidersPaneState extends State<ProvidersPane> {
+class _ProvidersPaneState extends State<ProvidersPane>
+    with GpWhileShown, GpLivePage {
   final Map<String, String> _probe = {};
 
   GoProxyController get _gp => widget.controller;
   GoProxyClient get _api => _gp.api;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _gp.refresh());
-  }
+  GoProxyController get liveController => _gp;
 
   Future<void> _do(Future<void> Function() call, {String? done}) async {
     final ok = await gpCallDone(context, call);

@@ -6,6 +6,7 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/accounts_page.dart';
 import 'package:codeview/goproxy/ui/admin_pages.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/models_page.dart';
 import 'package:codeview/goproxy/ui/overview_tab.dart';
@@ -28,7 +29,6 @@ class GoProxyScreen extends StatefulWidget {
     this.onOpenDsh,
     this.onOpenWebUi,
     this.onOpenUrl,
-    this.pollEvery = const Duration(seconds: 15),
   });
 
   final GoProxyController controller;
@@ -48,40 +48,31 @@ class GoProxyScreen extends StatefulWidget {
   /// Opens any link (Open-Design activation page) as a codeview tab.
   final ValueChanged<String>? onOpenUrl;
 
-  /// Snapshot refresh interval while the screen is open.
-  final Duration pollEvery;
-
   @override
   State<GoProxyScreen> createState() => _GoProxyScreenState();
 }
 
-class _GoProxyScreenState extends State<GoProxyScreen> {
+class _GoProxyScreenState extends State<GoProxyScreen>
+    with GpWhileShown, GpLivePage {
   int _tab = 0;
-  Timer? _poll;
   StreamSubscription<String>? _notices;
 
   GoProxyController get _gp => widget.controller;
 
   @override
+  GoProxyController get liveController => _gp;
+
+  @override
   void initState() {
     super.initState();
-    // After the first frame: refresh() notifies listeners right away.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _gp.refresh());
-    // Live events (GoProxy's SSE stream); the poll is the fallback.
-    _gp.startLive();
     _notices = _gp.notices.listen((text) {
       if (mounted) gpSnack(context, text);
-    });
-    _poll = Timer.periodic(widget.pollEvery, (_) {
-      if (!_gp.live) _gp.refresh();
     });
   }
 
   @override
   void dispose() {
-    _poll?.cancel();
     _notices?.cancel();
-    _gp.stopLive();
     super.dispose();
   }
 
@@ -161,21 +152,25 @@ class _GoProxyScreenState extends State<GoProxyScreen> {
       body: IndexedStack(
         index: _tab,
         children: [
-          OverviewTab(controller: _gp, active: _tab == 0),
-          StatsTab(controller: _gp, active: _tab == 1),
-          SessionsTab(controller: _gp, active: _tab == 2),
-          PcListTab(
-            controller: _gp,
-            onOpenPc: widget.onOpenPc,
-            onImportPcs: widget.onImportPcs,
-            onOpenDsh: widget.onOpenDsh,
-          ),
-          _MoreTab(
-            onOpen: _push,
-            controller: _gp,
-            onOpenUrl: widget.onOpenUrl,
-            onOpenWebUi: widget.onOpenWebUi,
-          ),
+          for (final (i, tab) in [
+            OverviewTab(controller: _gp),
+            StatsTab(controller: _gp),
+            SessionsTab(controller: _gp),
+            PcListTab(
+              controller: _gp,
+              onOpenPc: widget.onOpenPc,
+              onImportPcs: widget.onImportPcs,
+              onOpenDsh: widget.onOpenDsh,
+            ),
+            _MoreTab(
+              onOpen: _push,
+              controller: _gp,
+              onOpenUrl: widget.onOpenUrl,
+              onOpenWebUi: widget.onOpenWebUi,
+            ),
+          ].indexed)
+            // A closed tab neither moves nor reads (see GpWhileShown).
+            TickerMode(enabled: i == _tab, child: tab),
         ],
       ),
       bottomNavigationBar: NavigationBar(

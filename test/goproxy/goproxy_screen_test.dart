@@ -304,7 +304,6 @@ void main() {
         home: GoProxyScreen(
           controller: controller,
           onOpenPc: onOpenPc ?? (_) async {},
-          pollEvery: const Duration(hours: 1),
         ),
       ),
     );

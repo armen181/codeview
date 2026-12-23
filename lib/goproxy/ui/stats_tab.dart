@@ -1,5 +1,3 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -7,6 +5,7 @@ import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/stats_chart.dart';
@@ -77,14 +76,10 @@ class StatsTab extends StatefulWidget {
   const StatsTab({
     super.key,
     required this.controller,
-    this.active = true,
     this.refreshEvery = const Duration(seconds: 15),
   });
 
   final GoProxyController controller;
-
-  /// Refreshes on its timer only while its tab is shown.
-  final bool active;
   final Duration refreshEvery;
 
   @override
@@ -104,7 +99,7 @@ enum _SessSort {
   final String label;
 }
 
-class _StatsTabState extends State<StatsTab> {
+class _StatsTabState extends State<StatsTab> with GpWhileShown {
   int _hours = 24;
   String? _userId;
   String? _userName;
@@ -115,7 +110,6 @@ class _StatsTabState extends State<StatsTab> {
   int _sessMinutes = 30;
   _SessSort _sort = _SessSort.lastSeen;
   String? _error;
-  Timer? _timer;
 
   /// The sections below the chart and the sessions the user opened.
   Set<String> _opened = {};
@@ -128,17 +122,10 @@ class _StatsTabState extends State<StatsTab> {
     widget.controller.store.loadGoProxyStatsOpen().then((keys) {
       if (mounted) setState(() => _opened = keys);
     });
-    _load();
-    _timer = Timer.periodic(widget.refreshEvery, (_) {
-      if (widget.active) _load();
-    });
   }
 
   @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  List<GpRead> get reads => [(every: widget.refreshEvery, read: _load)];
 
   Future<void> _load() async {
     final hours = _hours, user = _userId, sess = _sessMinutes;

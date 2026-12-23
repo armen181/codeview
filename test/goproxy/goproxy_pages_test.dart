@@ -345,11 +345,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       MaterialApp(
-        home: GoProxyScreen(
-          controller: gp,
-          onOpenPc: (_) async {},
-          pollEvery: const Duration(hours: 1),
-        ),
+        home: GoProxyScreen(controller: gp, onOpenPc: (_) async {}),
       ),
     );
     await tester.pumpAndSettle();

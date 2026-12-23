@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/model_picker.dart';
@@ -43,36 +44,44 @@ class ModelsPage extends StatefulWidget {
   State<ModelsPage> createState() => _ModelsPageState();
 }
 
-class _ModelsPageState extends State<ModelsPage> {
+class _ModelsPageState extends State<ModelsPage> with GpWhileShown, GpLivePage {
   GpCatalog? _catalog;
   String? _error;
   String _search = '';
   bool _all = false;
   bool _refreshing = false;
-  DateTime _loadedAt = DateTime.now();
 
   GoProxyController get _gp => widget.controller;
 
   @override
+  GoProxyController get liveController => _gp;
+
+  /// The next account changes with the quotas.
+  late final _live = GpAtMost(const Duration(seconds: 10), () {
+    if (isShown) _load();
+  });
+
+  @override
   void initState() {
     super.initState();
+    _gp.addListener(_live.call);
+  }
+
+  @override
+  void onShown() {
+    super.onShown();
     _load();
-    _gp.addListener(_live);
   }
 
   @override
   void dispose() {
-    _gp.removeListener(_live);
+    _gp.removeListener(_live.call);
+    _live.cancel();
     super.dispose();
   }
 
-  /// The next account changes with the quotas; at most every 10 s.
-  void _live() {
-    if (DateTime.now().difference(_loadedAt).inSeconds >= 10) _load();
-  }
-
   Future<void> _load() async {
-    _loadedAt = DateTime.now();
+    _live.done();
     try {
       final catalog = await _gp.api.models();
       if (!mounted) return;
