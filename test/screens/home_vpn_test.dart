@@ -23,6 +23,7 @@ void main() {
     String config = 'client\nremote 1.2.3.4',
     VPNStage stageAtStart = VPNStage.disconnected,
     Set<String> Function()? tunnel,
+    bool Function()? isOnline,
   }) async {
     stillScreen(tester);
     SharedPreferences.setMockInitialValues({});
@@ -34,6 +35,7 @@ void main() {
     final vpn = VpnController(
       vpn: FakeVpnEngine(stageAtStart: stageAtStart),
       readTunnel: () async => tunnel?.call() ?? {},
+      isOnline: () async => isOnline?.call() ?? true,
     );
     await tester.pumpWidget(
       MaterialApp(
@@ -317,11 +319,17 @@ void main() {
 
   group('a short break of the connection (a phone call, another cell)', () {
     var tunnel = <String>{};
+    var online = true;
+    setUp(() => online = true);
 
     /// The tunnel is up and the page is shown.
     Future<VpnController> shown(WidgetTester tester) async {
-      tunnel = {'tun0 10.8.0.6'};
-      final (_, vpn) = await home(tester, tunnel: () => tunnel);
+      tunnel = {'10.8.0.6'};
+      final (_, vpn) = await home(
+        tester,
+        tunnel: () => tunnel,
+        isOnline: () => online,
+      );
       vpn.engineConnected();
       await tester.pump(const Duration(seconds: 5));
       expect(page, findsOneWidget);
@@ -360,7 +368,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(page, findsNothing);
-      tunnel = {'tun0 10.8.0.6'};
+      tunnel = {'10.8.0.6'};
       vpn.engineReconnects();
       await tester.pump(const Duration(seconds: 5));
       expect(tester.state(page), isNot(same(before)));
@@ -374,7 +382,7 @@ void main() {
       final before = tester.state(page);
       vpn.engineLosesConnection();
       await tester.pump(const Duration(seconds: 1));
-      tunnel = {'tun0 10.8.0.10'};
+      tunnel = {'10.8.0.10'};
       vpn.engineReconnects();
       await tester.pump(const Duration(milliseconds: 100));
       expect(page, findsNothing);
@@ -386,8 +394,12 @@ void main() {
     testWidgets('it breaks before the page was shown: the page waits', (
       tester,
     ) async {
-      tunnel = {'tun0 10.8.0.6'};
-      final (_, vpn) = await home(tester, tunnel: () => tunnel);
+      tunnel = {'10.8.0.6'};
+      final (_, vpn) = await home(
+        tester,
+        tunnel: () => tunnel,
+        isOnline: () => online,
+      );
       vpn.engineConnected();
       await tester.pump(const Duration(seconds: 1)); // shown after 2 s
       vpn.engineLosesConnection();
@@ -401,20 +413,49 @@ void main() {
       await close(tester);
     });
 
-    testWidgets('the server stays silent: dialed anew after 45 s (its address '
-        'may have changed), but not without a network', (tester) async {
+    testWidgets('the server stays silent: dialed anew after 2 min (its address '
+        'may have changed), and the pages come fresh', (tester) async {
       final vpn = await shown(tester);
+      final before = tester.state(page);
       vpn.engineLosesConnection();
-      await tester.pump(const Duration(seconds: 20));
-      vpn.emitStage(VPNStage.unknown, 'nonetwork');
+      await tester.pump(const Duration(seconds: 110));
+      expect(vpn.fake.calls, ['connect']);
+      expect(tester.state(page), same(before));
+
+      await tester.pump(const Duration(seconds: 15));
+      expect(vpn.fake.calls, ['connect', 'disconnect', 'connect']);
+      // Its tunnel is gone: nothing may be sent by the other network.
+      expect(page, findsNothing);
+      vpn.engineConnected();
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.state(page), isNot(same(before)));
+      await close(tester);
+    });
+
+    testWidgets('without a network the engine is left alone, however long', (
+      tester,
+    ) async {
+      final vpn = await shown(tester);
+      final before = tester.state(page);
+      online = false;
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(minutes: 30));
+      expect(vpn.fake.calls, ['connect']);
+      online = true;
+      vpn.engineReconnects();
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.state(page), same(before));
       await tester.pump(const Duration(minutes: 5));
       expect(vpn.fake.calls, ['connect']);
-      expect(page, findsOneWidget);
+      await close(tester);
+    });
 
-      vpn.emitStage(VPNStage.tcp_connect, 'tcp_connect');
-      await tester.pump(const Duration(seconds: 40));
-      expect(vpn.fake.calls, ['connect']);
-      await tester.pump(const Duration(seconds: 10));
+    testWidgets('a tap on the note dials anew at once', (tester) async {
+      final vpn = await shown(tester);
+      vpn.engineLosesConnection();
+      await tester.pump(const Duration(seconds: 5));
+      await tester.tap(find.byKey(const Key('vpn-indicator')));
+      await tester.pump(const Duration(seconds: 2));
       expect(vpn.fake.calls, ['connect', 'disconnect', 'connect']);
       await close(tester);
     });
@@ -439,7 +480,7 @@ void main() {
       ]) {
         tester.binding.handleAppLifecycleStateChanged(s);
       }
-      await tester.pump(const Duration(seconds: 50));
+      await tester.pump(const Duration(seconds: 65));
       expect(vpn.fake.calls, ['connect', 'disconnect', 'connect']);
       await close(tester);
     });

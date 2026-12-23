@@ -324,7 +324,7 @@ void main() {
     late List<(VpnConnectionState, bool)> seen;
 
     Future<void> up() async {
-      interface = {'tun0 10.8.0.6'};
+      interface = {'10.8.0.6'};
       c = VpnController(
         vpn: FakeVpnEngine(),
         readTunnel: () async => interface,
@@ -363,7 +363,7 @@ void main() {
       await pumpEventQueue();
       expect(c.tunnelUp, isFalse);
       expect(c.reconnecting, isFalse);
-      interface = {'tun0 10.8.0.6'};
+      interface = {'10.8.0.6'};
       c.engineReconnects();
       await pumpEventQueue();
       expect(c.isConnected, isTrue);
@@ -376,7 +376,7 @@ void main() {
         await up();
         c.engineLosesConnection();
         await pumpEventQueue();
-        interface = {'tun1 10.8.0.10'};
+        interface = {'10.8.0.10'};
         c.engineReconnects();
         await pumpEventQueue();
         expect(seen, [
@@ -424,25 +424,11 @@ void main() {
         end(c);
         expect(c.tunnelUp, isFalse);
         expect(c.reconnecting, isFalse);
+        expect(seen.last.$2, isFalse, reason: 'and the app is told');
         await pumpEventQueue();
         expect(c.tunnelUp, isFalse);
       });
     }
-
-    test(
-      'no network at all is told apart from a server that is silent',
-      () async {
-        await up();
-        c.engineLosesConnection();
-        await pumpEventQueue();
-        expect(c.waitsForNetwork, isFalse);
-        c.emitStage(VPNStage.unknown, 'nonetwork');
-        expect(c.waitsForNetwork, isTrue);
-        expect(c.tunnelUp, isTrue);
-        c.emitStage(VPNStage.tcp_connect, 'tcp_connect');
-        expect(c.waitsForNetwork, isFalse);
-      },
-    );
   });
 
   test('the engine is asked to keep the tunnel through a break', () {

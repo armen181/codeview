@@ -47,6 +47,7 @@ class VpnController extends ChangeNotifier {
     OpenVPN? vpn,
     this.redialGap = const Duration(milliseconds: 1500),
     this.readTunnel = tunnelInterface,
+    this.isOnline = phoneIsOnline,
   }) {
     _vpn =
         vpn ?? OpenVPN(onVpnStageChanged: (stage, raw) => _onStage(stage, raw));
@@ -57,15 +58,20 @@ class VpnController extends ChangeNotifier {
   /// The time a stopped session gets to end before the next one starts.
   final Duration redialGap;
 
-  /// The tunnel's network interface: name and addresses, empty without one.
+  /// The addresses of the tunnel's network interface, empty without one.
   final Future<Set<String>> Function() readTunnel;
+
+  /// The phone has a network besides the tunnel. The engine knows, but its
+  /// plugin hides it: "no connection" follows "reconnect", both are
+  /// "unknown" to it, and a stage that repeats is not passed on.
+  final Future<bool> Function() isOnline;
 
   /// [readTunnel] after the last connect.
   Set<String> _tunnel = const {};
 
   /// The engine lost its connection and dials again, over the same tunnel.
   bool _reconnecting = false;
-  bool _waitsForNetwork = false;
+  bool _toldReconnecting = false;
 
   /// Counts the engine's stages: an answer of [readTunnel] is out of date
   /// when another stage came meanwhile.
@@ -110,9 +116,6 @@ class VpnController extends ChangeNotifier {
   bool get tunnelUp => isConnected || _reconnecting;
   bool get reconnecting => _reconnecting;
 
-  /// [reconnecting], but the phone has no network to do it with.
-  bool get waitsForNetwork => _reconnecting && _waitsForNetwork;
-
   /// Set while [state] is error and dialing again cannot help.
   VpnFailure? get failure => _failure;
 
@@ -121,7 +124,15 @@ class VpnController extends ChangeNotifier {
 
   void _set(VpnConnectionState state, {String? error, VpnFailure? failure}) {
     if (_disposed) return;
-    if (state == _state && error == _error && failure == _failure) return;
+    // The tunnel can go while the state stays "connecting": pages must
+    // hear of that too.
+    if (state == _state &&
+        error == _error &&
+        failure == _failure &&
+        _reconnecting == _toldReconnecting) {
+      return;
+    }
+    _toldReconnecting = _reconnecting;
     _state = state;
     _error = error;
     _failure = failure;
@@ -156,11 +167,6 @@ class VpnController extends ChangeNotifier {
       _waitingForPermission = false;
     }
     if (stage == VPNStage.disconnected) _engineRunning = false;
-    final noNetwork = rawStage.toLowerCase() == 'nonetwork';
-    if (noNetwork != _waitsForNetwork) {
-      _waitsForNetwork = noNetwork;
-      if (_reconnecting) notifyListeners();
-    }
     if (_endsTunnel(stage, rawStage)) {
       _reconnecting = false;
     } else if (isConnected && stage != VPNStage.connected) {
@@ -221,7 +227,7 @@ class VpnController extends ChangeNotifier {
     final same = setEquals(now, _tunnel);
     debugPrint('[vpn] connected again, same tunnel: $same');
     _tunnel = now;
-    if (!same) notifyListeners();
+    if (!same) _set(VpnConnectionState.connecting);
     _set(VpnConnectionState.connected);
   }
 
@@ -234,7 +240,7 @@ class VpnController extends ChangeNotifier {
     if (setEquals(now, _tunnel)) return;
     debugPrint('[vpn] the tunnel went with the connection');
     _reconnecting = false;
-    notifyListeners();
+    _set(VpnConnectionState.connecting);
   }
 
   Future<Set<String>> _readTunnel() async {
@@ -369,12 +375,20 @@ class VpnController extends ChangeNotifier {
   OpenVPN get engine => _vpn;
 }
 
-/// Name and addresses of the tunnel's interface (`tun0 10.8.0.6`).
+/// The addresses of the tunnel's interface. Not its name: after a break the
+/// engine opens a second interface with the same address before it closes
+/// the first (tun0, tun1); Android moves the network over, and a page's
+/// connections are made anew at once (seen on Android 13).
 Future<Set<String>> tunnelInterface() async => {
   for (final i in await NetworkInterface.list())
     if (i.name.startsWith('tun'))
-      for (final a in i.addresses) '${i.name} ${a.address}',
+      for (final a in i.addresses) a.address,
 };
+
+/// Whether an interface besides the tunnel has an address.
+Future<bool> phoneIsOnline() async => (await NetworkInterface.list()).any(
+  (i) => !i.name.startsWith('tun') && i.addresses.isNotEmpty,
+);
 
 /// The engine's OpenVPN 2.5+ disables compression by default: a profile
 /// with `compress`/`comp-lzo` but no `allow-compression` exits at startup

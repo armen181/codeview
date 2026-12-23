@@ -1171,6 +1171,9 @@ class _HomeScreenState extends State<HomeScreen>
   /// App-level connect timeout: engines that hang in 'connecting' would
   /// otherwise block the server pages forever.
   static const Duration _vpnConnectTimeout = Duration(seconds: 45);
+
+  /// How long the engine may mend a break by itself ([_onVpnMendLimit]).
+  static const Duration _vpnMendLimit = Duration(minutes: 2);
   Timer? _vpnConnectTimer;
 
   /// Backoff for auto-reconnect (seconds), one entry per attempt; the last
@@ -1205,11 +1208,8 @@ class _HomeScreenState extends State<HomeScreen>
       // An attempt runs: a planned one would cut it.
       _vpnReconnectTimer?.cancel();
       _vpnReconnectTimer = null;
-      if (_vpn.waitsForNetwork) {
-        _vpnConnectTimer?.cancel();
-        _vpnConnectTimer = null;
-      } else if (_vpn.reconnecting) {
-        _vpnConnectTimer ??= Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
+      if (_vpn.reconnecting) {
+        _vpnConnectTimer ??= Timer(_vpnMendLimit, _onVpnMendLimit);
       }
     } else {
       // The attempt is over: its timeout must not replace the reason.
@@ -1439,20 +1439,26 @@ class _HomeScreenState extends State<HomeScreen>
       _vpnConnectTimer = Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
       return;
     }
-    // The engine still tries the address it once looked up. A new session
-    // looks it up again (it changes at home connections), but Android
-    // often refuses to start one from the background.
-    if (_vpn.reconnecting) {
-      final app = WidgetsBinding.instance.lifecycleState;
-      if (app == null || app == AppLifecycleState.resumed) {
-        _connectConfiguredVpn();
-      } else {
-        _vpnConnectTimer = Timer(_vpnConnectTimeout, _onVpnConnectTimeout);
-      }
-      return;
-    }
     // Sets the error state; _onVpnChanged then starts the retry cycle.
     _vpn.abortConnect(reason: 'Connection timed out.');
+  }
+
+  /// The engine could not mend the break so far. It goes on with the
+  /// server's address it once looked up; a new session looks it up again
+  /// (it changes at home connections). But the pages go with the tunnel, so
+  /// not while the phone has no network, and not from the background, where
+  /// Android often refuses to start a VPN.
+  Future<void> _onVpnMendLimit() async {
+    _vpnConnectTimer = null;
+    final app = WidgetsBinding.instance.lifecycleState;
+    final shown = app == null || app == AppLifecycleState.resumed;
+    final dial = shown && await _vpn.isOnline();
+    if (!mounted || !_vpn.reconnecting || _vpnConnectTimer != null) return;
+    if (dial) {
+      _connectConfiguredVpn();
+    } else {
+      _vpnConnectTimer = Timer(_vpnMendLimit, _onVpnMendLimit);
+    }
   }
 
   /// The status pill only shows while the VPN is connecting (or during
@@ -1474,6 +1480,9 @@ class _HomeScreenState extends State<HomeScreen>
     switch (_vpn.state) {
       case VpnConnectionState.connected:
         _showSnack('The VPN is connected.');
+      case VpnConnectionState.connecting when _vpn.reconnecting:
+        _showSnack('Connecting the VPN again…');
+        _connectConfiguredVpn();
       case VpnConnectionState.connecting || VpnConnectionState.disconnecting:
         _showSnack('VPN: ${_vpnStateLabel.toLowerCase()}');
       case _ when _vpn.failure == VpnFailure.credentials:

@@ -194,8 +194,14 @@ flutter build apk --debug
   the tunnel's interface is read at the break and after it (`tunnelInterface`);
   gone or another address → the pages are held and come fresh, as after any
   drop. `persist-tun` also makes the engine keep the server's address it once
-  looked up, so after 45 s without an answer codeview dials anew (not while
-  the phone has no network, and only in the foreground).
+  looked up, so after 2 min without an answer codeview dials anew (not while
+  the phone has no network, and only in the foreground); a tap on the pill
+  does it at once. The engine opens a SECOND interface with the same address
+  after the break (tun0, tun1): only the address counts. The plugin passes on
+  a stage only when it differs from the last one, so two "unknown" ones in a
+  row (`reconnect`, `no_connection`, `noprocess`) reach the app as one.
+  `tool/vpn_test/run.sh <device_id>` tests all this on a phone with a
+  throwaway VPN server.
 - Every connect/disconnect
   in the UI goes through home_screen `_onVpnEnabledChanged` (the drawer
   switch, Settings > VPN, the notification).
