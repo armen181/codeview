@@ -72,6 +72,11 @@ class _Fake extends GoProxyClient {
   bool allPcsSupported = true;
   bool mcpEnabled = true;
   bool machinesFail = false;
+  Future<void>? machinesWait;
+
+  /// PCs whose check fails, and the PCs that were checked.
+  Set<String> checkFails = const {};
+  final checked = <String>[];
 
   @override
   Future<bool> supportsAllPcsMcp() async => allPcsSupported;
@@ -88,12 +93,14 @@ class _Fake extends GoProxyClient {
   }
 
   @override
-  Future<List<GpMachine>> machines() async => machinesFail
-      ? throw const GoProxyException(500, 'boom')
-      : [
-          GpMachine.fromJson(_pcJson()),
-          GpMachine.fromJson({..._pcJson(), 'id': 'm2', 'name': 'Laptop'}),
-        ];
+  Future<List<GpMachine>> machines() async {
+    await machinesWait;
+    if (machinesFail) throw const GoProxyException(500, 'boom');
+    return [
+      GpMachine.fromJson(_pcJson()),
+      GpMachine.fromJson({..._pcJson(), 'id': 'm2', 'name': 'Laptop'}),
+    ];
+  }
 
   @override
   Future<GpMachineDetail> machine(String id) async => GpMachineDetail.fromJson({
@@ -116,6 +123,10 @@ class _Fake extends GoProxyClient {
   @override
   Future<GpMachine> checkMachine(String id, {bool auto = false}) async {
     calls.add('check');
+    checked.add(id);
+    if (checkFails.contains(id)) {
+      throw const GoProxyException(0, 'GoProxy at gp did not answer');
+    }
     return GpMachine.fromJson(_pcJson());
   }
 
@@ -784,6 +795,54 @@ void main() {
     await tester.tap(find.byKey(const Key('goproxy-addpc-done')));
     await tester.pumpAndSettle();
     expect(result?.id, 'm1');
+  });
+
+  testWidgets('one PC that cannot be checked does not end the round', (
+    tester,
+  ) async {
+    await gp.withWeb(() async => const GoProxyPassword('adminpw'), (
+      _,
+      _,
+    ) async {
+      return true;
+    });
+    fake.checkFails = {'m1'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PcListTab(controller: gp, onOpenPc: (_) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 61));
+    await tester.pumpAndSettle();
+    expect(fake.checked, ['m1', 'm2']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a slow setup: one dialog, and the button says it runs', (
+    tester,
+  ) async {
+    final pcs = Completer<void>();
+    fake.machinesWait = pcs.future;
+    await pumpPage(tester);
+    final setup = find.byKey(const Key('goproxy-pc-setup'));
+    await tester.tap(setup);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      find.descendant(
+        of: setup,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(setup, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 100));
+    pcs.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('goproxy-setup-start')), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('goproxy-setup-start')), findsNothing);
   });
 
   testWidgets('Update everything: what changes, then every PC', (tester) async {

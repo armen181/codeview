@@ -8,6 +8,7 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
+import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/terminal_page.dart';
 
 // ---- shared ------------------------------------------------------------------
@@ -228,6 +229,7 @@ class _PcListTabState extends State<PcListTab> {
   }
 
   Future<void> _load() async {
+    if (_machines == null && _error != null) setState(() => _error = null);
     try {
       final machines = await _gp.api.machines();
       if (mounted) {
@@ -248,15 +250,19 @@ class _PcListTabState extends State<PcListTab> {
     _checking = true;
     try {
       for (final m in _machines ?? const <GpMachine>[]) {
+        // Without a web login no other PC can be checked either.
+        if (!_gp.hasWebSession) break;
         if (!m.confirmed) continue;
-        await _gp.withWeb(
-          () async => null,
-          (web, _) => web.checkMachine(m.id, auto: true),
-        );
+        try {
+          await _gp.withWeb(
+            () async => null,
+            (web, _) => web.checkMachine(m.id, auto: true),
+          );
+        } on GoProxyException {
+          // It shows up as this PC's status; the others are checked.
+        }
       }
       await _load();
-    } on GoProxyException {
-      // A failed background check shows up as the PC's status.
     } finally {
       _checking = false;
     }
@@ -390,7 +396,7 @@ class _PcListTabState extends State<PcListTab> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(12, 12, 12, 96),
           children: [
-            if (_error != null)
+            if (_error != null && machines != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Text(_error!, style: TextStyle(color: scheme.error)),
@@ -420,11 +426,7 @@ class _PcListTabState extends State<PcListTab> {
                   label: const Text('Update everything'),
                 ),
               ),
-            if (machines == null && _error == null)
-              const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: CircularProgressIndicator()),
-              ),
+            if (machines == null) GpWaiting(problem: _error, onRetry: _load),
             if (machines != null && machines.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(16),
@@ -595,6 +597,9 @@ class PcPage extends StatefulWidget {
 }
 
 class _PcPageState extends State<PcPage> {
+  /// Why the models are not there ('' = nothing is wrong).
+  String _modelsProblem = '';
+
   GpMachineDetail? _detail;
   String? _error;
 
@@ -640,6 +645,9 @@ class _PcPageState extends State<PcPage> {
   // Remove section.
   bool _removeKey = true;
 
+  /// The setup ('setup', 'dsh-setup') whose dialog is about to open.
+  String _preparing = '';
+
   final _scroll = ScrollController();
 
   /// Sections the user opened or closed; the list drops the ones far off the
@@ -675,6 +683,7 @@ class _PcPageState extends State<PcPage> {
   }
 
   Future<void> _load() async {
+    if (_detail == null && _error != null) setState(() => _error = null);
     try {
       final detail = await _gp.api.machine(widget.machineId);
       if (!mounted) return;
@@ -736,11 +745,17 @@ class _PcPageState extends State<PcPage> {
   }
 
   Future<void> _loadModels() async {
-    final models = await gpCall(
-      context,
-      () => _gp.api.machineModels(widget.machineId),
-    );
-    if (models == null || !mounted) return;
+    if (_modelsProblem.isNotEmpty) setState(() => _modelsProblem = '');
+    final GpMachineModels models;
+    try {
+      models = await _gp.api.machineModels(widget.machineId);
+    } on GoProxyException catch (e) {
+      if (!mounted) return;
+      setState(() => _modelsProblem = gpOlder(e) ?? e.message);
+      gpSnack(context, _modelsProblem);
+      return;
+    }
+    if (!mounted) return;
     setState(() {
       _models = models;
       _modelsOn
@@ -1064,18 +1079,38 @@ class _PcPageState extends State<PcPage> {
     await _load();
   }
 
+  /// What a setup dialog needs: the models, the PCs AI may use, and whether
+  /// keys for all PCs exist. Null = the page is gone, or [setup] is already
+  /// being prepared.
+  Future<({List<GpMachine> pcs, bool allSupported})?> _prepare(
+    String setup,
+  ) async {
+    if (_preparing.isNotEmpty) return null;
+    setState(() => _preparing = setup);
+    try {
+      final (pcs, allSupported, _) = await (
+        gpCall(context, _gp.api.machines),
+        _gp.api.supportsAllPcsMcp(),
+        _models == null ? _loadModels() : Future<void>.value(),
+      ).wait;
+      if (!mounted) return null;
+      return (
+        pcs: [
+          for (final x in pcs ?? const <GpMachine>[])
+            if (x.confirmed) x,
+        ],
+        allSupported: allSupported,
+      );
+    } finally {
+      if (mounted) setState(() => _preparing = '');
+    }
+  }
+
   Future<void> _setup() async {
+    final facts = await _prepare('setup');
     final m = _m;
-    if (m == null) return;
-    if (_models == null) await _loadModels();
-    if (!mounted) return;
-    final pcs = [
-      for (final x
-          in await gpCall(context, _gp.api.machines) ?? const <GpMachine>[])
-        if (x.confirmed) x,
-    ];
-    final allSupported = await _gp.api.supportsAllPcsMcp();
-    if (!mounted) return;
+    if (facts == null || m == null || !mounted) return;
+    final (:pcs, :allSupported) = facts;
     final result = await showDialog<_SetupChoice>(
       context: context,
       builder: (_) => _SetupDialog(
@@ -1127,17 +1162,10 @@ class _PcPageState extends State<PcPage> {
   /// Set up DSH (also "Connect to GoProxy"): install when missing, connect,
   /// default model, web UI, AI access to Remote PCs — one job.
   Future<void> _dshSetup() async {
+    final facts = await _prepare('dsh-setup');
     final m = _m;
-    if (m == null) return;
-    if (_models == null) await _loadModels();
-    if (!mounted) return;
-    final pcs = [
-      for (final x
-          in await gpCall(context, _gp.api.machines) ?? const <GpMachine>[])
-        if (x.confirmed) x,
-    ];
-    final allSupported = await _gp.api.supportsAllPcsMcp();
-    if (!mounted) return;
+    if (facts == null || m == null || !mounted) return;
+    final (:pcs, :allSupported) = facts;
     final result = await showDialog<_DshSetupChoice>(
       context: context,
       builder: (_) => _DshSetupDialog(
@@ -1347,11 +1375,7 @@ class _PcPageState extends State<PcPage> {
         ],
       ),
       body: m == null
-          ? Center(
-              child: _error == null
-                  ? const CircularProgressIndicator()
-                  : Text(_error!),
-            )
+          ? GpWaiting(problem: _error, onRetry: _load)
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
@@ -1705,8 +1729,10 @@ class _PcPageState extends State<PcPage> {
         const SizedBox(height: 8),
         FilledButton.icon(
           key: const Key('goproxy-pc-setup'),
-          onPressed: usable ? _setup : null,
-          icon: const Icon(Icons.auto_fix_high_rounded),
+          onPressed: usable && _preparing.isEmpty ? _setup : null,
+          icon: _preparing == 'setup'
+              ? const GpBusy()
+              : const Icon(Icons.auto_fix_high_rounded),
           label: const Text('Setup OpenCode'),
         ),
         const SizedBox(height: 4),
@@ -1843,17 +1869,21 @@ class _PcPageState extends State<PcPage> {
         : open
         ? 'Set up again'
         : 'Set up DSH';
+    final setup = usable && _preparing.isEmpty ? _dshSetup : null;
+    final setupIcon = _preparing == 'dsh-setup'
+        ? const GpBusy()
+        : const Icon(Icons.auto_fix_high_rounded);
     final setupButton = open
         ? OutlinedButton.icon(
             key: const Key('goproxy-pc-dsh-setup'),
-            onPressed: usable ? _dshSetup : null,
-            icon: const Icon(Icons.auto_fix_high_rounded),
+            onPressed: setup,
+            icon: setupIcon,
             label: Text(setupLabel),
           )
         : FilledButton.icon(
             key: const Key('goproxy-pc-dsh-setup'),
-            onPressed: usable ? _dshSetup : null,
-            icon: const Icon(Icons.auto_fix_high_rounded),
+            onPressed: setup,
+            icon: setupIcon,
             label: Text(setupLabel),
           );
     return _card(
@@ -1989,9 +2019,9 @@ class _PcPageState extends State<PcPage> {
       },
       children: [
         if (models == null)
-          const Padding(
-            padding: EdgeInsets.all(12),
-            child: Center(child: CircularProgressIndicator()),
+          GpWaiting(
+            problem: _modelsProblem.isEmpty ? null : _modelsProblem,
+            onRetry: _loadModels,
           )
         else ...[
           Text(
