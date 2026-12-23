@@ -17,6 +17,9 @@ LlmRequest _request() => LlmRequest(
   ],
 );
 
+Matcher _failure(String part) =>
+    isA<LlmFailure>().having((e) => e.message, 'message', contains(part));
+
 void main() {
   group('buildOpenAiChatBody', () {
     test('maps messages, model, temperature', () {
@@ -77,6 +80,21 @@ void main() {
       expect(text, 'updated text');
     });
 
+    test('a cut-off or declined answer says so', () {
+      String body(String reason) =>
+          '{"choices":[{"finish_reason":"$reason",'
+          '"message":{"content":"half an ans"}}]}';
+      expect(
+        () => parseOpenAiChatContent(body('length')),
+        throwsA(_failure('cut off')),
+      );
+      expect(
+        () => parseOpenAiChatContent(body('content_filter')),
+        throwsA(_failure('declined')),
+      );
+      expect(parseOpenAiChatContent(body('stop')), 'half an ans');
+    });
+
     test('throws on missing choices', () {
       expect(
         () => parseOpenAiChatContent('{"choices":[]}'),
@@ -103,7 +121,10 @@ void main() {
     test('splits system into its own field', () {
       final body = buildAnthropicMessagesBody(_request());
       expect(body['model'], 'deepseek-v4-flash');
-      expect(body['max_tokens'], 2048);
+      // The current Claude models refuse a temperature, and their thinking
+      // counts towards the limit.
+      expect(body, isNot(contains('temperature')));
+      expect(body['max_tokens'], kAnthropicMaxTokens);
       expect(body['system'], 'You are an assistant.');
       final messages = body['messages'] as List;
       expect(messages, hasLength(1));
@@ -119,6 +140,30 @@ void main() {
       expect(text, 'updated text');
     });
 
+    test('a thinking block before the text is skipped', () {
+      expect(
+        parseAnthropicContent(
+          '{"stop_reason":"end_turn","content":['
+          '{"type":"thinking","thinking":""},{"type":"text","text":"done"}]}',
+        ),
+        'done',
+      );
+    });
+
+    test('a cut-off or declined answer says so', () {
+      expect(
+        () => parseAnthropicContent(
+          '{"stop_reason":"max_tokens",'
+          '"content":[{"type":"text","text":"half an ans"}]}',
+        ),
+        throwsA(_failure('cut off')),
+      );
+      expect(
+        () => parseAnthropicContent('{"stop_reason":"refusal","content":[]}'),
+        throwsA(_failure('declined')),
+      );
+    });
+
     test('throws when no text block exists', () {
       expect(
         () => parseAnthropicContent('{"content":[{"type":"thinking"}]}'),
@@ -129,6 +174,23 @@ void main() {
     test('throws on non-JSON', () {
       expect(() => parseAnthropicContent('nope'), throwsA(isA<LlmFailure>()));
     });
+  });
+
+  test('the default models are ids the providers list', () {
+    // Each checked against the provider's documentation (December 2026).
+    expect(
+      {
+        for (final p in kAiProviders)
+          if (p.defaultModel.isNotEmpty) p.id: p.defaultModel,
+      },
+      {
+        'openai': 'gpt-6.2-sol',
+        'anthropic': 'claude-sonnet-5-6',
+        'gemini': 'gemini-3.8-flash',
+        'deepseek': 'deepseek-flash',
+        'openrouter': 'qwen/qwen3-32b',
+      },
+    );
   });
 
   group('HTTP transport (local server)', () {
@@ -169,7 +231,9 @@ void main() {
     );
 
     test('Anthropic client parses a /v1/messages response', () async {
+      HttpHeaders? sent;
       final server = await _startServer((request, body) async {
+        sent = request.headers;
         final decoded = jsonDecode(body) as Map<String, Object?>;
         expect(decoded['system'], isA<String>());
         return (
@@ -187,7 +251,7 @@ void main() {
         LlmRequest(
           endpoint: _endpoint(server),
           model: 'm',
-          apiKey: 'key',
+          apiKey: 'sk-test',
           temperature: 0.1,
           messages: const [
             LlmMessage('system', 'sys'),
@@ -196,6 +260,62 @@ void main() {
         ),
       );
       expect(text, 'anthropic says hi');
+      expect(sent!.value('x-api-key'), 'sk-test');
+      expect(sent!.value('authorization'), isNull);
+      expect(sent!.value('anthropic-version'), '2023-06-01');
+    });
+
+    test('a model that refuses the temperature is asked without it', () async {
+      final temperatures = <Object?>[];
+      final keys = <String?>[];
+      final server = await _startServer((request, body) async {
+        final decoded = jsonDecode(body) as Map<String, Object?>;
+        temperatures.add(decoded['temperature']);
+        keys.add(request.headers.value('authorization'));
+        return decoded.containsKey('temperature')
+            ? (
+                400,
+                '{"error":{"message":"Unsupported value: temperature does '
+                    'not support 0.1 with this model."}}',
+              )
+            : (200, '{"choices":[{"message":{"content":"ok"}}]}');
+      });
+      addTearDown(server.close);
+      final client = OpenAiCompatibleLlmClient();
+      final request = LlmRequest(
+        endpoint: _endpoint(server),
+        model: 'm',
+        apiKey: 'sk-test',
+        temperature: 0.1,
+        messages: const [LlmMessage('user', 'hi')],
+      );
+      expect(await client.complete(request), 'ok');
+      expect(await client.complete(request), 'ok');
+      // Learned with the first request.
+      expect(temperatures, [0.1, null, null]);
+      expect(keys.toSet(), {'Bearer sk-test'});
+    });
+
+    test('another bad request is not repeated', () async {
+      var requests = 0;
+      final server = await _startServer((request, body) async {
+        requests++;
+        return (400, '{"error":{"message":"Unknown model"}}');
+      });
+      addTearDown(server.close);
+      await expectLater(
+        OpenAiCompatibleLlmClient().complete(
+          LlmRequest(
+            endpoint: _endpoint(server),
+            model: 'm',
+            apiKey: '',
+            temperature: 0.1,
+            messages: const [LlmMessage('user', 'hi')],
+          ),
+        ),
+        throwsA(_failure('Unknown model')),
+      );
+      expect(requests, 1);
     });
 
     test(
