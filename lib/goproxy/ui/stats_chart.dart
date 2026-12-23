@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 
 /// What the activity chart plots (GoProxy web UI charts.js).
@@ -54,27 +55,15 @@ double niceAxisMax(double v, {required bool integer}) {
 }
 
 const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-const _months = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
 
 String _hm(DateTime t) =>
     '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
 
 /// Bucket ≥ 1 day → "Dec 18"; ≥ 6 h → "Fri 09:30"; else "09:30" (local).
 String chartTimeLabel(DateTime local, int bucketSeconds) {
-  if (bucketSeconds >= 86400) return '${_months[local.month - 1]} ${local.day}';
+  if (bucketSeconds >= 86400) {
+    return '${gpMonths[local.month - 1]} ${local.day}';
+  }
   if (bucketSeconds >= 21600) {
     return '${_weekdays[local.weekday - 1]} ${_hm(local)}';
   }

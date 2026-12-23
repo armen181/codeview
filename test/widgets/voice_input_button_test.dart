@@ -9,6 +9,9 @@ import 'package:codeview/speech/speech_service.dart';
 import 'package:codeview/widgets/voice_input_button.dart';
 
 class _FakeService implements SpeechService {
+  @override
+  Future<bool> retry(int session, List<String> languages) async => false;
+
   final _events = StreamController<SpeechEvent>.broadcast();
 
   @override
@@ -553,6 +556,7 @@ void main() {
     );
     await pumpButton(tester);
     await startListening();
+    await controller.stop();
     service.emit(const SpeechEvent.result('text'));
     await tester.pump();
     await tester.pump();

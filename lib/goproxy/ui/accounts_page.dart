@@ -966,8 +966,17 @@ class _OdLoginDialogState extends State<_OdLoginDialog> {
       if (!mounted) return;
       setState(() => _flow = flow);
       if (flow['state'] != 'pending') _poll?.cancel();
-    } on GoProxyException {
-      // Keep polling; a later check usually works.
+    } on GoProxyException catch (e) {
+      // A later check usually works. But a GoProxy that was restarted no
+      // longer knows this sign-in.
+      if (e.status != 404 || !mounted) return;
+      _poll?.cancel();
+      setState(
+        () => _flow = {
+          'state': 'error',
+          'message': 'GoProxy was restarted. Start the sign-in again.',
+        },
+      );
     }
   }
 

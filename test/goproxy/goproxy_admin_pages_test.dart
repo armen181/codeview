@@ -324,4 +324,90 @@ void main() {
     expect(fake.writes.last, contains('"name":"laptop","machines":["m1"]'));
     expect(find.text('gpm_test'), findsOneWidget);
   });
+
+  group('an MCP key for all PCs', () {
+    setUp(() {
+      fake.answers.addAll({
+        'GET /api/mcp': (_) => {
+          'enabled': true,
+          'url': 'http://gp:4880/mcp',
+          'keys': [
+            {
+              'id': 'k1',
+              'name': 'laptop',
+              'machines': <String>[],
+              'allMachines': true,
+            },
+          ],
+        },
+        'PATCH /api/mcp/keys/k1': (_) => {},
+        'POST /api/auth/verify-password': (_) => {},
+      });
+    });
+
+    Future<void> openKey(WidgetTester tester) async {
+      await pumpOnPhone(tester, McpPage(controller: gp), wait: false);
+      await pumpFrames(tester);
+      await typeAdminPassword(tester);
+      await settle(tester);
+      expect(find.textContaining('All PCs, also ones added later'), findsOne);
+      await tester.tap(find.text('laptop'));
+      await settle(tester);
+    }
+
+    final all = find.byKey(const Key('goproxy-mcp-pc-all'));
+    final save = find.byKey(const Key('goproxy-mcp-key-save'));
+
+    testWidgets('says so, and can be limited to some', (tester) async {
+      await openKey(tester);
+      expect(tester.widget<CheckboxListTile>(all).value, isTrue);
+      await tester.tap(all);
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.tap(find.byKey(const Key('goproxy-mcp-pc-m1')));
+      await tester.pump();
+      await tester.tap(save);
+      await settle(tester);
+      expect(fake.writes.last, contains('"machines":["m1"]'));
+      expect(fake.writes.last, contains('"allMachines":false'));
+    });
+
+    testWidgets('a new name leaves its PCs alone', (tester) async {
+      await openKey(tester);
+      await tester.enterText(
+        find.byKey(const Key('goproxy-mcp-key-name')),
+        'desk',
+      );
+      await tester.pump();
+      await tester.tap(save);
+      await settle(tester);
+      expect(fake.writes.last, contains('"name":"desk"'));
+      expect(fake.writes.last, isNot(contains('achines"')));
+    });
+  });
+
+  testWidgets('Undo clear stays when it did not work', (tester) async {
+    fake.answers.addAll({
+      'GET /api/stats/failed': (_) => {'items': <Object>[], 'clearedCount': 3},
+      'POST /api/actions/clear-errors': (_) => {
+        'errorsClearedAt': '2026-12-18T12:00:00Z',
+        'previous': '2026-12-18T09:00:00Z',
+      },
+    });
+    await pumpOnPhone(tester, FailedPage(api: fake, hours: 24));
+    await tester.tap(find.text('Clear errors'));
+    await settle(tester);
+    final undo = find.text('Undo clear');
+    expect(undo, findsOneWidget);
+    final answer = fake.answers['POST /api/actions/clear-errors']!;
+    fake.answers['POST /api/actions/clear-errors'] = fails;
+    await tester.tap(undo);
+    await settle(tester);
+    expect(undo, findsOneWidget);
+    fake.answers['POST /api/actions/clear-errors'] = answer;
+    await tester.tap(undo);
+    await settle(tester);
+    expect(undo, findsNothing);
+    expect(fake.writes.last, contains('"until":"2026-12-18T09:00:00Z"'));
+  });
 }

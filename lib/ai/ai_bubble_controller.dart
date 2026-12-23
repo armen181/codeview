@@ -158,8 +158,10 @@ class AiBubbleController extends ChangeNotifier {
   }
 
   /// A dictation while a card is open: answers a question, refines a
-  /// proposal.
-  void voiceReply(String text) {
+  /// proposal. [insertAsText] inserts it as it is (see [beginFlow]): it is
+  /// what a cancel from here on would lose.
+  void voiceReply(String text, {VoidCallback? insertAsText}) {
+    if (insertAsText != null) _insertAsText = insertAsText;
     if (_kind == AiBubbleKind.question) {
       decide(AiEditClarifyAnswer(text));
     } else if (_kind == AiBubbleKind.proposal) {

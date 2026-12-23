@@ -340,7 +340,7 @@ class _HomeScreenState extends State<HomeScreen>
       processResult: _processVoiceResult,
       onError: _showVoiceMessage,
       onOffer: _offerDictation,
-    );
+    )..addListener(_syncScreenAwake);
     _vpn = (widget.vpnController ?? VpnController())
       ..addListener(_onVpnChanged);
     _initVpn();
@@ -700,7 +700,20 @@ class _HomeScreenState extends State<HomeScreen>
     _syncDirectProbing();
     // Re-applied on every settings load (startup + returning from
     // Settings), so a toggle takes effect right away.
-    const ScreenAwake().setKeepScreenOn(_keepScreenOn);
+    _screenAwake = null;
+    _syncScreenAwake();
+  }
+
+  /// What the screen was told last; null = nothing yet.
+  bool? _screenAwake;
+
+  /// Also while a dictation is recorded: it would end when the screen goes
+  /// off, and hands-free nobody touches it.
+  void _syncScreenAwake() {
+    final on = _keepScreenOn || _speech.state == VoiceInputState.listening;
+    if (on == _screenAwake || !_settingsLoaded) return;
+    _screenAwake = on;
+    const ScreenAwake().setKeepScreenOn(on);
   }
 
   // ---- Voice input (push-to-talk) ----------------------------------------
@@ -861,7 +874,10 @@ class _HomeScreenState extends State<HomeScreen>
       routeToAi: routeToAi,
     )) {
       case DictationRoute.replyToCard:
-        _aiBubble.voiceReply(text);
+        _aiBubble.voiceReply(
+          text,
+          insertAsText: () => _speech.insertAsText(text),
+        );
         return true;
       case DictationRoute.busy:
         _speech.offer(text, 'The AI is still working on your last request.');
@@ -915,7 +931,11 @@ class _HomeScreenState extends State<HomeScreen>
       readComposer: () => _readFrom(server),
       analyze: _analyzeAiEdit,
       apply: (text) => _applyAiEditOn(serverId, text),
-      present: _aiBubble.present,
+      // Only what the user saw can be meant by "no, only the last one".
+      present: (preview) {
+        remember(existing);
+        return _aiBubble.present(preview);
+      },
       settings: _currentAiSettings,
       previousInstruction: sameText ? last.instruction : null,
       onFailure: (message, dictation) => _speech.offer(dictation, message),
@@ -930,7 +950,6 @@ class _HomeScreenState extends State<HomeScreen>
           : _aiBubble.stopThinking(flowId),
       isCancelled: () => _aiBubble.isCancelled(flowId),
     );
-    remember(existing);
     final outcome = await flow.process(instruction);
     // The composer emptied meanwhile: insert the dictation as is.
     if (outcome != VoiceEditOutcome.empty || !mounted) return;

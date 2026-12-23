@@ -279,6 +279,18 @@ class VoiceEditFlow {
         return VoiceEditOutcome.notApplied;
       }
       if (now.trim() != text.trim()) {
+        // Changed by hand in the card: the user's own words, not to be
+        // replaced by another proposal.
+        final own = !silent && toApply.trim() != outcome.result.trim();
+        if (now.trim().isEmpty || own) {
+          _fail(
+            now.trim().isEmpty
+                ? 'The message was sent meanwhile.'
+                : 'Your text changed meanwhile. Your edit was not applied.',
+            own ? toApply : current,
+          );
+          return VoiceEditOutcome.notApplied;
+        }
         if (++refreshes > 1) {
           _fail(
             'Your text changed meanwhile — the AI edit was dropped.',

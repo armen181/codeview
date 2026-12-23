@@ -292,6 +292,36 @@ void main() {
     expect(vision, {'provider': 'commandcode', 'effort': 'high'});
   });
 
+  testWidgets('a block of settings keeps the change before, also when the '
+      'read after it failed', (tester) async {
+    var vision = <String, Object?>{'provider': '', 'effort': 'low'};
+    var reads = 0;
+    fake.answers.addAll({
+      'GET /api/settings': (_) {
+        if (reads++ > 0) throw const GoProxyException(0, 'gone');
+        return {'visionBridge': vision};
+      },
+      'PUT /api/settings': (body) {
+        vision = (body['visionBridge']! as Map).cast();
+        return {'visionBridge': vision, 'restartRequired': <String>[]};
+      },
+    });
+    await pumpOnPhone(tester, GpSettingsPage(controller: gp));
+    await tapInList(tester, find.text('Vision bridge'));
+    Future<void> pick(String from, String to) async {
+      await tester.tap(find.text(from).hitTestable());
+      await settle(tester);
+      await tester.tap(find.text(to).last);
+      await settle(tester);
+    }
+
+    await bringUp(tester, find.text('Vision model'));
+    await pick('Auto', 'Command Code');
+    expect(find.text('Command Code').hitTestable(), findsOneWidget);
+    await pick('Low', 'High');
+    expect(vision, {'provider': 'commandcode', 'effort': 'high'});
+  });
+
   group('the open requests on the overview', () {
     late List<String> open;
     setUp(() {

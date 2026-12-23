@@ -16,6 +16,13 @@ void main() {
     expect(fmtAgo(DateTime.utc(2026, 12, 18, 11, 59, 50), now), 'just now');
   });
 
+  test('since: the time today, else the day', () {
+    final noon = DateTime(2026, 12, 18, 12);
+    expect(fmtSince(DateTime(2026, 12, 18, 9, 5), noon), '09:05');
+    expect(fmtSince(DateTime(2026, 12, 17, 23, 5), noon), 'Dec 17');
+    expect(fmtSince(DateTime(2025, 12, 18, 9, 5), noon), 'Dec 18');
+  });
+
   test('counts and money', () {
     expect(fmtCount(950), '950');
     expect(fmtCount(12500), '12.5k');

@@ -175,4 +175,21 @@ void main() {
     expect(c.kind, AiBubbleKind.hidden);
     c.dispose();
   });
+
+  test('cancelled after a spoken refinement: that one is offered', () {
+    final c = AiBubbleController();
+    addTearDown(c.dispose);
+    final inserted = <String>[];
+    final flow = c.beginFlow(insertAsText: () => inserted.add('make it short'));
+    c.present(_preview());
+    c.voiceReply(
+      'only the last line',
+      insertAsText: () => inserted.add('only the last line'),
+    );
+    c
+      ..startThinking(flow)
+      ..cancel();
+    c.toast!.onInsert!();
+    expect(inserted, ['only the last line']);
+  });
 }

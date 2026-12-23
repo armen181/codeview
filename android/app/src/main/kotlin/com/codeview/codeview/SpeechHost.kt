@@ -39,6 +39,9 @@ class SpeechHost(
     private var released = false
     private var watchdog: Runnable? = null
 
+    /** The last clip, when it did not get through (in memory only). */
+    private var unsent: ByteArray? = null
+
     /**
      * Starts the session made by [create] (it gets the event and heartbeat
      * callbacks); one still running is thrown away first.
@@ -48,6 +51,7 @@ class SpeechHost(
         create: (emit: (String, Any?) -> Unit, onHeartbeat: () -> Unit) -> SpeechSession,
     ) {
         current?.cancel()
+        unsent = null
         lateinit var session: SpeechSession
         session = create(
             { method, value -> main.post { onEvent(session, id, method, value) } },
@@ -58,6 +62,20 @@ class SpeechHost(
         released = false
         arm(STUCK_MS)
         session.start()
+    }
+
+    /**
+     * Sends the last clip that did not get through once more, in the session
+     * made by [create]; false when there is none (any more).
+     */
+    fun retry(
+        id: Int,
+        create: (clip: ByteArray, emit: (String, Any?) -> Unit) -> SpeechSession,
+    ): Boolean {
+        val clip = unsent ?: return false
+        start(id) { emit, _ -> create(clip, emit) }
+        stop(id)
+        return true
     }
 
     /** The button was released: the text follows as an event. */
@@ -78,6 +96,7 @@ class SpeechHost(
 
     /** The app's page is going away: nobody is left to hear about it. */
     fun dispose() {
+        unsent = null
         val session = current ?: return
         forget()
         session.cancel()
@@ -91,7 +110,10 @@ class SpeechHost(
             forget()
             // After a result the keyboard stays away until Dart has
             // inserted the text and says so.
-            if (method == "onError") restoreKeyboard()
+            if (method == "onError") {
+                unsent = session.unsent
+                restoreKeyboard()
+            }
         }
         send(method, id, value)
     }

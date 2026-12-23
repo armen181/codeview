@@ -38,8 +38,16 @@ class RecentDictations extends ChangeNotifier {
 /// A recognized text that did not reach the chat input, and why: the user
 /// decides (insert it as it is, copy it).
 class DictationOffer {
-  const DictationOffer({required this.text, required this.message});
+  const DictationOffer({
+    required this.text,
+    required this.message,
+    this.onRetry,
+  });
 
+  /// Empty when nothing is known of what was said ([onRetry] is set then).
   final String text;
   final String message;
+
+  /// The recording did not get through: sends it once more.
+  final void Function()? onRetry;
 }

@@ -1235,6 +1235,20 @@ void main() {
       expect(fake.calls, contains('action dsh-rollback null null'));
     });
 
+    testWidgets("DSH's own settings replace GoProxy's provider: said, with "
+        'what to do', (tester) async {
+      _dshStatus = {
+        ..._dshInstalled,
+        'dshConnected': true,
+        'dshOverridden': true,
+      };
+      await pumpPage(tester);
+      expect(find.textContaining('DSH cannot use GoProxy'), findsOneWidget);
+      expect(find.textContaining('cordis.patch.yml'), findsOneWidget);
+      // The other one is opencode's.
+      expect(find.textContaining('Connected to GoProxy ·'), findsOneWidget);
+    });
+
     testWidgets('a newer version is named', (tester) async {
       _dshStatus = {..._dshInstalled, 'dshConnected': true};
       _dshTop = {'dshUpdate': '0.4.0', 'opencodeUpdate': '2.6.7'};

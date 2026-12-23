@@ -18,10 +18,7 @@ private const val SAMPLE_RATE = GoogleSpeechApi.SAMPLE_RATE
  */
 class FlacRecorder : SpeechRecorder {
     private companion object {
-        const val CHUNK_BYTES = SAMPLE_RATE / 5 // 0.1 s: a release is noticed quickly
         const val MIC_BUFFER_BYTES = SAMPLE_RATE * 2 // 1 s: nothing is lost while the encoder opens
-        const val MAX_EMPTY_READS = 20
-        const val EMPTY_READ_PAUSE_MS = 10L
     }
 
     private val clip = ByteArrayOutputStream()
@@ -51,13 +48,10 @@ class FlacRecorder : SpeechRecorder {
             control.onStarted()
             val encoder = FlacEncoder(MediaFlacCodec()) { synchronized(clip) { clip.write(it) } }
             try {
-                readInto(encoder, mic, control)
-                close(mic)
+                AudioPump(encoder, control, { aborted }, { close(mic) }) {
+                    mic.read(it, 0, it.size)
+                }.record()
                 if (aborted) return ByteArray(0)
-                // The service finishes the last word only when silence
-                // follows it; same encoder, so it stays one stream.
-                encoder.feed(ByteArray(FlacSilence.PCM_BYTES), FlacSilence.PCM_BYTES)
-                encoder.finish()
             } finally {
                 encoder.release()
             }
@@ -65,24 +59,6 @@ class FlacRecorder : SpeechRecorder {
             close(mic)
         }
         return snapshot()
-    }
-
-    private fun readInto(encoder: FlacEncoder, mic: AudioRecord, control: RecorderControl) {
-        val pcm = ByteArray(CHUNK_BYTES)
-        var emptyReads = 0
-        while (control.wantsMore()) {
-            val read = mic.read(pcm, 0, pcm.size)
-            if (aborted) return
-            if (read < 0) throw IOException("microphone read failed ($read)")
-            if (read == 0) {
-                if (++emptyReads > MAX_EMPTY_READS) throw IOException("no audio arrives")
-                Thread.sleep(EMPTY_READ_PAUSE_MS)
-                continue
-            }
-            emptyReads = 0
-            encoder.feed(pcm, read)
-            control.onAudio(pcm, read)
-        }
     }
 
     private fun openMicrophone(): AudioRecord {

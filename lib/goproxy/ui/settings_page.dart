@@ -87,6 +87,9 @@ class _GpSettingsPageState extends State<GpSettingsPage>
           )
         : await gpCall(context, () => _api.saveSettings(patch));
     if (result == null || !mounted) return;
+    // The answer is the settings as they are now: the next change of a block
+    // starts from it, also when the read below fails.
+    if (result.length > 1) setState(() => _raw = {...result});
     final restart = result['restartRequired'];
     gpSnack(
       context,

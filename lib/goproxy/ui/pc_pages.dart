@@ -1706,7 +1706,6 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
         ? 'Connected to GoProxy · '
               '${m.lastUsed == null ? 'not used yet' : 'last used ${fmtAgo(m.lastUsed!)}'}'
         : 'Installed ${m.opencodeVersion}';
-    final general = _gp.state?.opencodeHeaderTimeoutSec ?? 600;
     final current = m.headerTimeoutSec;
     final choices = <int>{
       0,
@@ -1814,9 +1813,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
             for (final c in choices)
               DropdownMenuItem(
                 value: c,
-                child: Text(
-                  c == 0 ? 'Same as Settings ($general s)' : '${c ~/ 60} min',
-                ),
+                child: Text(c == 0 ? 'Same as Settings' : '${c ~/ 60} min'),
               ),
           ],
           onChanged: !m.confirmed || _busy
@@ -1843,7 +1840,7 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
         ? 'Offline'
         : !installed
         ? 'Not installed'
-        : m.dshConnected
+        : m.dshConnected && !m.dshOverridden
         ? 'Connected to GoProxy · '
               '${m.dshLastUsed == null ? 'not used yet' : 'last used ${fmtAgo(m.dshLastUsed!)}'}'
         : 'Installed ${m.dshVersion}'
@@ -1892,6 +1889,17 @@ class _PcPageState extends State<PcPage> with GpWhileShown {
       children: [
         Text('$status$newer'),
         if (web != null) Text(web),
+        if (installed && m.dshOverridden) ...[
+          const SizedBox(height: 8),
+          GpBanner(
+            'DSH cannot use GoProxy: its own web settings '
+            '(~/.dsh/profiles/web/cordis.patch.yml on ${m.name}) define a '
+            'provider named goproxy too. Rename or remove that one there, '
+            'then restart the web UI.',
+            color: Colors.amber,
+            icon: Icons.warning_amber_rounded,
+          ),
+        ],
         if (m.dshStopsAtLogout) ...[
           const SizedBox(height: 8),
           Text('Its web UI stops when ${m.user} logs out of this PC.'),

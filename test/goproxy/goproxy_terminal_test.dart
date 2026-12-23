@@ -101,6 +101,45 @@ void main() {
     expect(html, isNot(contains('ticket=')));
   });
 
+  test("the terminal's own answers do not count as typing", () {
+    final html = buildTerminalHtml();
+    final source = RegExp(
+      r'const answer = /(.+)/;',
+    ).firstMatch(html)!.group(1)!;
+    final answer = RegExp(source);
+    for (final s in [
+      '\x1b[?1;2c', // what are you?
+      '\x1b[>0;276;0c',
+      '\x1b[12;40R', // where is the cursor?
+      '\x1b[0n',
+      '\x1b[?2026;2\$y',
+      '\x1b]11;rgb:0f0f/1717/2a2a\x1b\\', // the background color
+      '\x1bP1\$r0m\x1b\\',
+      '\x1b[I', // the page has the focus
+      '\x1b[O',
+    ]) {
+      expect(answer.hasMatch(s), isTrue, reason: s.substring(1));
+    }
+    for (final s in [
+      'l',
+      '\r',
+      '\x1b',
+      '\x1b[A', // the arrows
+      '\x1b[C',
+      '\x1bOA',
+      '\x1b[1;5C',
+      '\x1b[3~',
+      '\x1b]', // Alt with ] and P
+      '\x1bP',
+      '\x1b[200~pasted\x1b[201~',
+      '\x1b[<0;10;5M', // a tap
+    ]) {
+      expect(answer.hasMatch(s), isFalse, reason: s);
+    }
+    // They are still sent; only "typed" does not follow.
+    expect(html, contains('if (!typed && !answer.test(s))'));
+  });
+
   test('a renderer Android stops is handled (the app is not killed)', () {
     expect(terminalWebViewSettings().useOnRenderProcessGone, isTrue);
   });

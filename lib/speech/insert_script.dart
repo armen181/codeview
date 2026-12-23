@@ -36,6 +36,13 @@ String _declareText(String text, {required bool replace}) {
   return '$_needsSpace\n  const text = (needsSpace() ? " " : "") + $encoded;';
 }
 
+/// A page that hangs runs the script when it wakes up. By then codeview has
+/// given up (askPage: 5 s) and offered the text to the user, who may have
+/// inserted it already: it would be there twice.
+String _tooLate(DateTime now) =>
+    'if (Date.now() > ${now.millisecondsSinceEpoch + 4000}) '
+    "return JSON.stringify({ok: false, reason: 'too-late'});";
+
 /// Builds the JavaScript that inserts [text] into the chat composer
 /// ([composerSelector]: the page profile's; opencode's by default), with a
 /// space in front when it goes behind text that does not end in one.
@@ -57,6 +64,8 @@ String _declareText(String text, {required bool replace}) {
 ///
 /// Returns a JSON string `{ok, reason}` so the Dart side can report
 /// failures (e.g. the chat composer is not on the page).
+///
+/// The script is good for a few seconds from [now] on ([_tooLate]).
 String buildInsertScript({
   required String text,
   bool replace = false,
@@ -64,7 +73,9 @@ String buildInsertScript({
   bool autoSend = false,
   String composerSelector = kOpencodeComposerSelector,
   bool editorHandlesInput = false,
+  DateTime? now,
 }) {
+  final tooLate = _tooLate(now ?? DateTime.now());
   if (editorHandlesInput) {
     return _editorInsertScript(
       text: text,
@@ -72,6 +83,7 @@ String buildInsertScript({
       keepFocus: keepFocus,
       autoSend: autoSend,
       composerSelector: composerSelector,
+      tooLate: tooLate,
     );
   }
   final declareText = _declareText(text, replace: replace);
@@ -93,6 +105,7 @@ String buildInsertScript({
       : '';
   return '''
 (() => {
+  $tooLate
   const el = document.querySelector('$composerSelector');
   if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
   $declareText
@@ -136,6 +149,7 @@ String _editorInsertScript({
   required bool keepFocus,
   required bool autoSend,
   required String composerSelector,
+  required String tooLate,
 }) {
   final declareText = _declareText(text, replace: replace);
   final select = replace ? '' : 'range.collapse(false);';
@@ -170,6 +184,7 @@ String _editorInsertScript({
       : blur;
   return '''
 (() => {
+  $tooLate
   const el = document.querySelector('$composerSelector');
   if (!el) return JSON.stringify({ok: false, reason: 'no-composer'});
   $declareText

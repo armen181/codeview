@@ -412,7 +412,7 @@ class _StatsTabState extends State<StatsTab> with GpWhileShown {
       tile(
         s.errorsClearedAt == null
             ? 'failed'
-            : 'failed since ${s.errorsClearedAt!.toLocal().toString().substring(11, 16)}',
+            : 'failed since ${fmtSince(s.errorsClearedAt!)}',
         fmtCount(s.errors),
         key: const Key('goproxy-kpi-failed'),
         onTap: () => _openFailed(),
@@ -831,8 +831,10 @@ class _FailedPageState extends State<FailedPage> with GpPageLoad<FailedPage> {
   Future<void> _undo() async {
     final mark = _undoMark;
     if (mark == null) return;
-    await gpCall(context, () => widget.api.undoClearErrors(mark));
-    if (!mounted) return;
+    if (!await gpCallDone(context, () => widget.api.undoClearErrors(mark)) ||
+        !mounted) {
+      return;
+    }
     setState(() => _undoMark = null);
     await _load();
   }
@@ -857,7 +859,7 @@ class _FailedPageState extends State<FailedPage> with GpPageLoad<FailedPage> {
                 children: [
                   Text(
                     '${f.total} failed'
-                    '${f.errorsClearedAt == null ? '' : ' since ${f.errorsClearedAt!.toLocal().toString().substring(11, 16)}'}'
+                    '${f.errorsClearedAt == null ? '' : ' since ${fmtSince(f.errorsClearedAt!)}'}'
                     ' · newest ${f.items.length} listed',
                   ),
                   Wrap(
