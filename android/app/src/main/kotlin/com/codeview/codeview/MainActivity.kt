@@ -278,6 +278,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (isVpnPermissionDenied(requestCode, resultCode)) {
+            vpnNotificationDart?.invokeMethod("permissionDenied", null)
+        }
         if (requestCode != openVpnPickRequestCode) return
         val result = pendingVpnPickResult
         pendingVpnPickResult = null
