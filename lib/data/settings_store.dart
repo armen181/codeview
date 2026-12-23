@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:codeview/ai/ai_providers.dart';
@@ -34,6 +36,7 @@ class SettingsStore {
   static const String _switchSwipeKey = 'gestureSwitchSwipe';
   static const String _aiEnabledKey = 'aiAssistantEnabled';
   static const String _aiProviderKey = 'aiProvider';
+  static const String _aiSetupPrefix = 'aiSetup.';
   static const String _aiModelKey = 'aiModel';
   static const String _aiEndpointKey = 'aiEndpoint';
   static const String _aiApiKeyKey = 'aiApiKey';
@@ -263,6 +266,36 @@ class SettingsStore {
   Future<String> loadAiApiKey() => _loadString(_aiApiKeyKey, '');
 
   Future<void> setAiApiKey(String value) => _saveString(_aiApiKeyKey, value);
+
+  /// Puts the provider in use aside with its model, endpoint and key, for
+  /// [loadAiSetup]. Called before another provider takes the fields: a key
+  /// must never be sent to a provider it does not belong to.
+  Future<void> rememberAiSetup() async => _saveString(
+    '$_aiSetupPrefix${await loadAiProvider()}',
+    jsonEncode({
+      'model': await loadAiModel(),
+      'endpoint': await loadAiEndpoint(),
+      'apiKey': await loadAiApiKey(),
+    }),
+  );
+
+  /// What was set the last time [providerId] was in use; null: never.
+  Future<({String model, String endpoint, String apiKey})?> loadAiSetup(
+    String providerId,
+  ) async {
+    try {
+      final json = jsonDecode(
+        await _loadString('$_aiSetupPrefix$providerId', ''),
+      );
+      return (
+        model: json['model'] as String,
+        endpoint: json['endpoint'] as String,
+        apiKey: json['apiKey'] as String,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Sampling temperature, 0.0-1.0. Default 0.2.
   Future<double> loadAiTemperature() => _loadDouble(_aiTemperatureKey, 0.2);

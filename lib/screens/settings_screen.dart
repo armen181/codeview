@@ -116,6 +116,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _aiTesting = false;
   AiConnectionResult? _aiTestResult;
 
+  /// Counts the tests: only the last one may show its result.
+  int _aiTestRun = 0;
+
+  /// A test result (or a running test) was about the settings as they were.
+  void _dropAiTest() {
+    _aiTestRun++;
+    _aiTesting = false;
+    _aiTestResult = null;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -215,6 +225,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _aiModel = values[2] as String;
       _aiEndpoint = values[3] as String;
       _aiApiKey = values[4] as String;
+      _dropAiTest();
       _aiModelController.text = _aiModel;
       _aiEndpointController.text = _aiEndpoint;
       _aiApiKeyController.text = _aiApiKey;
@@ -553,6 +564,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// "Test connection": one real mini edit with the CURRENT settings
   /// (unsaved typing included), result shown inline.
   Future<void> _runAiTest() async {
+    final run = ++_aiTestRun;
     setState(() {
       _aiTesting = true;
       _aiTestResult = null;
@@ -569,7 +581,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         applyMode: _aiApplyMode,
       ),
     );
-    if (!mounted) return;
+    if (!mounted || run != _aiTestRun) return;
     setState(() {
       _aiTesting = false;
       _aiTestResult = result;
@@ -682,7 +694,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               border: const OutlineInputBorder(),
             ),
             onChanged: (v) {
-              setState(() => _aiModel = v);
+              setState(() {
+                _aiModel = v;
+                _dropAiTest();
+              });
               widget.store.setAiModel(v);
             },
           ),
@@ -705,7 +720,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 helperMaxLines: 2,
               ),
               onChanged: (v) {
-                setState(() => _aiEndpoint = v);
+                setState(() {
+                  _aiEndpoint = v;
+                  _dropAiTest();
+                });
                 widget.store.setAiEndpoint(v);
               },
             ),
@@ -730,7 +748,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
             onChanged: (v) {
-              setState(() => _aiApiKey = v);
+              setState(() {
+                _aiApiKey = v;
+                _dropAiTest();
+              });
               widget.store.setAiApiKey(v);
             },
           ),
@@ -839,14 +860,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ]);
   }
 
-  /// Applies a provider selection: prefills the endpoint (empty for
-  /// providers without one, e.g. Custom Endpoint) and the model default.
-  void _onAiProviderChanged(String id) {
+  /// Applies a provider selection. Model, endpoint and key belong to ONE
+  /// provider: the old one's are put aside, the new one's come back (or its
+  /// defaults, with an empty key).
+  Future<void> _onAiProviderChanged(String id) async {
+    if (id == _aiProvider) return;
+    final store = widget.store;
+    await store.rememberAiSetup();
+    final before = await store.loadAiSetup(id);
+    if (!mounted) return;
     final provider = aiProviderById(id);
     setState(() {
       _aiProvider = id;
-      if (provider.defaultModel.isNotEmpty) _aiModel = provider.defaultModel;
-      _aiEndpoint = provider.defaultEndpoint;
+      _aiModel = before?.model ?? provider.defaultModel;
+      _aiEndpoint = before?.endpoint ?? provider.defaultEndpoint;
+      _aiApiKey = before?.apiKey ?? '';
       // GoProxy has no fixed address: use the connected one.
       final goProxy = widget.goProxy;
       if (id == 'goproxy' && goProxy != null && goProxy.isConfigured) {
@@ -854,10 +882,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       _aiModelController.text = _aiModel;
       _aiEndpointController.text = _aiEndpoint;
+      _aiApiKeyController.text = _aiApiKey;
+      _dropAiTest();
     });
-    widget.store.setAiProvider(id);
-    widget.store.setAiModel(_aiModel);
-    widget.store.setAiEndpoint(_aiEndpoint);
+    await store.setAiProvider(id);
+    await store.setAiModel(_aiModel);
+    await store.setAiEndpoint(_aiEndpoint);
+    await store.setAiApiKey(_aiApiKey);
   }
 
   /// A scrollable group of settings items inside one card (used as the
