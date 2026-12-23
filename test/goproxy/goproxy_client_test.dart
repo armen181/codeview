@@ -165,4 +165,39 @@ void main() {
       expect(e.toString(), isNot(contains('gpx_secret')));
     }
   });
+
+  test('a refused login says what was wrong, not "Invalid token."', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var status = 401;
+    server.listen((request) async {
+      await utf8.decoder.bind(request).join();
+      request.response
+        ..statusCode = status
+        ..write(
+          jsonEncode({
+            'error': {'type': 'AuthError', 'message': 'Invalid token.'},
+          }),
+        );
+      await request.response.close();
+    });
+    final client = GoProxyClient(
+      adminUrl: 'http://127.0.0.1:${server.port}',
+      token: '',
+    );
+    Future<GoProxyException> refused() async {
+      try {
+        await client.login('admin', 'typo');
+      } on GoProxyException catch (e) {
+        return e;
+      }
+      fail('no error');
+    }
+
+    final wrong = await refused();
+    expect(wrong.message, 'Wrong user name or password.');
+    expect(wrong.status, 401);
+    status = 429;
+    expect((await refused()).message, isNot(contains('Wrong')));
+  });
 }

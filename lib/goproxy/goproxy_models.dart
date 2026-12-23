@@ -303,7 +303,6 @@ class GpState {
     required this.sessionsActive,
     required this.sessionsWaiting,
     this.machineCheckSec = 60,
-    this.opencodeHeaderTimeoutSec = 600,
     this.raw = const {},
     this.settings = const {},
     this.rules = const [],
@@ -387,13 +386,6 @@ class GpState {
       accounts: [for (final a in _list(m['accounts'])) GpAccount.fromJson(a)],
       sessionsActive: _int(sessions['active']),
       sessionsWaiting: _int(sessions['waiting']),
-      opencodeHeaderTimeoutSec: () {
-        final v = _int(
-          _map(_map(m['settings'])['opencode'])['headerTimeoutSec'],
-        );
-        final top = _int(_map(m['opencode'])['headerTimeoutSec']);
-        return v > 0 ? v : (top > 0 ? top : 600);
-      }(),
       machineCheckSec: _map(m['settings'])['machineCheckSec'] is num
           ? _int(_map(m['settings'])['machineCheckSec'])
           : 60,
@@ -412,9 +404,6 @@ class GpState {
 
   /// Remote-PC auto-check interval (0 = off).
   final int machineCheckSec;
-
-  /// The general "wait for the first answer" of opencode (0/unset = 600 s).
-  final int opencodeHeaderTimeoutSec;
 
   /// The whole snapshot (catalog pages read their parts from it).
   final Map<String, Object?> raw;
@@ -1425,6 +1414,7 @@ class GpMachine {
     this.dshPrevious = '',
     this.dshSkipVersion = '',
     this.dshStopsAtLogout = false,
+    this.dshOverridden = false,
     this.opencodeUpdate = '',
     this.dshUpdate = '',
     this.work = const {},
@@ -1492,6 +1482,7 @@ class GpMachine {
       dshPrevious: _str(s['dshPrevious']),
       dshSkipVersion: _str(m['dshSkipVersion']),
       dshStopsAtLogout: _bool(s['dshStopsAtLogout']),
+      dshOverridden: _bool(s['dshOverridden']),
       opencodeUpdate: _str(m['opencodeUpdate']),
       dshUpdate: _str(m['dshUpdate']),
       work: {
@@ -1614,6 +1605,10 @@ class GpMachine {
 
   /// DSH's web UI ends when the PC's user logs out.
   final bool dshStopsAtLogout;
+
+  /// DSH's own web settings define a provider named goproxy, so it cannot
+  /// use GoProxy's.
+  final bool dshOverridden;
 
   /// Newer versions than the PC has ('' = none known).
   final String opencodeUpdate;
@@ -2084,6 +2079,7 @@ class GpMcpKey {
     required this.id,
     required this.name,
     required this.machines,
+    this.allMachines = false,
     required this.active,
     this.createdAt,
     this.lastUsed,
@@ -2092,6 +2088,9 @@ class GpMcpKey {
   final String id;
   final String name;
   final List<String> machines;
+
+  /// Every PC, also ones added later; [machines] is empty then.
+  final bool allMachines;
 
   /// A call is running with it now.
   final bool active;
@@ -2117,6 +2116,7 @@ class GpMcp {
               for (final x in _list(_map(k)['machines']))
                 if (x is String) x,
             ],
+            allMachines: _bool(_map(k)['allMachines']),
             active: _bool(_map(k)['active']),
             createdAt: _time(_map(k)['createdAt']),
             lastUsed: _time(_map(k)['lastUsed']),

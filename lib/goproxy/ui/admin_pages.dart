@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
@@ -238,7 +239,7 @@ class _McpPageState extends State<McpPage> with GpPageLoad<McpPage> {
   }
 
   Future<void> _key(GpMcpKey? key) async {
-    final result = await showDialog<({String name, List<String> pcs})>(
+    final result = await showDialog<_McpKeyChoice>(
       context: context,
       builder: (_) => _McpKeyDialog(pcs: _pcs, mcpKey: key),
     );
@@ -250,6 +251,7 @@ class _McpPageState extends State<McpPage> with GpPageLoad<McpPage> {
         (w, password) => w.createMcpKey(
           name: result.name,
           machines: result.pcs,
+          allMachines: result.all,
           password: password,
         ),
         verb: 'Create key',
@@ -274,14 +276,20 @@ class _McpPageState extends State<McpPage> with GpPageLoad<McpPage> {
         );
       }
     } else {
-      final added = result.pcs.any((p) => !key.machines.contains(p));
+      final samePcs =
+          result.all == key.allMachines &&
+          setEquals(result.pcs.toSet(), key.machines.toSet());
+      final added =
+          !key.allMachines &&
+          (result.all || result.pcs.any((p) => !key.machines.contains(p)));
       await gpWeb(
         context,
         _gp,
         (w, password) => w.updateMcpKey(
           key.id,
           name: result.name,
-          machines: result.pcs,
+          machines: samePcs ? null : result.pcs,
+          allMachines: samePcs ? null : result.all,
           password: added ? password : null,
         ),
         verb: 'Save',
@@ -353,7 +361,7 @@ class _McpPageState extends State<McpPage> with GpPageLoad<McpPage> {
                         ],
                       ),
                       subtitle: Text(
-                        '${k.machines.map(_pcName).join(', ')}\n'
+                        '${k.allMachines ? 'All PCs, also ones added later' : k.machines.map(_pcName).join(', ')}\n'
                         '${k.lastUsed == null ? 'never used' : 'last used ${fmtAgo(k.lastUsed!)}'}',
                       ),
                       isThreeLine: true,
@@ -390,6 +398,8 @@ class _McpPageState extends State<McpPage> with GpPageLoad<McpPage> {
   }
 }
 
+typedef _McpKeyChoice = ({String name, bool all, List<String> pcs});
+
 class _McpKeyDialog extends StatefulWidget {
   const _McpKeyDialog({required this.pcs, this.mcpKey});
 
@@ -403,6 +413,7 @@ class _McpKeyDialog extends StatefulWidget {
 class _McpKeyDialogState extends State<_McpKeyDialog> {
   late final _name = TextEditingController(text: widget.mcpKey?.name ?? '');
   late final Set<String> _pcs = {...?widget.mcpKey?.machines};
+  late bool _all = widget.mcpKey?.allMachines ?? false;
 
   @override
   Widget build(BuildContext context) => AlertDialog(
@@ -422,17 +433,27 @@ class _McpKeyDialogState extends State<_McpKeyDialog> {
           ),
           const SizedBox(height: 8),
           const Text('PCs it may use'),
+          CheckboxListTile(
+            key: const Key('goproxy-mcp-pc-all'),
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            value: _all,
+            title: const Text('All PCs, also ones added later'),
+            onChanged: (v) => setState(() => _all = v ?? false),
+          ),
           for (final m in widget.pcs)
             CheckboxListTile(
               key: Key('goproxy-mcp-pc-${m.id}'),
               dense: true,
               contentPadding: EdgeInsets.zero,
-              value: _pcs.contains(m.id),
+              value: _all || _pcs.contains(m.id),
               title: Text(m.name),
               subtitle: Text(m.host),
-              onChanged: (v) => setState(
-                () => v == true ? _pcs.add(m.id) : _pcs.remove(m.id),
-              ),
+              onChanged: _all
+                  ? null
+                  : (v) => setState(
+                      () => v == true ? _pcs.add(m.id) : _pcs.remove(m.id),
+                    ),
             ),
         ],
       ),
@@ -444,11 +465,13 @@ class _McpKeyDialogState extends State<_McpKeyDialog> {
       ),
       FilledButton(
         key: const Key('goproxy-mcp-key-save'),
-        onPressed: _name.text.trim().isEmpty && widget.mcpKey == null
+        onPressed: _name.text.trim().isEmpty || (!_all && _pcs.isEmpty)
             ? null
-            : () => Navigator.of(
-                context,
-              ).pop((name: _name.text.trim(), pcs: _pcs.toList())),
+            : () => Navigator.of(context).pop((
+                name: _name.text.trim(),
+                all: _all,
+                pcs: _all ? const <String>[] : _pcs.toList(),
+              )),
         child: const Text('Save'),
       ),
     ],

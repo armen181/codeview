@@ -82,7 +82,7 @@ void main() {
         isA<GoProxyException>().having(
           (e) => e.message,
           'message',
-          contains('Invalid credentials'),
+          'Wrong user name or password.',
         ),
       ),
     );

@@ -112,3 +112,18 @@ Future<GoProxyPassword?> askGoProxyAdminPassword(
   // Not disposed: the dialog's exit animation still shows the field.
   return result;
 }
+
+/// The months for the eye.
+const gpMonths = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+/// The time today ("09:05"), else the day ("Dec 18").
+String fmtSince(DateTime t, [DateTime? now]) {
+  final l = t.toLocal(), n = (now ?? DateTime.now()).toLocal();
+  return l.year == n.year && l.month == n.month && l.day == n.day
+      ? '${l.hour.toString().padLeft(2, '0')}:'
+            '${l.minute.toString().padLeft(2, '0')}'
+      : '${gpMonths[l.month - 1]} ${l.day}';
+}

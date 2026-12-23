@@ -156,10 +156,13 @@ String buildTerminalHtml() => r'''
   fit.fit();
   const enc = new TextEncoder();
   let ws = null, ctrl = false, timer = null, typed = false, mute = 0;
+  // What the terminal itself answers to a shell that asks (its kind, the
+  // cursor, a color, the focus): nobody typed that.
+  const answer = /^\x1b(\[[?>][\d;]*\$?[A-Za-z]|\[[\d;]*[cRn]|\[[IO]$|\]\d|P.)/;
   const open = () => ws && ws.readyState === 1;
   const send = (s) => {
     if (!open()) return;
-    if (!typed) { typed = true; host('cvTyped'); }
+    if (!typed && !answer.test(s)) { typed = true; host('cvTyped'); }
     const b = enc.encode(s);
     let i = 0;
     while (i < b.length) {

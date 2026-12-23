@@ -61,10 +61,17 @@ class GoProxyClient {
   /// `{ok, session, expiresIn, mustChangePassword?}`. GoProxy's first-start
   /// username is `admin`.
   Future<GoProxyLogin> login(String username, String password) async {
-    final json = await sendJson('POST', '/api/auth/login', {
-      'username': username,
-      'password': password,
-    });
+    final Object? json;
+    try {
+      json = await sendJson('POST', '/api/auth/login', {
+        'username': username,
+        'password': password,
+      });
+    } on GoProxyException catch (e) {
+      // GoProxy says "Invalid token." here too.
+      if (!e.isUnauthorized) rethrow;
+      throw const GoProxyException(401, 'Wrong user name or password.');
+    }
     final map = json is Map ? json : const {};
     final session = map['session'];
     if (session is! String || session.isEmpty) {
@@ -937,12 +944,14 @@ class GoProxyClient {
   Future<String> createMcpKey({
     required String name,
     required List<String> machines,
+    bool allMachines = false,
     String? password,
   }) async {
     final json = _asMap(
       await sendJson('POST', '/api/mcp/keys', {
         'name': name,
         'machines': machines,
+        if (allMachines) 'allMachines': true,
         'password': ?password,
       }),
     );
@@ -953,10 +962,12 @@ class GoProxyClient {
     String id, {
     String? name,
     List<String>? machines,
+    bool? allMachines,
     String? password,
   }) => sendJson('PATCH', '/api/mcp/keys/${Uri.encodeComponent(id)}', {
     'name': ?name,
     'machines': ?machines,
+    'allMachines': ?allMachines,
     'password': ?password,
   });
 
