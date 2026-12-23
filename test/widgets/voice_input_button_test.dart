@@ -8,6 +8,8 @@ import 'package:codeview/speech/speech_controller.dart';
 import 'package:codeview/speech/speech_service.dart';
 import 'package:codeview/widgets/voice_input_button.dart';
 
+import '../support/insert_via_script.dart';
+
 class _FakeService implements SpeechService {
   @override
   Future<bool> retry(int session, List<String> languages) async => false;
@@ -61,7 +63,7 @@ void main() {
     service = _FakeService();
     controller = SpeechController(
       service: service,
-      evaluate: (_) async => true,
+      insert: viaScript((_) async => true),
     );
     starts = 0;
     ends = 0;
@@ -552,7 +554,7 @@ void main() {
     controller.dispose();
     controller = SpeechController(
       service: service,
-      evaluate: (_) => gate.future,
+      insert: viaScript((_) => gate.future),
     );
     await pumpButton(tester);
     await startListening();

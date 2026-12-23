@@ -42,6 +42,13 @@ String terminalCloseText(int code) => switch (code) {
 
 const _lostText = 'Connection lost';
 
+/// [text] as it may be typed into a shell by itself: a line break in it
+/// would run a command nobody has looked at, so it becomes a space, like every
+/// other control character.
+String terminalText(String text) => text
+    .replaceAll(RegExp('[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]+'), ' ')
+    .trim();
+
 /// What a terminal page knows about its shell. GoProxy keeps the shell when
 /// the connection ends (a phone that sleeps); an older GoProxy never says an
 /// [id] and keeps none.
@@ -245,6 +252,16 @@ const _terminalHtml = r'''
   };
   window.cvSetCtrl = (on) => { ctrl = !!on; xt.focus(); };
   window.cvPaste = (text) => { xt.paste(text); xt.focus(); };
+  // A dictation: no focus, that would bring up the keyboard; and a lit Ctrl
+  // key waits for a typed letter. Says whether the shell got it.
+  window.cvInsert = (text) => {
+    if (!open() || mute) return false;
+    const held = ctrl;
+    ctrl = false;
+    xt.paste(text);
+    ctrl = held;
+    return true;
+  };
   // end: nobody used the shell, GoProxy need not keep it.
   window.cvClose = (end) => {
     if (!ws) return;
@@ -426,6 +443,13 @@ class TerminalPageState extends State<TerminalPage>
       _retry(Duration.zero);
     }
   }
+
+  /// Types a dictated [text]; whether the shell got it.
+  Future<bool> insertText(String text) async =>
+      await _web?.evaluateJavascript(
+        source: 'cvInsert(${jsonEncode(terminalText(text))})',
+      ) ==
+      true;
 
   /// Its picture for the switch between servers.
   Future<Uint8List?> capture() async {
@@ -794,6 +818,9 @@ class TerminalPageState extends State<TerminalPage>
   }
 }
 
+/// The height of the keys under a terminal.
+const double terminalKeysHeight = 56;
+
 /// The phone key bar under the terminal (the soft keyboard lacks these).
 class _KeyBar extends StatelessWidget {
   const _KeyBar({
@@ -838,6 +865,8 @@ class _KeyBar extends StatelessWidget {
           ),
         );
     return Container(
+      key: const Key('terminal-keys'),
+      height: terminalKeysHeight,
       color: const Color(0xFF0B1222),
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: SingleChildScrollView(

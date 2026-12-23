@@ -9,6 +9,8 @@ import 'package:codeview/widgets/ai_sparkles.dart';
 import 'package:codeview/widgets/ptt_dock.dart';
 import 'package:codeview/widgets/voice_input_button.dart';
 
+import '../support/insert_via_script.dart';
+
 class _FakeService implements SpeechService {
   @override
   Future<bool> retry(int session, List<String> languages) async => false;
@@ -54,7 +56,7 @@ void main() {
   setUp(() {
     controller = SpeechController(
       service: _FakeService(),
-      evaluate: (_) async => true,
+      insert: viaScript((_) async => true),
     );
     micStarts = aiStarts = ends = cancels = 0;
   });

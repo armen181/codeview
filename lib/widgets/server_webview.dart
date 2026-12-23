@@ -44,6 +44,7 @@ String? basicAuthUsername(ServerType type) {
       return kVscodeUsername;
     case ServerType.dsh:
     case ServerType.web:
+    case ServerType.terminal:
       return null;
   }
 }

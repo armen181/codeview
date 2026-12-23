@@ -17,6 +17,11 @@ enum ServerType {
   /// A plain web page (temporary tab / bookmark / external link): no
   /// automatic auth — any Basic challenge shows the manual login dialog.
   web,
+
+  /// The terminal of one of GoProxy's Remote PCs: codeview's own page
+  /// (`lib/goproxy/ui/terminal_page.dart`), no web UI. Its address is
+  /// GoProxy's; nothing secret is stored.
+  terminal,
 }
 
 /// A remote web UI endpoint (opencode, DSH, VS Code, or a plain page)

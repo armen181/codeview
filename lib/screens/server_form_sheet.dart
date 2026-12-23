@@ -130,8 +130,21 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
     setState(() => _type = ServerType.dsh);
   }
 
+  bool get _hasPassword => _type != ServerType.dsh && !_isTerminal;
+
+  /// A PC's terminal: GoProxy knows where it is, only the name is the user's.
+  bool get _isTerminal => widget.existing?.type == ServerType.terminal;
+
   void _save() {
     if (!_formKey.currentState!.validate()) return;
+    if (_isTerminal) {
+      final server = widget.existing!;
+      final name = _name.text.trim();
+      Navigator.of(context).pop(
+        ServerFormResult(name.isEmpty ? server : server.copyWith(name: name)),
+      );
+      return;
+    }
     // A DSH login link pasted as the URL: keep the clean address, load the
     // link once. Its token must not be saved, whatever type is chosen.
     final address = normalizeUrl(_url.text)!;
@@ -173,73 +186,79 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
-                isEdit ? 'Edit server' : 'Add server',
+                _isTerminal
+                    ? 'Edit terminal'
+                    : isEdit
+                    ? 'Edit server'
+                    : 'Add server',
                 style: Theme.of(context).textTheme.titleLarge,
               ),
               const SizedBox(height: 16),
-              SegmentedButton<ServerType>(
-                segments: const [
-                  ButtonSegment(
-                    value: ServerType.opencode,
-                    label: Text('OpenCode'),
-                    icon: ServerIcon.ofType(ServerType.opencode, size: 20),
-                  ),
-                  ButtonSegment(
-                    value: ServerType.dsh,
-                    label: Text('DSH'),
-                    icon: ServerIcon.ofType(ServerType.dsh, size: 20),
-                  ),
-                  ButtonSegment(
-                    value: ServerType.vscode,
-                    label: Text('VS Code'),
-                    icon: ServerIcon.ofType(ServerType.vscode, size: 20),
-                  ),
-                ],
-                selected: {_type},
-                onSelectionChanged: (selection) =>
-                    setState(() => _type = selection.first),
-              ),
-              const SizedBox(height: 16),
-              TextFormField(
-                key: serverUrlFieldKey,
-                controller: _url,
-                decoration: InputDecoration(
-                  labelText: 'Address',
-                  hintText: _type == ServerType.dsh
-                      ? '192.168.1.10:3080'
-                      : '192.168.1.10:4096',
-                  helperText: _type == ServerType.dsh
-                      ? "DSH's web UI, or paste DSH's login link to sign in"
-                      : null,
-                  helperMaxLines: 2,
-                  border: const OutlineInputBorder(),
+              if (!_isTerminal) ...[
+                SegmentedButton<ServerType>(
+                  segments: const [
+                    ButtonSegment(
+                      value: ServerType.opencode,
+                      label: Text('OpenCode'),
+                      icon: ServerIcon.ofType(ServerType.opencode, size: 20),
+                    ),
+                    ButtonSegment(
+                      value: ServerType.dsh,
+                      label: Text('DSH'),
+                      icon: ServerIcon.ofType(ServerType.dsh, size: 20),
+                    ),
+                    ButtonSegment(
+                      value: ServerType.vscode,
+                      label: Text('VS Code'),
+                      icon: ServerIcon.ofType(ServerType.vscode, size: 20),
+                    ),
+                  ],
+                  selected: {_type},
+                  onSelectionChanged: (selection) =>
+                      setState(() => _type = selection.first),
                 ),
-                keyboardType: TextInputType.url,
-                textInputAction: TextInputAction.next,
-                autocorrect: false,
-                autovalidateMode: AutovalidateMode.onUserInteractionIfError,
-                validator: _validateUrl,
-                onChanged: _onUrlChanged,
-              ),
-              const SizedBox(height: 12),
+                const SizedBox(height: 16),
+                TextFormField(
+                  key: serverUrlFieldKey,
+                  controller: _url,
+                  decoration: InputDecoration(
+                    labelText: 'Address',
+                    hintText: _type == ServerType.dsh
+                        ? '192.168.1.10:3080'
+                        : '192.168.1.10:4096',
+                    helperText: _type == ServerType.dsh
+                        ? "DSH's web UI, or paste DSH's login link to sign in"
+                        : null,
+                    helperMaxLines: 2,
+                    border: const OutlineInputBorder(),
+                  ),
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.next,
+                  autocorrect: false,
+                  autovalidateMode: AutovalidateMode.onUserInteractionIfError,
+                  validator: _validateUrl,
+                  onChanged: _onUrlChanged,
+                ),
+                const SizedBox(height: 12),
+              ],
               TextFormField(
                 key: serverNameFieldKey,
                 controller: _name,
-                decoration: const InputDecoration(
-                  labelText: 'Name (optional)',
-                  helperText: 'Empty: named after the address',
-                  border: OutlineInputBorder(),
+                decoration: InputDecoration(
+                  labelText: _isTerminal ? 'Name' : 'Name (optional)',
+                  helperText: _isTerminal
+                      ? null
+                      : 'Empty: named after the address',
+                  border: const OutlineInputBorder(),
                 ),
                 textCapitalization: TextCapitalization.sentences,
-                textInputAction: _type == ServerType.dsh
-                    ? TextInputAction.done
-                    : TextInputAction.next,
-                onFieldSubmitted: _type == ServerType.dsh
-                    ? (_) => _save()
-                    : null,
+                textInputAction: _hasPassword
+                    ? TextInputAction.next
+                    : TextInputAction.done,
+                onFieldSubmitted: _hasPassword ? null : (_) => _save(),
               ),
               const SizedBox(height: 12),
-              if (_type != ServerType.dsh)
+              if (_hasPassword)
                 TextFormField(
                   key: serverPasswordFieldKey,
                   controller: _password,
@@ -283,17 +302,18 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
               const SizedBox(height: 20),
               Row(
                 children: [
-                  TextButton.icon(
-                    key: const Key('server-check'),
-                    onPressed: _checking ? null : _check,
-                    icon: _checking
-                        ? const SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.network_check_rounded),
-                    label: Text(_checking ? 'Checking…' : 'Check'),
-                  ),
+                  if (!_isTerminal)
+                    TextButton.icon(
+                      key: const Key('server-check'),
+                      onPressed: _checking ? null : _check,
+                      icon: _checking
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.network_check_rounded),
+                      label: Text(_checking ? 'Checking…' : 'Check'),
+                    ),
                   const Spacer(),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),

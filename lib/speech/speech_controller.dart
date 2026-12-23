@@ -3,7 +3,6 @@ import 'dart:ui' show Locale, PlatformDispatcher;
 
 import 'package:flutter/foundation.dart';
 
-import 'package:codeview/pages/page_profile.dart';
 import 'package:codeview/speech/insert_script.dart';
 import 'package:codeview/speech/recent_dictations.dart';
 import 'package:codeview/speech/speech_service.dart';
@@ -47,6 +46,8 @@ String voiceErrorMessage(String? code) {
       return 'Speech recognizer is busy. Try again.';
     case 'no-composer':
       return 'Chat input not found. Open a chat first.';
+    case 'no-terminal':
+      return 'The terminal is not connected.';
     case 'insert-failed':
       return 'Could not insert the recognized text.';
     case 'language-not-supported':
@@ -129,16 +130,14 @@ class _Session {
 ///
 /// Owns the state machine (idle -> listening -> processing -> idle/error),
 /// the permission/availability pre-checks and the insertion into the
-/// webview via the injected [evaluate] callback (which runs the script on
-/// the active server's page).
+/// active server's page via the injected [insert] callback.
 ///
 /// One dictation at a time ([_session]); events of an earlier one are
 /// ignored.
 class SpeechController extends ChangeNotifier {
   SpeechController({
     required this.service,
-    required this.evaluate,
-    this.pageProfile,
+    required this.insert,
     this.processResult,
     this.onError,
     this.onOffer,
@@ -171,11 +170,15 @@ class SpeechController extends ChangeNotifier {
   final Duration handsFreeLimit;
 
   final SpeechService service;
-  final Future<bool> Function(String script) evaluate;
 
-  /// The active page's profile (where its chat composer is and how it
-  /// takes text), for the plain insert; opencode's when not given.
-  final PageProfile? Function()? pageProfile;
+  /// Puts a text into the active page; throws an [InsertFailure] that says
+  /// why it did not work.
+  final Future<bool> Function(
+    String text, {
+    required bool autoFocus,
+    required bool autoSend,
+  })
+  insert;
 
   /// Optional override for the default insert behavior: when set, the
   /// recognized text is handed to this callback instead of being inserted
@@ -432,7 +435,7 @@ class SpeechController extends ChangeNotifier {
   /// is: no AI, and never sent by itself. Says so when it did not work.
   Future<bool> insertAsText(String text, {bool autoFocus = false}) async {
     final failure = await _guarded(
-      () => _insertPlain(text, autoFocus: autoFocus, autoSend: false),
+      () => insert(text, autoFocus: autoFocus, autoSend: false),
     );
     if (failure != null) offer(text, voiceErrorMessage(failure));
     return failure == null;
@@ -471,8 +474,6 @@ class SpeechController extends ChangeNotifier {
     }
   }
 
-  PageProfile get _profile => pageProfile?.call() ?? kOpencodeProfile;
-
   Future<void> _handleResult(_Session session, String text) async {
     // Nobody ended it: nothing goes into the page under a held finger.
     if (!session.released) session.interruptedMessage ??= kMicStoppedMessage;
@@ -508,33 +509,22 @@ class SpeechController extends ChangeNotifier {
     final processResult = this.processResult;
     return processResult != null
         ? processResult(text, session.autoFocus, session.autoSend, session.mode)
-        : _insertPlain(
+        : insert(
             text,
             autoFocus: session.autoFocus,
             autoSend: session.autoSend,
           );
   }
 
-  Future<bool> _insertPlain(
-    String text, {
-    required bool autoFocus,
-    required bool autoSend,
-  }) => evaluate(
-    buildInsertScript(
-      text: text,
-      keepFocus: autoFocus,
-      autoSend: autoSend,
-      composerSelector: _profile.composerSelector,
-      editorHandlesInput: _profile.editorHandlesInput,
-    ),
-  );
-
   /// Runs an insert, with a limit; returns an error code when it failed.
   Future<String?> _guarded(Future<bool> Function() insert) async {
     try {
       return await insert().timeout(insertTimeout) ? null : 'insert-failed';
     } on InsertFailure catch (e) {
-      return e.reason == 'no-composer' ? 'no-composer' : 'insert-failed';
+      return switch (e.reason) {
+        'no-composer' || 'no-terminal' => e.reason,
+        _ => 'insert-failed',
+      };
     } catch (_) {
       // Safety net: the AI flow reports its own errors, but an
       // unexpected exception (e.g. a disposed context while the

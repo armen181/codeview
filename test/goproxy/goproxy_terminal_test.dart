@@ -143,4 +143,11 @@ void main() {
   test('a renderer Android stops is handled (the app is not killed)', () {
     expect(terminalWebViewSettings().useOnRenderProcessGone, isTrue);
   });
+
+  test('a text goes into a shell without anything that runs it', () {
+    expect(terminalText('ls\n'), 'ls');
+    expect(terminalText('cd /tmp\r\nls\u2028pwd'), 'cd /tmp ls pwd');
+    expect(terminalText('a\x03b\x1b[A\tc\x7f'), 'a b [A c');
+    expect(terminalText('привіт, світ — ok'), 'привіт, світ — ok');
+  });
 }

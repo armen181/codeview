@@ -20,8 +20,10 @@ import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_password_vault.dart';
 import 'package:codeview/goproxy/goproxy_import.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
+import 'package:codeview/goproxy/terminal_server.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
 import 'package:codeview/goproxy/ui/goproxy_screen.dart';
+import 'package:codeview/goproxy/ui/terminal_page.dart';
 import 'package:codeview/models/bookmark.dart';
 import 'package:codeview/models/server_match.dart';
 import 'package:codeview/models/server.dart';
@@ -129,7 +131,9 @@ class _HomeScreenState extends State<HomeScreen>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   final _scaffoldKey = GlobalKey<ScaffoldState>();
   final _controls = WebViewControls();
-  final _webViewKeys = <String, GlobalKey<ServerWebViewState>>{};
+
+  /// The pages' states: a [ServerWebViewState], or a [TerminalPageState].
+  final _webViewKeys = <String, GlobalKey>{};
   List<Server> _servers = const [];
   int _activeIndex = 0;
   bool _loaded = false;
@@ -257,8 +261,11 @@ class _HomeScreenState extends State<HomeScreen>
     activeId: () => _activeServer?.id,
     onCommit: _activate,
     capture: (id) async {
-      final page = _pageOf(_serverById(id));
-      return page != null && page.hasLoaded ? page.capture() : null;
+      final server = _serverById(id);
+      final page = _pageOf(server);
+      return page != null && page.hasLoaded
+          ? page.capture()
+          : _terminalOf(server)?.capture();
     },
   );
 
@@ -299,7 +306,22 @@ class _HomeScreenState extends State<HomeScreen>
       _servers.where((s) => s.id == id).firstOrNull;
 
   String _pageKey(Server s) =>
-      '${s.id}|${s.url}|${s.pcMode}|${_pageAge[s.id] ?? 0}';
+      '${s.id}|${_urlOf(s)}|${s.pcMode}|${_pageAge[s.id] ?? 0}';
+
+  /// GoProxy's address now ('' = not connected to one): where the terminals
+  /// of the list are, whatever it was when they came into it.
+  String _goProxyUrl = '';
+
+  String _urlOf(Server s) =>
+      s.type == ServerType.terminal ? _goProxyUrl : s.url;
+
+  String get _connectedTo =>
+      _goProxy.isConfigured ? _goProxy.connection.adminUrl : '';
+
+  void _onGoProxyChanged() {
+    final url = _connectedTo;
+    if (url != _goProxyUrl) setState(() => _goProxyUrl = url);
+  }
 
   /// How often a server's page was made anew ([_newPages]).
   final _pageAge = <String, int>{};
@@ -313,13 +335,25 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  ServerWebViewState? _pageOf(Server? server) =>
+  State? _stateOf(Server? server) =>
       server == null ? null : _webViewKeys[_pageKey(server)]?.currentState;
+
+  ServerWebViewState? _pageOf(Server? server) => switch (_stateOf(server)) {
+    final ServerWebViewState page => page,
+    _ => null,
+  };
+
+  TerminalPageState? _terminalOf(Server? server) => switch (_stateOf(server)) {
+    final TerminalPageState terminal => terminal,
+    _ => null,
+  };
 
   @override
   void initState() {
     super.initState();
     _switch; // created here: it cannot be in dispose, when nothing used it
+    _goProxy.addListener(_onGoProxyChanged);
+    _goProxyUrl = _connectedTo;
     _goProxy.load();
     _vpnNotification.listen(
       onDisconnect: _onVpnNotificationDisconnect,
@@ -335,8 +369,12 @@ class _HomeScreenState extends State<HomeScreen>
     _speech = SpeechController(
       service: _speechService,
       // A text the user picks goes to the page they see.
-      evaluate: (script) => _insertOn(_activeServer, script),
-      pageProfile: () => _profileOf(_activeServer),
+      insert: (text, {required autoFocus, required autoSend}) => _insertTextOn(
+        _activeServer,
+        text,
+        keepFocus: autoFocus,
+        autoSend: autoSend,
+      ),
       processResult: _processVoiceResult,
       onError: _showVoiceMessage,
       onOffer: _offerDictation,
@@ -348,6 +386,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   @override
   void dispose() {
+    _goProxy.removeListener(_onGoProxyChanged);
     _aiBubble.dispose();
     _vpnNotification.clearHandler();
     _shortcuts.clearHandler();
@@ -529,12 +568,14 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// The page to create next: the two a swipe leads to, so that they are
   /// there at once. The others are created when they are opened: every page
-  /// costs memory and keeps its connections open.
+  /// costs memory and keeps its connections open. A terminal always is: it
+  /// takes one of GoProxy's shells and may ask for the password.
   String? _nextToPreload() {
     final shown = _activeServerId;
     final pages = [
       for (final s in _servers)
-        if (!s.temporary || s.id == shown) s.id,
+        if (s.id == shown || !s.temporary && s.type != ServerType.terminal)
+          s.id,
     ];
     final at = pages.indexOf(shown ?? '');
     if (at < 0) return null;
@@ -733,6 +774,24 @@ class _HomeScreenState extends State<HomeScreen>
     return true;
   }
 
+  /// Puts [text] into [server]'s message box; into a terminal it is typed,
+  /// and never sent: there Enter runs a command.
+  Future<bool> _insertTextOn(
+    Server? server,
+    String text, {
+    required bool keepFocus,
+    required bool autoSend,
+  }) async {
+    if (server?.type == ServerType.terminal) {
+      if (await _terminalOf(server)?.insertText(text) ?? false) return true;
+      throw const InsertFailure('no-terminal');
+    }
+    return _insertOn(
+      server,
+      _insertScript(server, text, keepFocus: keepFocus, autoSend: autoSend),
+    );
+  }
+
   void _showVoiceMessage(String message) => _showSnack(message);
 
   /// A dictation that did not get into a message box: the user decides.
@@ -740,6 +799,15 @@ class _HomeScreenState extends State<HomeScreen>
     if (!mounted) return;
     showDictationOffer(context, offer, onInsert: _speech.insertAsText);
   }
+
+  /// The keys under a shown terminal, which a finger moves sideways, too: the
+  /// strip for the swipe to another server lies above them.
+  double get _keysHeight =>
+      _pageShown &&
+          _goProxyUrl.isNotEmpty &&
+          _activeServer?.type == ServerType.terminal
+      ? terminalKeysHeight + MediaQuery.paddingOf(context).bottom
+      : 0;
 
   /// The VPN indicator only shows once a profile has been imported.
   bool get _vpnProfileConfigured => _vpnConfig.isNotEmpty;
@@ -771,7 +839,7 @@ class _HomeScreenState extends State<HomeScreen>
 
   /// The script that puts [text] into [server]'s message box.
   String _insertScript(
-    Server server,
+    Server? server,
     String text, {
     bool replace = false,
     bool keepFocus = false,
@@ -788,10 +856,13 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  /// The mic button is only useful on pages with a chat composer (the
-  /// element dictation types into).
+  /// The mic button is only useful on pages that take a text: with a chat
+  /// composer (the element dictation types into), and in a terminal.
   bool get _voiceButtonVisible =>
-      _voiceEnabled && _profileOf(_activeServer) != null;
+      _voiceEnabled && (_profileOf(_activeServer) != null || _keysHeight > 0);
+
+  /// AI editing needs a message box to work on: not in a terminal.
+  bool get _aiHere => _aiEnabled && _profileOf(_activeServer) != null;
 
   void _voiceStart([PttMode mode = PttMode.smart]) {
     // Feedback says "it listens": not while the last text is awaited.
@@ -817,7 +888,7 @@ class _HomeScreenState extends State<HomeScreen>
   /// Mode of the plain mic:
   /// pure dictation when the separate AI button is shown, else smart.
   PttMode get _micMode =>
-      _aiSecondButton && _aiEnabled ? PttMode.dictate : PttMode.smart;
+      _aiSecondButton && _aiHere ? PttMode.dictate : PttMode.smart;
 
   // ---- AI editing assistant ----------------------------------------------
 
@@ -851,11 +922,12 @@ class _HomeScreenState extends State<HomeScreen>
   ) async {
     final server = _serverById(_voiceServerId ?? '');
     if (server == null) throw const InsertFailure('no-server');
-    Future<bool> insert() => _insertOn(
-      server,
-      _insertScript(server, text, keepFocus: autoFocus, autoSend: autoSend),
+    Future<bool> insert() =>
+        _insertTextOn(server, text, keepFocus: autoFocus, autoSend: autoSend);
+    final routeToAi = shouldRouteToAi(
+      mode: mode,
+      aiEnabled: _aiEnabled && _profileOf(server) != null,
     );
-    final routeToAi = shouldRouteToAi(mode: mode, aiEnabled: _aiEnabled);
     if (server.id != _activeServerId) {
       // An empty message box: the instruction is the message itself.
       if (routeToAi && (await _readFrom(server))?.trim() != '') {
@@ -1297,6 +1369,7 @@ class _HomeScreenState extends State<HomeScreen>
         _vpnMendedTimer = Timer(_vpnMendedDelay, () {
           for (final server in _servers) {
             _pageOf(server)?.vpnMended();
+            _terminalOf(server)?.vpnMended();
           }
         });
       }
@@ -1391,7 +1464,7 @@ class _HomeScreenState extends State<HomeScreen>
         for (final server in _servers)
           if (_direct[server.id] != true)
             () async {
-              final url = Uri.tryParse(server.url);
+              final url = Uri.tryParse(_urlOf(server));
               // Not a network address: nothing to check, just show it.
               if (url == null || url.host.isEmpty) return (server.id, true);
               return (server.id, await probe(url));
@@ -1435,11 +1508,12 @@ class _HomeScreenState extends State<HomeScreen>
     if (_vpn.state != VpnConnectionState.connected) return;
     final pages = <PageLoadStatus>[];
     for (final server in _servers) {
-      final url = Uri.tryParse(server.url);
+      final url = Uri.tryParse(_urlOf(server));
       if (url == null || url.host.isEmpty) continue;
       final waiting =
           widget.pageWaiting?.call(server) ??
           _pageOf(server)?.waitingForServer ??
+          _terminalOf(server)?.waitingForServer ??
           false;
       pages.add(PageLoadStatus(url: url, waiting: waiting));
     }
@@ -1852,7 +1926,7 @@ class _HomeScreenState extends State<HomeScreen>
       onUnreadable: (n) => unreadable = n,
     );
     final server = _activeServer;
-    final current = server == null
+    final current = server == null || server.type == ServerType.terminal
         ? null
         : await _pageOf(server)?.bookmark() ??
               Bookmark(name: displayNameForUrl(server.url), url: server.url);
@@ -1908,7 +1982,8 @@ class _HomeScreenState extends State<HomeScreen>
     final probe = widget.serverProbe ?? probeServer;
     await Future.wait([
       for (final server in _servers)
-        if (!server.temporary)
+        // Of a terminal GoProxy would answer, which says nothing about the PC.
+        if (!server.temporary && server.type != ServerType.terminal)
           () async {
             final url = Uri.tryParse(server.url);
             if (url == null || url.host.isEmpty) return;
@@ -2040,7 +2115,9 @@ class _HomeScreenState extends State<HomeScreen>
             controls: _controls,
             pcMode: _activeServer?.pcMode ?? false,
             enabled: _servers.isNotEmpty,
-            onPcModeChanged: _togglePcMode,
+            onPcModeChanged: _activeServer?.type == ServerType.terminal
+                ? null
+                : _togglePcMode,
           ),
           _DrawerStrip(
             vpnConfigured: _vpnProfileConfigured,
@@ -2357,7 +2434,12 @@ class _HomeScreenState extends State<HomeScreen>
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Delete server?'),
-        content: Text('Remove "${server.name}"?'),
+        content: Text(
+          server.type == ServerType.terminal
+              ? 'Remove "${server.name}"? What runs in it goes on for up to '
+                    '24 hours: GoProxy > PCs shows it.'
+              : 'Remove "${server.name}"?',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -2395,10 +2477,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Widget _webViewFor(Server server, int index) {
-    final key = _webViewKeys.putIfAbsent(
-      _pageKey(server),
-      GlobalKey<ServerWebViewState>.new,
-    );
+    final key = _webViewKeys.putIfAbsent(_pageKey(server), GlobalKey.new);
     if (widget.webViewBuilder != null) {
       widget.onPageCreated?.call(server, _openUrl);
       widget.onForeignLinks?.call(_openForeignLink);
@@ -2406,6 +2485,22 @@ class _HomeScreenState extends State<HomeScreen>
         server,
         index == _activeIndex ? _controls : null,
       );
+    }
+    if (server.type == ServerType.terminal) {
+      return _goProxyUrl.isEmpty
+          ? TerminalNeedsGoProxyView(
+              onConnect: () => _openSettings(tab: SettingsTab.goProxy),
+            )
+          : TerminalPage(
+              key: key,
+              controller: _goProxy,
+              machineId: terminalMachineIdOf(server),
+              label: server.name,
+              inList: true,
+              shown: index == _activeIndex,
+              zoom: _zoomPercentFor(server),
+              controls: index == _activeIndex ? _controls : null,
+            );
     }
     return ServerWebView(
       key: key,
@@ -2511,7 +2606,9 @@ class _HomeScreenState extends State<HomeScreen>
                               ? const SizedBox.expand()
                               : _directOnly && _direct[_servers[i].id] != true
                               ? ServerUnreachableView(
-                                  server: _servers[i],
+                                  server: _servers[i].copyWith(
+                                    url: _urlOf(_servers[i]),
+                                  ),
                                   checking: _direct[_servers[i].id] == null,
                                   onVpnOn: _vpnEnabled
                                       ? null
@@ -2581,7 +2678,8 @@ class _HomeScreenState extends State<HomeScreen>
                 // cyclic. Only when there are at least two servers.
                 if (_servers.length >= 2)
                   Positioned(
-                    bottom: size.height * (_switchZoneBottom / 100),
+                    bottom:
+                        size.height * (_switchZoneBottom / 100) + _keysHeight,
                     left: 0,
                     right: 0,
                     height: size.height * (_switchZoneHeight / 100),
@@ -2711,7 +2809,7 @@ class _HomeScreenState extends State<HomeScreen>
                         builder: (context, _) => PttDock(
                           aiThinking: _aiBubble.isThinking,
                           controller: _speech,
-                          showAi: _aiSecondButton && _aiEnabled,
+                          showAi: _aiSecondButton && _aiHere,
                           onMicStart: () => _voiceStart(_micMode),
                           onAiStart: () => _voiceStart(PttMode.aiEdit),
                           onPressEnd: _voiceEnd,
@@ -2746,7 +2844,9 @@ class _WebControlsBar extends StatelessWidget {
   final WebViewControls controls;
   final bool enabled;
   final bool pcMode;
-  final ValueChanged<bool> onPcModeChanged;
+
+  /// Null: the shown page has only one layout.
+  final ValueChanged<bool>? onPcModeChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -2792,7 +2892,7 @@ class _WebControlsBar extends StatelessWidget {
                     Icon(
                       Icons.desktop_windows_outlined,
                       size: 20,
-                      color: enabled
+                      color: enabled && onPcModeChanged != null
                           ? scheme.onSurfaceVariant
                           : scheme.onSurfaceVariant.withValues(alpha: 0.4),
                     ),
@@ -3038,7 +3138,7 @@ class _ServerRowState extends State<_ServerRow> {
           ),
         ),
         subtitle: Text(
-          _addressOf(s.url),
+          s.type == ServerType.terminal ? 'Terminal' : _addressOf(s.url),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.bodyMedium?.copyWith(
@@ -3066,8 +3166,8 @@ class _ServerRowState extends State<_ServerRow> {
                       key: Key('server-menu-${s.id}'),
                     ),
                     onSelected: _act,
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(
                         key: Key('server-edit'),
                         value: 'edit',
                         child: ListTile(
@@ -3075,15 +3175,16 @@ class _ServerRowState extends State<_ServerRow> {
                           title: Text('Edit'),
                         ),
                       ),
-                      PopupMenuItem(
-                        key: Key('server-copy'),
-                        value: 'copy',
-                        child: ListTile(
-                          leading: Icon(Icons.copy_rounded),
-                          title: Text('Copy address'),
+                      if (s.type != ServerType.terminal)
+                        const PopupMenuItem(
+                          key: Key('server-copy'),
+                          value: 'copy',
+                          child: ListTile(
+                            leading: Icon(Icons.copy_rounded),
+                            title: Text('Copy address'),
+                          ),
                         ),
-                      ),
-                      PopupMenuItem(
+                      const PopupMenuItem(
                         key: Key('server-reorder'),
                         value: 'reorder',
                         child: ListTile(
@@ -3091,7 +3192,7 @@ class _ServerRowState extends State<_ServerRow> {
                           title: Text('Change the order'),
                         ),
                       ),
-                      PopupMenuItem(
+                      const PopupMenuItem(
                         key: Key('server-delete'),
                         value: 'delete',
                         child: ListTile(

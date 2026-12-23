@@ -200,4 +200,16 @@ void main() {
     // silently turn it into a configured server).
     expect(s.copyWith(zoomPortrait: 150).temporary, isTrue);
   });
+
+  test('a terminal is saved as one', () {
+    const s = Server(
+      id: 'goproxy-terminal-m1',
+      name: 'Office · Terminal',
+      url: 'http://gp:4881',
+      type: ServerType.terminal,
+    );
+    expect(s.toJson()['type'], 'terminal');
+    expect(Server.fromJson(s.toJson()), s);
+    expect(Server.fromJson(s.toJson()).type, ServerType.terminal);
+  });
 }

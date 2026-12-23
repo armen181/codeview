@@ -459,3 +459,53 @@ class ServerUnreachableView extends StatelessWidget {
     );
   }
 }
+
+/// A PC's terminal while codeview is not connected to GoProxy.
+class TerminalNeedsGoProxyView extends StatelessWidget {
+  const TerminalNeedsGoProxyView({super.key, required this.onConnect});
+
+  final VoidCallback onConnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: theme.colorScheme.surface,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.terminal_rounded,
+                size: 40,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'This terminal comes through GoProxy',
+                style: theme.textTheme.titleMedium,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'codeview is not connected to it now.',
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 20),
+              FilledButton.icon(
+                onPressed: onConnect,
+                icon: const Icon(Icons.hub_rounded),
+                label: const Text('Connect GoProxy'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

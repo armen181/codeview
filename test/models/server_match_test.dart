@@ -46,4 +46,18 @@ void main() {
     expect(isServerAddress(s, Uri.parse('http://pc:1/?a=1')), isFalse);
     expect(isServerAddress(s, Uri.parse('http://pc:1/#a')), isFalse);
   });
+
+  test("a PC's terminal has GoProxy's address, but is not GoProxy's page", () {
+    const shell = Server(
+      id: 't',
+      name: 't',
+      url: 'http://gp:1/',
+      type: ServerType.terminal,
+    );
+    expect(match([shell], 'http://gp:1/'), isNull);
+    expect(
+      match([shell, server('web', 'http://gp:1/')], 'http://gp:1/'),
+      'web',
+    );
+  });
 }

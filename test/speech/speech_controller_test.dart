@@ -8,6 +8,8 @@ import 'package:codeview/speech/recent_dictations.dart';
 import 'package:codeview/speech/speech_controller.dart';
 import 'package:codeview/speech/speech_service.dart';
 
+import '../support/insert_via_script.dart';
+
 /// Controllable fake: methods record calls, events are pushed by the test.
 class FakeSpeechService implements SpeechService {
   final _events = StreamController<SpeechEvent>.broadcast();
@@ -94,10 +96,10 @@ void main() {
     errorMessages = [];
     controller = SpeechController(
       service: service,
-      evaluate: (script) async {
+      insert: viaScript((script) async {
         evaluatedScripts.add(script);
         return true;
-      },
+      }),
       onError: (message) => errorMessages.add(message),
       systemLocale: () => const Locale('uk', 'UA'),
     );
@@ -211,7 +213,7 @@ void main() {
       Future<bool> Function(String, bool, bool, PttMode)? processResult,
     }) => SpeechController(
       service: service,
-      evaluate: evaluate ?? (_) async => true,
+      insert: viaScript(evaluate ?? (_) async => true),
       processResult: processResult,
       onError: errorMessages.add,
       insertTimeout: const Duration(milliseconds: 40),
@@ -256,10 +258,10 @@ void main() {
       controller.dispose();
       controller = SpeechController(
         service: service,
-        evaluate: (script) {
+        insert: viaScript((script) {
           evaluatedScripts.add(script);
           return page(script);
-        },
+        }),
         onError: errorMessages.add,
         onOffer: offers.add,
         insertTimeout: const Duration(milliseconds: 20),
@@ -470,10 +472,10 @@ void main() {
       final offers = <DictationOffer>[];
       final c = SpeechController(
         service: service,
-        evaluate: (script) async {
+        insert: viaScript((script) async {
           evaluatedScripts.add(script);
           return true;
-        },
+        }),
         onOffer: offers.add,
         handsFreeLimit: const Duration(milliseconds: 20),
       );
@@ -575,7 +577,10 @@ void main() {
   });
 
   test('dispose turns the microphone off', () async {
-    final c = SpeechController(service: service, evaluate: (_) async => true);
+    final c = SpeechController(
+      service: service,
+      insert: viaScript((_) async => true),
+    );
     await c.start(autoFocus: true, autoSend: false);
     c.dispose();
     expect(service.calls, contains('cancel(1)'));
@@ -746,7 +751,7 @@ void main() {
       errorMessages = [];
       controller = SpeechController(
         service: service,
-        evaluate: (script) async => false,
+        insert: viaScript((script) async => false),
         onError: (message) => errorMessages.add(message),
       );
       await controller.start(autoFocus: true, autoSend: false);
@@ -769,9 +774,9 @@ void main() {
       final processed = <(String, bool, bool, PttMode)>[];
       controller = SpeechController(
         service: service,
-        evaluate: (script) async {
+        insert: viaScript((script) async {
           fail('direct insert must not run when processResult is set');
-        },
+        }),
         processResult: (text, autoFocus, autoSend, mode) async {
           processed.add((text, autoFocus, autoSend, mode));
           return true;
@@ -805,7 +810,7 @@ void main() {
     errorMessages = [];
     controller = SpeechController(
       service: service,
-      evaluate: (script) async => true,
+      insert: viaScript((script) async => true),
       processResult: (text, autoFocus, autoSend, mode) async => false,
       onError: (message) => errorMessages.add(message),
     );
@@ -825,7 +830,7 @@ void main() {
     errorMessages = [];
     controller = SpeechController(
       service: service,
-      evaluate: (script) async => true,
+      insert: viaScript((script) async => true),
       processResult: (text, autoFocus, autoSend, mode) async {
         throw StateError('disposed context');
       },
@@ -862,7 +867,7 @@ void main() {
   group('the live preview clears itself after the session', () {
     SpeechController lingering() => SpeechController(
       service: service,
-      evaluate: (script) async => true,
+      insert: viaScript((script) async => true),
       previewLinger: const Duration(milliseconds: 40),
     );
 

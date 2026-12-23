@@ -3,7 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:codeview/models/server.dart';
 
 /// What a server is, by the logo of its web UI: opencode's frame, DeepSeek
-/// Harness's whale; brackets for VS Code and a globe for a web page.
+/// Harness's whale; brackets for VS Code, a prompt for a terminal and a globe
+/// for a web page.
 class ServerIcon extends StatelessWidget {
   ServerIcon({super.key, required Server server, this.size = 40})
     : type = server.temporary ? ServerType.web : server.type;
@@ -32,6 +33,15 @@ class ServerIcon extends StatelessWidget {
         'VS Code',
         const Color(0xFF0065A9),
         Icon(Icons.code_rounded, size: size * 0.65, color: Colors.white),
+      ),
+      ServerType.terminal => (
+        'Terminal',
+        const Color(0xFF0F172A),
+        Icon(
+          Icons.terminal_rounded,
+          size: size * 0.65,
+          color: const Color(0xFF4ADE80),
+        ),
       ),
       ServerType.web => (
         'Web page',

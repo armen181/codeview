@@ -4,12 +4,13 @@ import 'package:codeview/models/server.dart';
 ///
 /// Several servers can share one host and port (behind GoProxy, or a path
 /// per app): the one whose path fits best wins, then [preferId] (the shown
-/// one), then the first. Null: none; temporary tabs do not count.
+/// one), then the first. Null: none; temporary tabs and terminals (which
+/// have GoProxy's address) do not count.
 Server? serverForUrl(List<Server> servers, Uri url, {String? preferId}) {
   Server? best;
   var bestLength = -1;
   for (final server in servers) {
-    if (server.temporary) continue;
+    if (server.temporary || server.type == ServerType.terminal) continue;
     final home = Uri.tryParse(server.url);
     if (home == null || !_sameOrigin(home, url)) continue;
     final path = _folder(home.path);
