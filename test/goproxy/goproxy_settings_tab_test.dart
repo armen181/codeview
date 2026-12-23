@@ -202,6 +202,8 @@ void main() {
 
     await tester.tap(find.byKey(const Key('goproxy-disconnect')));
     await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('gp-confirm-ok')));
+    await tester.pumpAndSettle();
     expect(client.revoked, ['t1']);
     expect(find.byKey(const Key('goproxy-connect')), findsOneWidget);
   });

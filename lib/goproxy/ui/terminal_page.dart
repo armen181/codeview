@@ -299,9 +299,14 @@ class _TerminalPageState extends State<TerminalPage>
   bool _ctrl = false;
   bool _fetching = false;
 
-  /// Bumped when Android stopped the page's renderer: a new page is made
-  /// (and connects again).
+  /// Bumped when Android stopped the page's renderer, or the page never got
+  /// ready: a new page is made (and connects again).
   int _generation = 0;
+
+  /// xterm.js runs in the page. Without it only a new page helps.
+  bool _ready = false;
+  Timer? _startTimer;
+  static const _startLimit = Duration(seconds: 20);
   late final VoidCallback _releaseKeepAlive;
 
   @override
@@ -311,11 +316,33 @@ class _TerminalPageState extends State<TerminalPage>
     _releaseKeepAlive = (widget.keepAlive ?? BackgroundKeepAlive.instance).hold(
       'Terminal open: ${widget.label}',
     );
+    _starting();
   }
+
+  /// The page has [_startLimit] to load xterm.js from GoProxy.
+  void _starting() {
+    _ready = false;
+    _startTimer?.cancel();
+    _startTimer = Timer(_startLimit, () {
+      if (mounted && !_ready) {
+        setState(() => _status = 'The terminal did not start. Tap Reconnect');
+      }
+    });
+  }
+
+  void _newPage(String status) => setState(() {
+    _web = null;
+    _connected = false;
+    _fetching = false;
+    _status = status;
+    _generation++;
+    _starting();
+  });
 
   @override
   void dispose() {
     _retryTimer?.cancel();
+    _startTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _releaseKeepAlive();
     super.dispose();
@@ -389,13 +416,7 @@ class _TerminalPageState extends State<TerminalPage>
   /// A new page connects, and goes on with the shell GoProxy kept.
   void _rendererGone() {
     if (!mounted) return;
-    setState(() {
-      _web = null;
-      _connected = false;
-      _fetching = false;
-      _status = 'Android stopped the terminal — connecting again…';
-      _generation++;
-    });
+    _newPage('Android stopped the terminal — connecting again…');
   }
 
   Future<void> _connect(int cols, int rows) async {
@@ -443,6 +464,7 @@ class _TerminalPageState extends State<TerminalPage>
   }
 
   Future<void> _reconnect() async {
+    if (!_ready) return _newPage('Starting…');
     final size = await _web?.evaluateJavascript(source: 'cvSize()');
     final list = size is List ? size : const [80, 24];
     await _connect(
@@ -521,6 +543,8 @@ class _TerminalPageState extends State<TerminalPage>
                     c.addJavaScriptHandler(
                       handlerName: 'cvReady',
                       callback: (args) {
+                        _ready = true;
+                        _startTimer?.cancel();
                         _connect(
                           args.isNotEmpty ? (args[0] as num).toInt() : 80,
                           args.length > 1 ? (args[1] as num).toInt() : 24,
@@ -532,6 +556,7 @@ class _TerminalPageState extends State<TerminalPage>
                       handlerName: 'cvStatus',
                       callback: (args) {
                         if (!mounted) return null;
+                        _startTimer?.cancel(); // it says itself what is wrong
                         final state = args.isNotEmpty ? '${args[0]}' : '';
                         setState(() {
                           _connected = state == 'open';
@@ -622,36 +647,36 @@ class _KeyBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget key(
-      String label,
-      VoidCallback onTap, {
-      bool on = false,
-      Key? k,
-    }) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 3),
-      child: Material(
-        color: on ? const Color(0xFF60A5FA) : const Color(0xFF1E293B),
-        borderRadius: BorderRadius.circular(8),
-        child: InkWell(
-          key: k,
-          borderRadius: BorderRadius.circular(8),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: on ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
-                fontWeight: FontWeight.w600,
+    Widget key(String label, VoidCallback onTap, {bool on = false, Key? k}) =>
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: Material(
+            color: on ? const Color(0xFF60A5FA) : const Color(0xFF1E293B),
+            borderRadius: BorderRadius.circular(8),
+            child: InkWell(
+              key: k,
+              borderRadius: BorderRadius.circular(8),
+              onTap: onTap,
+              child: Container(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                alignment: Alignment.center,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: on
+                        ? const Color(0xFF0F172A)
+                        : const Color(0xFFF1F5F9),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ),
           ),
-        ),
-      ),
-    );
+        );
     return Container(
       color: const Color(0xFF0B1222),
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 6),

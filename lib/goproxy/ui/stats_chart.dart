@@ -105,7 +105,9 @@ class ActivityChart extends StatefulWidget {
 
 class _ActivityChartState extends State<ActivityChart> {
   ChartMetric _metric = ChartMetric.tokens;
-  int? _selected;
+
+  /// The start of the picked bar: new figures move the bars.
+  DateTime? _picked;
 
   @override
   Widget build(BuildContext context) {
@@ -128,9 +130,11 @@ class _ActivityChartState extends State<ActivityChart> {
     final integer = _metric == ChartMetric.requests;
     final axisMax = niceAxisMax(peak, integer: integer);
     final empty = peak == 0;
-    final sel = _selected != null && _selected! < buckets.length
-        ? buckets[_selected!]
-        : null;
+    final at = _picked == null
+        ? -1
+        : buckets.indexWhere((b) => b.time == _picked);
+    final selected = at < 0 ? null : at;
+    final sel = selected == null ? null : buckets[selected];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -146,7 +150,7 @@ class _ActivityChartState extends State<ActivityChart> {
             showSelectedIcon: false,
             onSelectionChanged: (v) => setState(() {
               _metric = v.first;
-              _selected = null;
+              _picked = null;
             }),
           ),
         ),
@@ -164,26 +168,33 @@ class _ActivityChartState extends State<ActivityChart> {
                 )
               : LayoutBuilder(
                   builder: (context, box) => GestureDetector(
+                    key: const Key('goproxy-chart-bars'),
                     onTapDown: (d) {
                       if (buckets.isEmpty) return;
                       final i =
                           (d.localPosition.dx / box.maxWidth * buckets.length)
                               .floor()
                               .clamp(0, buckets.length - 1);
-                      setState(() => _selected = i);
+                      setState(() => _picked = buckets[i].time);
                     },
-                    child: CustomPaint(
-                      size: Size(box.maxWidth, widget.height),
-                      painter: _BarsPainter(
-                        buckets: buckets,
-                        metric: _metric,
-                        colors: colors,
-                        axisMax: axisMax,
-                        selected: _selected,
-                        grid: scheme.outlineVariant,
-                        label: scheme.onSurfaceVariant,
-                        integer: integer,
-                        bucketSeconds: widget.series.bucketSeconds,
+                    child: Semantics(
+                      image: true,
+                      label:
+                          '${chartMetricLabel(_metric)} over time. Tap a bar '
+                          'for its figures.',
+                      child: CustomPaint(
+                        size: Size(box.maxWidth, widget.height),
+                        painter: _BarsPainter(
+                          buckets: buckets,
+                          metric: _metric,
+                          colors: colors,
+                          axisMax: axisMax,
+                          selected: selected,
+                          grid: scheme.outlineVariant,
+                          label: scheme.onSurfaceVariant,
+                          integer: integer,
+                          bucketSeconds: widget.series.bucketSeconds,
+                        ),
                       ),
                     ),
                   ),

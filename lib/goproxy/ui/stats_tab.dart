@@ -1,13 +1,12 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
+import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 import 'package:codeview/goproxy/ui/stats_chart.dart';
 
 String _pct(double? v) => v == null ? '—' : '${v.round()}%';
@@ -76,14 +75,10 @@ class StatsTab extends StatefulWidget {
   const StatsTab({
     super.key,
     required this.controller,
-    this.active = true,
     this.refreshEvery = const Duration(seconds: 15),
   });
 
   final GoProxyController controller;
-
-  /// Refreshes on its timer only while its tab is shown.
-  final bool active;
   final Duration refreshEvery;
 
   @override
@@ -103,7 +98,7 @@ enum _SessSort {
   final String label;
 }
 
-class _StatsTabState extends State<StatsTab> {
+class _StatsTabState extends State<StatsTab> with GpWhileShown {
   int _hours = 24;
   String? _userId;
   String? _userName;
@@ -114,7 +109,9 @@ class _StatsTabState extends State<StatsTab> {
   int _sessMinutes = 30;
   _SessSort _sort = _SessSort.lastSeen;
   String? _error;
-  Timer? _timer;
+
+  /// The shown figures are for the choice before: new ones are on the way.
+  bool _old = false;
 
   /// The sections below the chart and the sessions the user opened.
   Set<String> _opened = {};
@@ -127,20 +124,16 @@ class _StatsTabState extends State<StatsTab> {
     widget.controller.store.loadGoProxyStatsOpen().then((keys) {
       if (mounted) setState(() => _opened = keys);
     });
-    _load();
-    _timer = Timer.periodic(widget.refreshEvery, (_) {
-      if (widget.active) _load();
-    });
   }
 
   @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  List<GpRead> get reads => [(every: widget.refreshEvery, read: _load)];
 
   Future<void> _load() async {
     final hours = _hours, user = _userId, sess = _sessMinutes;
+    // The answer to a choice that is no longer selected is dropped.
+    bool stale() =>
+        !mounted || hours != _hours || user != _userId || sess != _sessMinutes;
     try {
       final results = await Future.wait<Object?>([
         _api.stats(hours: hours, userId: user),
@@ -152,22 +145,17 @@ class _StatsTabState extends State<StatsTab> {
             ? _api.stats(hours: 0, userId: user)
             : _api.stats(minutes: sess, userId: user),
       ]);
-      // A reply for a query that is no longer selected is dropped.
-      if (!mounted ||
-          hours != _hours ||
-          user != _userId ||
-          sess != _sessMinutes) {
-        return;
-      }
+      if (stale()) return;
       setState(() {
         _stats = results[0] as GpStats;
         _series = results[1] as GpSeries;
         _limits = results[2] as GpProviderLimits?;
         _sessStats = results[3] as GpStats;
         _error = null;
+        _old = false;
       });
     } on GoProxyException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (!stale()) setState(() => _error = e.message);
     }
   }
 
@@ -186,8 +174,8 @@ class _StatsTabState extends State<StatsTab> {
         _userId = userId;
         _userName = userName;
       }
-      _stats = null;
-      _series = null;
+      _old = _stats != null;
+      _error = null;
     });
     _load();
   }
@@ -207,7 +195,15 @@ class _StatsTabState extends State<StatsTab> {
     if (_userId != null && users.every((u) => u.id != _userId)) {
       users.add((id: _userId!, name: _userName ?? _userId!));
     }
-    return RefreshIndicator(
+    // Figures of the choice before stay, faded, until the new ones are there.
+    Widget aged(Widget child) => AnimatedOpacity(
+      opacity: _old ? 0.45 : 1,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 200),
+      child: child,
+    );
+    final list = RefreshIndicator(
       onRefresh: _load,
       child: ListView(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 24),
@@ -273,46 +269,59 @@ class _StatsTabState extends State<StatsTab> {
               padding: EdgeInsets.all(32),
               child: Center(child: CircularProgressIndicator()),
             ),
-          if (s != null) ...[
-            if (_series != null) ...[
-              _sectionTitle(context, 'Activity'),
-              ActivityChart(series: _series!),
-            ],
-            ..._sessionsCard(context),
-            ..._fold(
-              context,
-              'totals',
-              'Totals',
-              '${_plural(s.requests, 'request')} · ${fmtCount(s.errors)} failed',
-              () => [_kpis(context, s)],
-            ),
-            if (_limits case final limits? when limits.accounts.isNotEmpty)
+          if (s != null)
+            for (final part in [
+              if (_series != null) ...[
+                _sectionTitle(context, 'Activity'),
+                ActivityChart(series: _series!),
+              ],
+              ..._sessionsCard(context),
               ..._fold(
                 context,
-                'providers',
-                'Provider limits',
-                _plural(limits.accounts.length, 'account'),
-                () => _providerLimits(context, limits),
+                'totals',
+                'Totals',
+                '${_plural(s.requests, 'request')} · ${fmtCount(s.errors)} failed',
+                () => [_kpis(context, s)],
               ),
-            if (s.models.isNotEmpty)
-              ..._fold(
-                context,
-                'models',
-                'Models',
-                _plural(s.models.length, 'model'),
-                () => _modelsCard(context, s),
-              ),
-            if (_userId == null && s.users.length >= 2)
-              ..._fold(
-                context,
-                'users',
-                'Users',
-                _plural(s.users.length, 'user'),
-                () => _usersCard(context, s),
-              ),
-          ],
+              if (_limits case final limits? when limits.accounts.isNotEmpty)
+                ..._fold(
+                  context,
+                  'providers',
+                  'Provider limits',
+                  _plural(limits.accounts.length, 'account'),
+                  () => _providerLimits(context, limits),
+                ),
+              if (s.models.isNotEmpty)
+                ..._fold(
+                  context,
+                  'models',
+                  'Models',
+                  _plural(s.models.length, 'model'),
+                  () => _modelsCard(context, s),
+                ),
+              if (_userId == null && s.users.length >= 2)
+                ..._fold(
+                  context,
+                  'users',
+                  'Users',
+                  _plural(s.users.length, 'user'),
+                  () => _usersCard(context, s),
+                ),
+            ])
+              aged(part),
         ],
       ),
+    );
+    return Column(
+      children: [
+        SizedBox(
+          height: 3,
+          child: _old && _error == null
+              ? const LinearProgressIndicator()
+              : null,
+        ),
+        Expanded(child: list),
+      ],
     );
   }
 
@@ -331,20 +340,29 @@ class _StatsTabState extends State<StatsTab> {
       ListTile(
         key: Key('goproxy-fold-$key'),
         contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-        title: Text(
-          title,
-          style: theme.textTheme.titleSmall?.copyWith(
-            color: theme.colorScheme.primary,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
+        title: Row(
           children: [
-            Text(line, style: theme.textTheme.bodySmall),
-            const SizedBox(width: 4),
-            Icon(open ? Icons.expand_less_rounded : Icons.expand_more_rounded),
+            Text(
+              title,
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: theme.colorScheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                line,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
           ],
+        ),
+        trailing: Icon(
+          open ? Icons.expand_less_rounded : Icons.expand_more_rounded,
         ),
         onTap: () {
           setState(() => open ? _opened.remove(key) : _opened.add(key));
@@ -621,7 +639,11 @@ class _StatsTabState extends State<StatsTab> {
               ],
               onChanged: (v) {
                 if (v == null) return;
-                setState(() => _sessMinutes = v);
+                setState(() {
+                  _sessMinutes = v;
+                  _old = true;
+                  _error = null;
+                });
                 _load();
               },
             ),
@@ -687,6 +709,9 @@ class _StatsTabState extends State<StatsTab> {
     return [
       for (final m in s.models)
         ListTile(
+          key: m.errors > 0 ? Key('goproxy-model-failed-${m.model}') : null,
+          // The failed ones, from anywhere on the row.
+          onTap: m.errors > 0 ? () => _openFailed(model: m.model) : null,
           dense: true,
           contentPadding: const EdgeInsets.symmetric(horizontal: 4),
           title: Text(m.model),
@@ -707,16 +732,12 @@ class _StatsTabState extends State<StatsTab> {
               if (m.costUsd > 0)
                 Text(fmtUsd(m.costUsd), style: theme.textTheme.labelSmall),
               if (m.errors > 0)
-                InkWell(
-                  key: Key('goproxy-model-failed-${m.model}'),
-                  onTap: () => _openFailed(model: m.model),
-                  child: Text(
-                    '${m.errors} failed',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: theme.colorScheme.error,
-                      decoration: TextDecoration.underline,
-                    ),
+                Text(
+                  '${m.errors} failed',
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: gpTextColor(context, theme.colorScheme.error),
+                    decoration: TextDecoration.underline,
                   ),
                 ),
             ],
@@ -774,7 +795,7 @@ class FailedPage extends StatefulWidget {
   State<FailedPage> createState() => _FailedPageState();
 }
 
-class _FailedPageState extends State<FailedPage> {
+class _FailedPageState extends State<FailedPage> with GpPageLoad<FailedPage> {
   GpFailed? _failed;
   bool _showCleared = false;
 
@@ -787,18 +808,16 @@ class _FailedPageState extends State<FailedPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    final failed = await gpCall(
-      context,
-      () => widget.api.failed(
-        hours: widget.hours,
-        userId: widget.userId,
-        model: widget.model,
-        cleared: _showCleared,
-      ),
-    );
-    if (failed != null && mounted) setState(() => _failed = failed);
-  }
+  Future<void> _load() => loadPage(
+    () => widget.api.failed(
+      hours: widget.hours,
+      userId: widget.userId,
+      model: widget.model,
+      cleared: _showCleared,
+    ),
+    (failed) => _failed = failed,
+    empty: _failed == null,
+  );
 
   Future<void> _clear() async {
     final mark = await gpCall(context, widget.api.clearErrors);
@@ -829,7 +848,7 @@ class _FailedPageState extends State<FailedPage> {
         ),
       ),
       body: f == null
-          ? const Center(child: CircularProgressIndicator())
+          ? GpWaiting(problem: loadProblem, onRetry: _load)
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
@@ -940,7 +959,8 @@ class WindowRequestsPage extends StatefulWidget {
   State<WindowRequestsPage> createState() => _WindowRequestsPageState();
 }
 
-class _WindowRequestsPageState extends State<WindowRequestsPage> {
+class _WindowRequestsPageState extends State<WindowRequestsPage>
+    with GpPageLoad<WindowRequestsPage> {
   List<GpWindowRequest>? _rows;
   late final DateTime _to = DateTime.now().toUtc();
 
@@ -950,17 +970,12 @@ class _WindowRequestsPageState extends State<WindowRequestsPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    final rows = await gpCall(
-      context,
-      () => widget.api.windowRequests(
-        widget.accountId,
-        from: widget.from,
-        to: _to,
-      ),
-    );
-    if (rows != null && mounted) setState(() => _rows = rows);
-  }
+  Future<void> _load() => loadPage(
+    () =>
+        widget.api.windowRequests(widget.accountId, from: widget.from, to: _to),
+    (rows) => _rows = rows,
+    empty: _rows == null,
+  );
 
   Future<void> _copyCsv() async {
     final csv = await gpCall(
@@ -972,10 +987,11 @@ class _WindowRequestsPageState extends State<WindowRequestsPage> {
       ),
     );
     if (csv == null || !mounted) return;
-    await Clipboard.setData(ClipboardData(text: csv));
-    if (mounted) {
-      gpSnack(context, 'CSV copied (${csv.split('\n').length - 1} rows)');
-    }
+    await gpCopy(
+      context,
+      csv,
+      done: 'CSV copied (${csv.split('\n').length - 1} rows)',
+    );
   }
 
   @override
@@ -996,7 +1012,7 @@ class _WindowRequestsPageState extends State<WindowRequestsPage> {
         ],
       ),
       body: rows == null
-          ? const Center(child: CircularProgressIndicator())
+          ? GpWaiting(problem: loadProblem, onRetry: _load)
           : ListView(
               padding: const EdgeInsets.all(12),
               children: [
@@ -1064,7 +1080,8 @@ class SessionStatsPage extends StatefulWidget {
   State<SessionStatsPage> createState() => _SessionStatsPageState();
 }
 
-class _SessionStatsPageState extends State<SessionStatsPage> {
+class _SessionStatsPageState extends State<SessionStatsPage>
+    with GpPageLoad<SessionStatsPage> {
   GpSeries? _series;
 
   @override
@@ -1073,10 +1090,9 @@ class _SessionStatsPageState extends State<SessionStatsPage> {
     _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load() {
     final s = widget.session;
-    final series = await gpCall(
-      context,
+    return loadPage(
       () => widget.api.statsSeries(
         hours: widget.hours,
         userId: widget.userId,
@@ -1084,8 +1100,9 @@ class _SessionStatsPageState extends State<SessionStatsPage> {
         from: s.id.isEmpty ? null : s.firstSeen,
         to: s.id.isEmpty ? null : s.lastSeen?.add(const Duration(seconds: 60)),
       ),
+      (series) => _series = series,
+      empty: _series == null,
     );
-    if (series != null && mounted) setState(() => _series = series);
   }
 
   @override
@@ -1133,7 +1150,7 @@ class _SessionStatsPageState extends State<SessionStatsPage> {
           ),
           const SizedBox(height: 12),
           if (_series == null)
-            const Center(child: CircularProgressIndicator())
+            GpWaiting(problem: loadProblem, onRetry: _load)
           else
             ActivityChart(series: _series!),
         ],

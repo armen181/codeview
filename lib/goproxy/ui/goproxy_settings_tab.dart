@@ -7,6 +7,7 @@ import 'package:codeview/goproxy/goproxy_connection.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_import.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_web.dart';
 
 typedef GoProxyConnectFn =
     Future<GoProxyConnectResult> Function({
@@ -254,6 +255,7 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
         helperText: 'Creates codeview\'s own token',
         border: const OutlineInputBorder(),
         suffixIcon: IconButton(
+          tooltip: _showPassword ? 'Hide the password' : 'Show the password',
           icon: Icon(_showPassword ? Icons.visibility_off : Icons.visibility),
           onPressed: () => setState(() => _showPassword = !_showPassword),
         ),
@@ -320,10 +322,13 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
             '${_gp.summary}',
           ),
           isThreeLine: true,
-          trailing: IconButton(
-            tooltip: 'Refresh',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _gp.refreshing ? null : _gp.refresh,
+          trailing: ValueListenableBuilder(
+            valueListenable: _gp.refreshing,
+            builder: (context, refreshing, _) => IconButton(
+              tooltip: 'Refresh',
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: refreshing ? null : _gp.refresh,
+            ),
           ),
         ),
       ),
@@ -379,16 +384,38 @@ class _GoProxySettingsTabState extends State<GoProxySettingsTab> {
       const SizedBox(height: 8),
       OutlinedButton.icon(
         key: const Key('goproxy-disconnect'),
-        onPressed: _busy
-            ? null
-            : () => _run(() async {
-                await _gp.disconnect();
-                _log.add((true, 'Disconnected — codeview\'s token revoked'));
-              }),
+        onPressed: _busy ? null : _disconnect,
         icon: const Icon(Icons.link_off_rounded),
         label: const Text('Disconnect'),
       ),
     ];
+  }
+
+  Future<void> _disconnect() async {
+    if (!await gpConfirm(
+      context,
+      title: 'Disconnect from GoProxy?',
+      body:
+          'codeview gives its access back and forgets the admin password. '
+          'The servers in the drawer stay.',
+      ok: 'Disconnect',
+      danger: true,
+    )) {
+      return;
+    }
+    await _run(() async {
+      if (await _gp.disconnect()) {
+        _log.add((true, 'Disconnected; codeview\'s token is revoked'));
+      } else {
+        _log
+          ..add((true, 'Disconnected'))
+          ..add((
+            false,
+            'GoProxy did not take codeview\'s token back. Delete it in '
+                'GoProxy: Settings → API tokens.',
+          ));
+      }
+    });
   }
 
   Widget _action({

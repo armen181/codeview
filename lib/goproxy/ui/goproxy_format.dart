@@ -28,6 +28,18 @@ String fmtAgo(DateTime t, [DateTime? now]) {
   return '${d.inDays} d ago';
 }
 
+/// An amount as people type it, "10.50" or "10,50"; null when it is none.
+/// "1,000" is refused: it can mean one or a thousand.
+double? readAmount(String text) {
+  final m = RegExp(r'^(\d+)(?:\.(\d+)|,(\d{1,2}))?$').firstMatch(text.trim());
+  if (m == null) return null;
+  return double.parse('${m[1]}.${m[2] ?? m[3] ?? '0'}');
+}
+
+/// A whole number as people type it; null when it is none.
+int? readCount(String text) =>
+    RegExp(r'^\d{1,15}$').hasMatch(text.trim()) ? int.parse(text.trim()) : null;
+
 /// Green → amber → red as a quota fills up.
 Color quotaColor(double percent, ColorScheme scheme) {
   if (percent >= 90) return scheme.error;

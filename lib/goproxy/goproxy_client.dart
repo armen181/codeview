@@ -297,6 +297,10 @@ class GoProxyClient {
 
   // ---- web login only ------------------------------------------------------
 
+  /// Calls GoProxy answers only after it talked to the PC: 10 s to connect,
+  /// 15 s for a check, 30 s for its key. Hanging up earlier cancels the work.
+  static const Duration _pcWork = Duration(seconds: 60);
+
   /// The opencode web UI password GoProxy set on Remote PC [id] (web
   /// session only). A session whose password entry is older than 10
   /// minutes gets "password required": then it is retried once with
@@ -326,9 +330,13 @@ class GoProxyClient {
   /// when it answers only on the PC itself. Same password rule and care as
   /// [dshLogin].
   Future<String> dshOpen(String id, {String? password}) async {
-    final json = await sendJson('POST', '${_pc(id)}/dsh/open', {
-      'password': ?password,
-    });
+    final json = await sendJson(
+      'POST',
+      '${_pc(id)}/dsh/open',
+      {'password': ?password},
+      false,
+      _pcWork,
+    );
     final url = json is Map ? json['url'] : null;
     if (url is! String || url.isEmpty) {
       throw const GoProxyException(502, 'GoProxy sent no DSH link');
@@ -359,6 +367,8 @@ class GoProxyClient {
       'POST',
       '/api/machines/${Uri.encodeComponent(id)}/dsh/login',
       {'password': ?password},
+      false,
+      _pcWork,
     );
     final url = json is Map ? json['url'] : null;
     if (url is! String || url.isEmpty) {
@@ -375,9 +385,13 @@ class GoProxyClient {
   /// Runs the status check now; returns the fresh status. [auto] = the
   /// periodic check (stored without an activity entry).
   Future<GpMachine> checkMachine(String id, {bool auto = false}) async {
-    final json = await sendJson('POST', '${_pc(id)}/check', {
-      if (auto) 'auto': true,
-    });
+    final json = await sendJson(
+      'POST',
+      '${_pc(id)}/check',
+      {if (auto) 'auto': true},
+      false,
+      _pcWork,
+    );
     return GpMachine.fromJson({
       'id': id,
       'status': json is Map ? json['status'] : null,
@@ -395,12 +409,13 @@ class GoProxyClient {
     required int port,
     required String user,
   }) async => _machineOf(
-    await sendJson('POST', '/api/machines', {
-      'name': name,
-      'host': host,
-      'port': port,
-      'user': user,
-    }),
+    await sendJson(
+      'POST',
+      '/api/machines',
+      {'name': name, 'host': host, 'port': port, 'user': user},
+      false,
+      _pcWork,
+    ),
   );
 
   /// Pins the host key the user compared (also re-confirms a changed key).
@@ -414,7 +429,13 @@ class GoProxyClient {
   /// Logs in ONCE with the PC's SSH [password] to install GoProxy's key
   /// (never stored by GoProxy or codeview).
   Future<GpMachine> installKey(String id, String password) async => _machineOf(
-    await sendJson('POST', '${_pc(id)}/install-key', {'password': password}),
+    await sendJson(
+      'POST',
+      '${_pc(id)}/install-key',
+      {'password': password},
+      false,
+      _pcWork,
+    ),
   );
 
   /// GoProxy's authorized_keys line and the command to add it by hand.
@@ -468,8 +489,13 @@ class GoProxyClient {
 
   /// Forgets the PC; [removeKey] first removes GoProxy's line from its
   /// authorized_keys.
-  Future<void> deleteMachine(String id, {bool removeKey = false}) =>
-      sendJson('DELETE', '${_pc(id)}${removeKey ? '?removeKey=1' : ''}');
+  Future<void> deleteMachine(String id, {bool removeKey = false}) => sendJson(
+    'DELETE',
+    '${_pc(id)}${removeKey ? '?removeKey=1' : ''}',
+    null,
+    false,
+    removeKey ? _pcWork : null,
+  );
 
   String _jobId(Object? json) {
     final id = json is Map ? json['jobId'] : null;
@@ -810,18 +836,16 @@ class GoProxyClient {
 
   String _req(String id) => '/api/requests/${Uri.encodeComponent(id)}';
 
-  /// The captured request body (pretty JSON when it parses).
+  /// The captured request body as it was sent (JSON, up to many MB).
   Future<String> requestBody(String id) async {
-    final text = await getText('${_req(id)}/body');
-    try {
-      return const JsonEncoder.withIndent('  ').convert(jsonDecode(text));
-    } on FormatException {
-      return text;
-    }
+    final text = await sendJson('GET', '${_req(id)}/body', null, true, _slow);
+    return text is String ? text : '';
   }
 
   Future<GpCapturedResponse> requestResponse(String id) async =>
-      GpCapturedResponse.fromJson(await getJson('${_req(id)}/response'));
+      GpCapturedResponse.fromJson(
+        await sendJson('GET', '${_req(id)}/response', null, false, _slow),
+      );
 
   Future<Map<String, Object?>> replay(String id) async =>
       _asMap(await sendJson('POST', '${_req(id)}/replay', null, false, _slow));

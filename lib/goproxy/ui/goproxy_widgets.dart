@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import 'package:codeview/goproxy/goproxy_models.dart';
@@ -51,6 +53,147 @@ class GpEmpty extends StatelessWidget {
   );
 }
 
+/// In place of a page or a section that has nothing to show yet: a spinner,
+/// or the [problem] and "Try again".
+class GpWaiting extends StatelessWidget {
+  const GpWaiting({super.key, required this.problem, required this.onRetry});
+
+  final String? problem;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Center(
+    heightFactor: 1,
+    child: problem == null
+        ? const Padding(
+            padding: EdgeInsets.all(24),
+            child: CircularProgressIndicator(),
+          )
+        : GpEmpty(problem!, onRetry: onRetry),
+  );
+}
+
+/// What a button shows while its work runs.
+class GpBusy extends StatelessWidget {
+  const GpBusy({super.key});
+
+  @override
+  Widget build(BuildContext context) => const SizedBox(
+    width: 18,
+    height: 18,
+    child: CircularProgressIndicator(strokeWidth: 2),
+  );
+}
+
+/// Keeps [child] and what the user typed or opened in it while a list
+/// scrolls it off the screen.
+class GpKeepAlive extends StatefulWidget {
+  const GpKeepAlive({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<GpKeepAlive> createState() => _GpKeepAliveState();
+}
+
+class _GpKeepAliveState extends State<GpKeepAlive>
+    with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    return widget.child;
+  }
+}
+
+/// Makes room for [child] smoothly when its size changes.
+class GpSmoothSize extends StatelessWidget {
+  const GpSmoothSize({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.disableAnimationsOf(context)
+      ? child
+      : AnimatedSize(
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+          alignment: Alignment.topCenter,
+          child: child,
+        );
+}
+
+/// A dropdown that shows what GoProxy has. A pick shows at once and is saved
+/// with [onPicked]; when that ends, GoProxy's [value] counts again, so a pick
+/// that was not saved goes back. No second pick while one is saved.
+class GpChoice<T extends Object> extends StatefulWidget {
+  const GpChoice({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onPicked,
+    this.border,
+  });
+
+  final String label;
+  final T value;
+  final Map<T, String> options;
+  final Future<void> Function(T value) onPicked;
+  final InputBorder? border;
+
+  @override
+  State<GpChoice<T>> createState() => _GpChoiceState<T>();
+}
+
+class _GpChoiceState<T extends Object> extends State<GpChoice<T>> {
+  /// Picked, not saved yet.
+  T? _picked;
+
+  Future<void> _pick(T? value) async {
+    if (value == null || value == widget.value) return;
+    setState(() => _picked = value);
+    try {
+      await widget.onPicked(value);
+    } finally {
+      if (mounted) setState(() => _picked = null);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final value = widget.value;
+    return InputDecorator(
+      decoration: InputDecoration(
+        labelText: widget.label,
+        border: widget.border,
+        isDense: true,
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<T>(
+          value: _picked ?? value,
+          isDense: true,
+          isExpanded: true,
+          items: [
+            for (final MapEntry(key: v, value: text) in {
+              ...widget.options,
+              // One codeview has no word for.
+              if (!widget.options.containsKey(value)) value: '$value',
+            }.entries)
+              DropdownMenuItem(
+                value: v,
+                child: Text(text, overflow: TextOverflow.ellipsis),
+              ),
+          ],
+          onChanged: _picked == null ? _pick : null,
+        ),
+      ),
+    );
+  }
+}
+
 /// A tinted notice (warnings, paused routing, all limited …).
 class GpBanner extends StatelessWidget {
   const GpBanner(
@@ -77,7 +220,7 @@ class GpBanner extends StatelessWidget {
     ),
     child: Row(
       children: [
-        Icon(icon, color: color, size: 20),
+        Icon(icon, color: gpTextColor(context, color), size: 20),
         const SizedBox(width: 10),
         Expanded(child: Text(text)),
         ?action,
@@ -216,17 +359,51 @@ class GpQuotaBar extends StatelessWidget {
   }
 }
 
+double _contrast(Color a, Color b) {
+  final x = a.computeLuminance(), y = b.computeLuminance();
+  return (math.max(x, y) + 0.05) / (math.min(x, y) + 0.05);
+}
+
+/// [color], darker or lighter as far as small text needs it to be read on
+/// [ground] (4.5:1).
+Color gpReadable(Color color, Color ground) {
+  if (_contrast(color, ground) >= 4.5) return color;
+  final step = ground.computeLuminance() > 0.18 ? -0.02 : 0.02;
+  final hsl = HSLColor.fromColor(color);
+  var lightness = hsl.lightness;
+  var result = color;
+  while (_contrast(result, ground) < 4.5 && lightness > 0 && lightness < 1) {
+    lightness = (lightness + step).clamp(0, 1);
+    result = hsl.withLightness(lightness).toColor();
+  }
+  return result;
+}
+
+/// [color] for a text on the page or on a card.
+Color gpTextColor(BuildContext context, Color color) =>
+    gpReadable(color, Theme.of(context).colorScheme.surfaceContainerHigh);
+
 /// A small rounded label.
-Widget gpChip(String text, Color color) => Container(
-  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-  decoration: BoxDecoration(
-    color: color.withValues(alpha: 0.14),
-    borderRadius: BorderRadius.circular(8),
-  ),
-  child: Text(
-    text,
-    style: TextStyle(fontSize: 11, color: color, fontWeight: FontWeight.w600),
-  ),
+Widget gpChip(String text, Color color) => Builder(
+  builder: (context) {
+    final tint = color.withValues(alpha: 0.14);
+    final ground = Theme.of(context).colorScheme.surfaceContainerHigh;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: tint,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11,
+          color: gpReadable(color, Color.alphaBlend(tint, ground)),
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  },
 );
 
 Color gpLevelColor(GpHealthLevel level, ColorScheme scheme) => switch (level) {

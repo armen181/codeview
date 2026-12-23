@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,6 +15,10 @@ import 'package:codeview/goproxy/ui/terminal_page.dart';
 /// DSH on the PC: not installed (empty), installed, connected, openable.
 Map<String, Object?> _dshTop = const {};
 Map<String, Object?> _dshStatus = const {};
+
+/// The PC's web UI as GoProxy reports it, when a test changes it.
+Map<String, Object?> _webTop = const {};
+Map<String, Object?> _webStatus = const {};
 
 const _dshInstalled = {
   'dshVersion': '0.3.0-rc.4',
@@ -45,7 +51,9 @@ Map<String, Object?> _pcJson({bool confirmed = true, bool changed = false}) => {
     'webUIHost': '0.0.0.0',
     'webUIOn': true,
     ..._dshStatus,
+    ..._webStatus,
   },
+  ..._webTop,
 };
 
 /// One fake for the device token and the web session.
@@ -55,11 +63,20 @@ class _Fake extends GoProxyClient {
   bool confirmed = true;
   final calls = <String>[];
   int jobPolls = 0;
+
+  /// Answers a job poll instead of the usual two-poll job.
+  Future<GpJob> Function(String jobId)? onJob;
+  int modelReads = 0;
   bool recentPassword = false;
   bool mcpRecheck = false;
   bool allPcsSupported = true;
   bool mcpEnabled = true;
   bool machinesFail = false;
+  Future<void>? machinesWait;
+
+  /// PCs whose check fails, and the PCs that were checked.
+  Set<String> checkFails = const {};
+  final checked = <String>[];
 
   @override
   Future<bool> supportsAllPcsMcp() async => allPcsSupported;
@@ -76,12 +93,14 @@ class _Fake extends GoProxyClient {
   }
 
   @override
-  Future<List<GpMachine>> machines() async => machinesFail
-      ? throw const GoProxyException(500, 'boom')
-      : [
-          GpMachine.fromJson(_pcJson()),
-          GpMachine.fromJson({..._pcJson(), 'id': 'm2', 'name': 'Laptop'}),
-        ];
+  Future<List<GpMachine>> machines() async {
+    await machinesWait;
+    if (machinesFail) throw const GoProxyException(500, 'boom');
+    return [
+      GpMachine.fromJson(_pcJson()),
+      GpMachine.fromJson({..._pcJson(), 'id': 'm2', 'name': 'Laptop'}),
+    ];
+  }
 
   @override
   Future<GpMachineDetail> machine(String id) async => GpMachineDetail.fromJson({
@@ -104,6 +123,10 @@ class _Fake extends GoProxyClient {
   @override
   Future<GpMachine> checkMachine(String id, {bool auto = false}) async {
     calls.add('check');
+    checked.add(id);
+    if (checkFails.contains(id)) {
+      throw const GoProxyException(0, 'GoProxy at gp did not answer');
+    }
     return GpMachine.fromJson(_pcJson());
   }
 
@@ -116,14 +139,41 @@ class _Fake extends GoProxyClient {
       calls.add('delete removeKey=$removeKey');
 
   @override
-  Future<GpMachineModels> machineModels(String id) async =>
-      GpMachineModels.fromJson({
-        'models': [
-          {'id': 'kimi-k3', 'name': 'Kimi K3', 'on': true},
-        ],
-        'default': 'kimi-k3',
-        'set': true,
-      });
+  Future<GpMachineModels> machineModels(String id) async {
+    modelReads++;
+    return GpMachineModels.fromJson({
+      'models': [
+        {'id': 'kimi-k3', 'name': 'Kimi K3', 'on': true},
+        {'id': 'glm-9', 'name': 'GLM 9', 'on': false},
+      ],
+      'default': 'kimi-k3',
+      'set': true,
+    });
+  }
+
+  @override
+  Future<String> setMachineModels(
+    String id,
+    List<String> models, {
+    required String defaultModel,
+    bool whenIdle = false,
+  }) async {
+    calls.add('models $models default=$defaultModel');
+    return 'j-models';
+  }
+
+  @override
+  Future<String> setMachineWebUi(
+    String id, {
+    required bool lan,
+    int? port,
+    bool rotatePassword = false,
+    String? password,
+    bool whenIdle = false,
+  }) async {
+    calls.add('webui lan=$lan port=$port password=${password ?? '-'}');
+    return 'j-webui';
+  }
 
   @override
   Future<String> startMachineAction(
@@ -177,6 +227,7 @@ class _Fake extends GoProxyClient {
   @override
   Future<GpJob> machineJob(String id, String jobId) async {
     jobPolls++;
+    if (onJob != null) return onJob!(jobId);
     return GpJob.fromJson({
       'job': {
         'id': jobId,
@@ -226,6 +277,8 @@ void main() {
   setUp(() async {
     _dshTop = const {};
     _dshStatus = const {};
+    _webTop = const {};
+    _webStatus = const {};
     SharedPreferences.setMockInitialValues({});
     final store = SettingsStore();
     await store.setGoProxy(
@@ -414,6 +467,259 @@ void main() {
     expect(find.text('OpenCodePw123'), findsOneWidget);
   });
 
+  group('web UI section', () {
+    Finder port() => find.descendant(
+      of: find.byKey(const Key('goproxy-pc-section-Web UI')),
+      matching: find.byType(TextField),
+    );
+    String portText(WidgetTester tester) =>
+        tester.widget<TextField>(port()).controller!.text;
+    bool lan(WidgetTester tester) => tester
+        .widget<SwitchListTile>(find.byKey(const Key('goproxy-pc-webui-lan')))
+        .value;
+
+    Future<void> refresh(WidgetTester tester) async {
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+    }
+
+    setUp(() {
+      _webTop = {'webUILAN': false};
+      _webStatus = {
+        'webUIHost': '127.0.0.1',
+        'webUIPort': 4096,
+        'webUIOn': false,
+      };
+    });
+
+    void setUpDone() {
+      _webTop = {'webUILAN': true};
+      _webStatus = {'webUIHost': '0.0.0.0', 'webUIPort': 4200, 'webUIOn': true};
+    }
+
+    testWidgets('shows what the PC has after it changed; New password keeps '
+        'it so', (tester) async {
+      await pumpPage(tester);
+      await openSection(tester, 'Web UI');
+      expect(lan(tester), isFalse);
+      setUpDone(); // Setup OpenCode ran
+      await refresh(tester);
+      await scrollTo(tester, find.byKey(const Key('goproxy-pc-webui-apply')));
+      expect(lan(tester), isTrue);
+      expect(portText(tester), '4200');
+      await tester.tap(find.text('New password'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('gp-prompt-field')),
+        'webpass123',
+      );
+      await tester.tap(find.byKey(const Key('gp-prompt-ok')));
+      await tester.pumpAndSettle();
+      await enterAdminPassword(tester, 'adminpw');
+      expect(
+        fake.calls,
+        contains('webui lan=true port=4200 password=webpass123'),
+      );
+    });
+
+    testWidgets('keeps what the user changed until it is applied', (
+      tester,
+    ) async {
+      await pumpPage(tester);
+      await openSection(tester, 'Web UI');
+      await tester.enterText(port(), '4300');
+      await tester.tap(find.byKey(const Key('goproxy-pc-webui-lan')));
+      await tester.pumpAndSettle();
+      _webStatus = {..._webStatus, 'webUIPort': 4200};
+      await refresh(tester);
+      await scrollTo(tester, find.byKey(const Key('goproxy-pc-webui-apply')));
+      expect(lan(tester), isTrue);
+      expect(portText(tester), '4300');
+
+      // Only the password changes: the rest stays as the PC has it.
+      await tester.tap(find.text('New password'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('gp-prompt-field')),
+        'webpass123',
+      );
+      await tester.tap(find.byKey(const Key('gp-prompt-ok')));
+      await tester.pumpAndSettle();
+      await enterAdminPassword(tester, 'adminpw');
+      expect(
+        fake.calls,
+        contains('webui lan=false port=4200 password=webpass123'),
+      );
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.byKey(const Key('goproxy-pc-webui-apply')));
+      await tester.tap(find.byKey(const Key('goproxy-pc-webui-apply')));
+      await tester.pumpAndSettle();
+      expect(fake.calls, contains('webui lan=true port=4300 password=-'));
+
+      // Applied: from now on it follows the PC again.
+      _webTop = {'webUILAN': true};
+      _webStatus = {'webUIHost': '0.0.0.0', 'webUIPort': 4300, 'webUIOn': true};
+      await refresh(tester);
+      _webStatus = {..._webStatus, 'webUIPort': 4400};
+      await refresh(tester);
+      await scrollTo(tester, find.byKey(const Key('goproxy-pc-webui-apply')));
+      expect(portText(tester), '4400');
+    });
+
+    testWidgets('Apply refuses a port that is none', (tester) async {
+      await pumpPage(tester);
+      await openSection(tester, 'Web UI');
+      await tester.enterText(port(), '99999');
+      await scrollTo(tester, find.byKey(const Key('goproxy-pc-webui-apply')));
+      await tester.tap(find.byKey(const Key('goproxy-pc-webui-apply')));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a valid port'), findsOneWidget);
+      expect(fake.calls, isEmpty);
+    });
+  });
+
+  group('jobs', () {
+    Future<void> startUpdate(WidgetTester tester) async {
+      await tester.tap(find.text('Single steps'));
+      await tester.pumpAndSettle();
+      await scrollTo(tester, find.byKey(const Key('goproxy-pc-update')));
+      await tester.tap(find.byKey(const Key('goproxy-pc-update')));
+      await tester.pumpAndSettle();
+    }
+
+    GpJob job(String id, {bool done = false, String line = 'working'}) =>
+        GpJob.fromJson({
+          'job': {
+            'id': id,
+            'action': 'update',
+            'done': done,
+            'ok': done,
+            'lines': [line],
+          },
+        });
+
+    testWidgets('one that ends keeps the ticks which are not saved yet', (
+      tester,
+    ) async {
+      await pumpPage(tester);
+      await openSection(tester, 'Models');
+      final glm = find.descendant(
+        of: find.ancestor(of: find.text('GLM 9'), matching: find.byType(Row)),
+        matching: find.byType(Checkbox),
+      );
+      await scrollTo(tester, glm);
+      await tester.tap(glm);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('2 of 2 on · not saved yet'), findsOneWidget);
+      await tester.drag(pageScrollable(), const Offset(0, 3000));
+      await tester.pumpAndSettle();
+      await startUpdate(tester);
+      await enterAdminPassword(tester, 'adminpw');
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pumpAndSettle();
+      expect(find.text('Done'), findsOneWidget);
+      await scrollTo(tester, glm);
+      expect(find.textContaining('2 of 2 on · not saved yet'), findsOneWidget);
+
+      // Saved: the list is read again.
+      final reads = fake.modelReads;
+      fake.jobPolls = 0;
+      await scrollTo(tester, find.byKey(const Key('goproxy-pc-models-save')));
+      await tester.tap(find.byKey(const Key('goproxy-pc-models-save')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
+      await tester.pumpAndSettle();
+      expect(
+        fake.calls.where((c) => c.startsWith('models ')).single,
+        contains('glm-9'),
+      );
+      expect(fake.modelReads, reads + 1);
+    });
+
+    testWidgets('a slow answer is waited for and ends the job once', (
+      tester,
+    ) async {
+      final answers = <Completer<GpJob>>[];
+      fake.onJob = (id) {
+        answers.add(Completer<GpJob>());
+        return answers.last.future;
+      };
+      await pumpPage(tester);
+      await startUpdate(tester);
+      await tester.enterText(
+        find.byKey(const Key('goproxy-admin-password')),
+        'adminpw',
+      );
+      await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(answers, hasLength(1)); // not one more every poll
+      answers.single.complete(job('j1', done: true));
+      await tester.pumpAndSettle();
+      expect(fake.calls.where((c) => c == 'check'), hasLength(1));
+      expect(find.text('Done'), findsOneWidget);
+    });
+
+    testWidgets('one that cannot be read says so, and can be tried again', (
+      tester,
+    ) async {
+      fake.onJob = (_) async => throw const GoProxyException(0, 'no answer');
+      await pumpPage(tester);
+      await startUpdate(tester);
+      await tester.enterText(
+        find.byKey(const Key('goproxy-admin-password')),
+        'adminpw',
+      );
+      await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pumpAndSettle(); // no spinner any more
+      expect(find.text('Cannot follow this job'), findsOneWidget);
+      expect(find.textContaining('no answer'), findsWidgets);
+      expect(find.text('Waiting for output…'), findsNothing);
+
+      fake.onJob = null;
+      fake.jobPolls = 1; // done at the next read
+      await tester.tap(find.byKey(const Key('goproxy-job-again')));
+      await tester.pumpAndSettle();
+      expect(find.text('Cannot follow this job'), findsNothing);
+      expect(find.text('Done'), findsOneWidget);
+    });
+
+    testWidgets('one that cannot be read can be closed', (tester) async {
+      fake.onJob = (_) async => throw const GoProxyException(0, 'no answer');
+      await pumpPage(tester);
+      await startUpdate(tester);
+      await tester.enterText(
+        find.byKey(const Key('goproxy-admin-password')),
+        'adminpw',
+      );
+      await tester.tap(find.byKey(const Key('goproxy-admin-password-ok')));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('goproxy-job-panel')),
+          matching: find.byTooltip('Close'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('goproxy-job-panel')), findsNothing);
+      // The page is not held up by the job any more.
+      expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('goproxy-pc-setup')))
+            .onPressed,
+        isNotNull,
+      );
+    });
+  });
+
   testWidgets('rename and remove (with GoProxy\'s key)', (tester) async {
     await pumpPage(tester);
     await tester.tap(find.byKey(const Key('goproxy-pc-rename')));
@@ -489,6 +795,76 @@ void main() {
     await tester.tap(find.byKey(const Key('goproxy-addpc-done')));
     await tester.pumpAndSettle();
     expect(result?.id, 'm1');
+  });
+
+  testWidgets('Add PC: a port that is no port is not sent as 22', (
+    tester,
+  ) async {
+    await tester.pumpWidget(MaterialApp(home: AddPcPage(controller: gp)));
+    await tester.enterText(
+      find.byKey(const Key('goproxy-addpc-host')),
+      '192.0.2.40',
+    );
+    await tester.enterText(find.byKey(const Key('goproxy-addpc-user')), 'me');
+    final port = find.byKey(const Key('goproxy-addpc-port'));
+    for (final typed in ['22o2', '', '70000']) {
+      await tester.enterText(port, typed);
+      await tester.tap(find.byKey(const Key('goproxy-addpc-next')));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter a valid port'), findsOneWidget, reason: typed);
+      expect(find.byKey(const Key('goproxy-admin-password')), findsNothing);
+    }
+    await tester.enterText(port, '2202');
+    await tester.pump();
+    expect(find.text('Enter a valid port'), findsNothing);
+  });
+
+  testWidgets('one PC that cannot be checked does not end the round', (
+    tester,
+  ) async {
+    await gp.withWeb(() async => const GoProxyPassword('adminpw'), (
+      _,
+      _,
+    ) async {
+      return true;
+    });
+    fake.checkFails = {'m1'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PcListTab(controller: gp, onOpenPc: (_) async {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 61));
+    await tester.pumpAndSettle();
+    expect(fake.checked, ['m1', 'm2']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a slow setup: one dialog, and the button says it runs', (
+    tester,
+  ) async {
+    final pcs = Completer<void>();
+    fake.machinesWait = pcs.future;
+    await pumpPage(tester);
+    final setup = find.byKey(const Key('goproxy-pc-setup'));
+    await tester.tap(setup);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      find.descendant(
+        of: setup,
+        matching: find.byType(CircularProgressIndicator),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(setup, warnIfMissed: false);
+    await tester.pump(const Duration(milliseconds: 100));
+    pcs.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('goproxy-setup-start')), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('goproxy-setup-start')), findsNothing);
   });
 
   testWidgets('Update everything: what changes, then every PC', (tester) async {

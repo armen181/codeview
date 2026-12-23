@@ -7,6 +7,7 @@ import 'package:codeview/goproxy/goproxy_client.dart';
 import 'package:codeview/goproxy/goproxy_controller.dart';
 import 'package:codeview/goproxy/goproxy_models.dart';
 import 'package:codeview/goproxy/ui/goproxy_format.dart';
+import 'package:codeview/goproxy/ui/goproxy_shown.dart';
 import 'package:codeview/goproxy/ui/goproxy_web.dart';
 import 'package:codeview/goproxy/ui/goproxy_widgets.dart';
 
@@ -16,43 +17,51 @@ const _providers = {
   'open-design': 'Open-Design',
 };
 
-/// Shows a secret once with Copy (tokens, keys).
+/// Shows a secret with Copy (tokens, keys). [once] = GoProxy never shows it
+/// again: only Done closes the dialog.
 Future<void> showSecretOnce(
   BuildContext context, {
   required String title,
   required String secret,
   String note = 'Shown only once — copy it now.',
+  bool once = true,
 }) => showDialog<void>(
   context: context,
-  builder: (context) => AlertDialog(
-    title: Text(title),
-    content: Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(note),
-        const SizedBox(height: 8),
-        SelectableText(
-          secret,
-          key: const Key('goproxy-secret'),
-          style: const TextStyle(fontFamily: 'monospace'),
+  barrierDismissible: !once,
+  builder: (context) => PopScope(
+    canPop: !once,
+    child: AlertDialog(
+      title: Text(title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(
+              secret,
+              key: const Key('goproxy-secret'),
+              style: const TextStyle(fontFamily: 'monospace'),
+            ),
+            const SizedBox(height: 12),
+            Text(note),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton.icon(
+          onPressed: () {
+            Clipboard.setData(ClipboardData(text: secret));
+            gpSnack(context, 'Copied');
+          },
+          icon: const Icon(Icons.copy_rounded),
+          label: const Text('Copy'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Done'),
         ),
       ],
     ),
-    actions: [
-      TextButton.icon(
-        onPressed: () {
-          Clipboard.setData(ClipboardData(text: secret));
-          gpSnack(context, 'Copied');
-        },
-        icon: const Icon(Icons.copy_rounded),
-        label: const Text('Copy'),
-      ),
-      FilledButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: const Text('Done'),
-      ),
-    ],
   ),
 );
 
@@ -100,29 +109,28 @@ class ProvidersPane extends StatefulWidget {
   State<ProvidersPane> createState() => _ProvidersPaneState();
 }
 
-class _ProvidersPaneState extends State<ProvidersPane> {
+class _ProvidersPaneState extends State<ProvidersPane>
+    with GpWhileShown, GpLivePage {
   final Map<String, String> _probe = {};
-  Map<String, String> _keys = {};
 
   GoProxyController get _gp => widget.controller;
   GoProxyClient get _api => _gp.api;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _gp.refresh());
-  }
+  GoProxyController get liveController => _gp;
 
   Future<void> _do(Future<void> Function() call, {String? done}) async {
-    final ok = await gpCall(context, () async {
-      await call();
-      return true;
-    });
+    final ok = await gpCallDone(context, call);
     await _gp.refresh();
-    if (ok == true && done != null && mounted) gpSnack(context, done);
+    if (ok && done != null && mounted) gpSnack(context, done);
   }
 
-  Future<void> _move(GpState s, String id, int delta) async {
+  Future<void> _moves = Future.value();
+
+  /// One move after another: each starts from what the last one saved.
+  Future<void> _move(String id, int delta) => _moves = _moves.then((_) async {
+    final s = _gp.state;
+    if (!mounted || s == null) return;
     final order = [for (final a in s.accountsInOrder) a.id];
     final i = order.indexOf(id), j = i + delta;
     if (i < 0 || j < 0 || j >= order.length) return;
@@ -130,7 +138,7 @@ class _ProvidersPaneState extends State<ProvidersPane> {
       ..removeAt(i)
       ..insert(j, id);
     await _do(() => _api.setAccountOrder(order));
-  }
+  });
 
   Future<void> _edit(GpAccount? account) async {
     final saved = await Navigator.of(context).push<bool>(
@@ -163,22 +171,19 @@ class _ProvidersPaneState extends State<ProvidersPane> {
   }
 
   Future<void> _reveal(GpAccount a) async {
-    if (_keys.isEmpty) {
-      final keys = await gpWeb(
-        context,
-        _gp,
-        (web, password) => web.accountKeys(password: password),
-        verb: 'Show',
-      );
-      if (keys == null) return;
-      _keys = keys;
-    }
-    if (!mounted) return;
+    final keys = await gpWeb(
+      context,
+      _gp,
+      (web, password) => web.accountKeys(password: password),
+      verb: 'Show',
+    );
+    if (keys == null || !mounted) return;
     await showSecretOnce(
       context,
       title: '${a.name} key',
-      secret: _keys[a.id] ?? '(no key)',
+      secret: keys[a.id] ?? '(no key)',
       note: 'Keep it secret.',
+      once: false,
     );
   }
 
@@ -245,7 +250,9 @@ class _ProvidersPaneState extends State<ProvidersPane> {
     listenable: _gp,
     builder: (context, _) {
       final s = _gp.state;
-      if (s == null) return const Center(child: CircularProgressIndicator());
+      if (s == null) {
+        return GpWaiting(problem: _gp.error, onRetry: _gp.refresh);
+      }
       final theme = Theme.of(context);
       final scheme = theme.colorScheme;
       final order = [for (final a in s.accountsInOrder) a.id];
@@ -422,9 +429,9 @@ class _ProvidersPaneState extends State<ProvidersPane> {
                   case 'reveal':
                     await _reveal(a);
                   case 'up':
-                    await _move(s, a.id, -1);
+                    await _move(a.id, -1);
                   case 'down':
-                    await _move(s, a.id, 1);
+                    await _move(a.id, 1);
                   case 'pause':
                     await _do(
                       () => _api.updateAccount(a.id, enabled: !a.enabled),
@@ -616,13 +623,7 @@ class _AccountFormPageState extends State<AccountFormPage> {
         FilledButton(
           key: const Key('goproxy-account-save'),
           onPressed: _busy ? null : _save,
-          child: _busy
-              ? const SizedBox(
-                  width: 18,
-                  height: 18,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Text('Save'),
+          child: _busy ? const GpBusy() : const Text('Save'),
         ),
       ],
     ),
@@ -645,6 +646,7 @@ class _GroupDialogState extends State<_GroupDialog> {
   late final List<String> _members = [...?widget.group?.accounts];
   late final Set<String> _models = {...?widget.group?.models};
   String? _problem;
+  bool _busy = false;
 
   List<String> get _modelChoices {
     final catalog = widget.state.raw['commandCatalog'];
@@ -661,6 +663,10 @@ class _GroupDialogState extends State<_GroupDialog> {
       setState(() => _problem = 'Name it and pick at least one account');
       return;
     }
+    setState(() {
+      _busy = true;
+      _problem = null;
+    });
     try {
       await widget.api.saveGroup(
         id: widget.group?.id,
@@ -672,7 +678,9 @@ class _GroupDialogState extends State<_GroupDialog> {
       );
       if (mounted) Navigator.of(context).pop(true);
     } on GoProxyException catch (e) {
-      setState(() => _problem = e.message);
+      if (mounted) setState(() => _problem = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -703,6 +711,7 @@ class _GroupDialogState extends State<_GroupDialog> {
                 contentPadding: EdgeInsets.zero,
                 title: Text(s.accountName(_members[i])),
                 leading: IconButton(
+                  tooltip: 'Remove from the group',
                   icon: const Icon(Icons.remove_circle_outline),
                   onPressed: () => setState(() => _members.removeAt(i)),
                 ),
@@ -710,6 +719,7 @@ class _GroupDialogState extends State<_GroupDialog> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
+                      tooltip: 'Move up',
                       icon: const Icon(Icons.arrow_upward),
                       onPressed: i == 0
                           ? null
@@ -719,6 +729,7 @@ class _GroupDialogState extends State<_GroupDialog> {
                             }),
                     ),
                     IconButton(
+                      tooltip: 'Move down',
                       icon: const Icon(Icons.arrow_downward),
                       onPressed: i == _members.length - 1
                           ? null
@@ -770,8 +781,8 @@ class _GroupDialogState extends State<_GroupDialog> {
         ),
         FilledButton(
           key: const Key('goproxy-group-save'),
-          onPressed: _save,
-          child: const Text('Save'),
+          onPressed: _busy ? null : _save,
+          child: _busy ? const GpBusy() : const Text('Save'),
         ),
       ],
     );
@@ -799,6 +810,7 @@ class _VpnDialogState extends State<_VpnDialog> {
   final _user = TextEditingController();
   final _pass = TextEditingController();
   String? _problem;
+  bool _busy = false;
 
   Future<void> _save() async {
     final ovpn = _ovpn.text.trim();
@@ -806,6 +818,10 @@ class _VpnDialogState extends State<_VpnDialog> {
       setState(() => _problem = 'That is not an .ovpn profile (no "remote")');
       return;
     }
+    setState(() {
+      _busy = true;
+      _problem = null;
+    });
     try {
       await widget.api.updateAccount(
         widget.account.id,
@@ -818,7 +834,9 @@ class _VpnDialogState extends State<_VpnDialog> {
       );
       if (mounted) Navigator.of(context).pop();
     } on GoProxyException catch (e) {
-      setState(() => _problem = e.message);
+      if (mounted) setState(() => _problem = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -886,7 +904,10 @@ class _VpnDialogState extends State<_VpnDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        FilledButton(onPressed: _save, child: const Text('Save')),
+        FilledButton(
+          onPressed: _busy ? null : _save,
+          child: _busy ? const GpBusy() : const Text('Save'),
+        ),
       ],
     );
   }
@@ -1050,6 +1071,7 @@ class _UsersPaneState extends State<UsersPane> {
   }
 
   Future<void> _load() async {
+    if (_users == null && _error != null) setState(() => _error = null);
     try {
       final users = await _api.users();
       if (mounted) {
@@ -1071,7 +1093,7 @@ class _UsersPaneState extends State<UsersPane> {
   Future<void> _add() async {
     final name = await gpPrompt(context, title: 'New API user', label: 'Name');
     if (name == null || name.trim().isEmpty || !mounted) return;
-    final budget = await gpPrompt(
+    final budget = await gpPromptAmount(
       context,
       title: 'Monthly budget',
       label: 'USD per month (0 = no limit)',
@@ -1080,10 +1102,7 @@ class _UsersPaneState extends State<UsersPane> {
     if (budget == null || !mounted) return;
     final token = await gpCall(
       context,
-      () => _api.createUser(
-        name: name.trim(),
-        monthlyBudget: double.tryParse(budget.trim()) ?? 0,
-      ),
+      () => _api.createUser(name: name.trim(), monthlyBudget: budget),
     );
     await _load();
     if (token != null && token.isNotEmpty && mounted) {
@@ -1103,40 +1122,31 @@ class _UsersPaneState extends State<UsersPane> {
       case 'toggle':
         await _do(() => _api.updateUser(u.id, {'enabled': !u.enabled}));
       case 'budget':
-        final v = await gpPrompt(
+        final v = await gpPromptAmount(
           context,
           title: 'Monthly budget',
           label: 'USD per month (0 = no limit)',
           initial: u.monthlyBudget == 0 ? '0' : '${u.monthlyBudget}',
         );
         if (v != null) {
-          await _do(
-            () => _api.updateUser(u.id, {
-              'monthlyBudget': double.tryParse(v.trim()) ?? 0,
-            }),
-          );
+          await _do(() => _api.updateUser(u.id, {'monthlyBudget': v}));
         }
       case 'limits':
-        final rpm = await gpPrompt(
+        final rpm = await gpPromptCount(
           context,
           title: 'Requests per minute',
           label: 'rpm (0 = no limit)',
           initial: '${u.rpm}',
         );
         if (rpm == null || !mounted) return;
-        final tpm = await gpPrompt(
+        final tpm = await gpPromptCount(
           context,
           title: 'Tokens per minute',
           label: 'tpm (0 = no limit)',
           initial: '${u.tpm}',
         );
         if (tpm == null) return;
-        await _do(
-          () => _api.updateUser(u.id, {
-            'rpm': int.tryParse(rpm.trim()) ?? 0,
-            'tpm': int.tryParse(tpm.trim()) ?? 0,
-          }),
-        );
+        await _do(() => _api.updateUser(u.id, {'rpm': rpm, 'tpm': tpm}));
       case 'models':
         List<String> split(String v) =>
             v.split(RegExp(r'[\s,]+')).where((x) => x.isNotEmpty).toList();
@@ -1226,13 +1236,10 @@ class _UsersPaneState extends State<UsersPane> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 96),
           children: [
-            if (_error != null)
+            if (users == null)
+              GpWaiting(problem: _error, onRetry: _load)
+            else if (_error != null)
               GpBanner(_error!, color: scheme.error, icon: Icons.cloud_off),
-            if (users == null && _error == null)
-              const Padding(
-                padding: EdgeInsets.all(32),
-                child: Center(child: CircularProgressIndicator()),
-              ),
             if (users != null && users.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(16),
