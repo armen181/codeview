@@ -142,8 +142,43 @@ void main() {
     await _until(() => events.asked.length >= 2 && gp.live);
 
     gp.stopLive();
+    await Future<void>.value();
     expect(gp.live, isFalse);
   });
+
+  // A page ends it while Flutter builds or takes the page away: telling the
+  // other pages at that moment is an error ("setState() called during build").
+  test(
+    'the end of live is told when the page is done, not in between',
+    () async {
+      final events = await _Events.start();
+      final gp = await controller(events.url);
+      gp.startLive();
+      await _until(() => gp.live);
+      var told = 0;
+      gp.addListener(() => told++);
+
+      gp.stopLive();
+      expect(told, 0);
+      await Future<void>.value();
+      expect(told, 1);
+      expect(gp.live, isFalse);
+
+      // Another page took over meanwhile: the stream goes on.
+      gp.startLive();
+      await _until(() => gp.live);
+      final asked = events.asked.length;
+      gp
+        ..stopLive()
+        ..startLive();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(gp.live, isTrue);
+      expect(events.asked, hasLength(asked));
+
+      // Closed at once after the last page.
+      gp.stopLive();
+    },
+  );
 
   group('a stream GoProxy says nothing on', () {
     test('is dead: no longer live, and opened again', () async {

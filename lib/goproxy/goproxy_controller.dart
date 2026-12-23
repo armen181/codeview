@@ -137,6 +137,10 @@ class GoProxyController extends ChangeNotifier {
 
   /// The open pages that follow GoProxy now.
   int _watchers = 0;
+  bool _disposed = false;
+
+  /// The stream runs (it ends a moment after the last page).
+  bool _following = false;
   bool _live = false;
   Timer? _livePollTimer;
   Timer? _liveRefreshTimer;
@@ -161,17 +165,22 @@ class GoProxyController extends ChangeNotifier {
   /// it with [stopLive] when it is not any more.
   void startLive() {
     _watchers++;
-    if (_watchers == 1) _follow();
+    if (_watchers == 1 && !_following) _follow();
   }
 
   void stopLive() {
     if (_watchers == 0) return;
     _watchers--;
-    if (_watchers == 0) _unfollow();
+    // Pages end it while they are built or taken away, when no other page may
+    // be told; and the next page may already follow it.
+    scheduleMicrotask(() {
+      if (_watchers == 0 && !_disposed) _unfollow();
+    });
   }
 
   void _follow() {
     if (_watchers == 0 || !isConfigured) return;
+    _following = true;
     _stream.start(_connection);
     _livePollTimer?.cancel();
     _livePollTimer = Timer.periodic(livePoll, (_) {
@@ -181,6 +190,7 @@ class GoProxyController extends ChangeNotifier {
   }
 
   void _unfollow() {
+    _following = false;
     _livePollTimer?.cancel();
     _liveRefreshTimer?.cancel();
     _liveRefreshTimer = null;
@@ -255,6 +265,7 @@ class GoProxyController extends ChangeNotifier {
   void dispose() {
     _watchers = 0;
     _unfollow();
+    _disposed = true;
     _notices.close();
     _notifications.close();
     refreshing.dispose();
