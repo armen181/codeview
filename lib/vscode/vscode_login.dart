@@ -41,7 +41,9 @@ class VscodeSessionCookie {
 Uri vscodeLoginUrl(Uri serverUrl) {
   final path = serverUrl.path;
   if (path == '/login' || path.endsWith('/login')) return serverUrl;
-  return serverUrl.resolve('login');
+  // Without the last slash, `resolve` would replace the path's last part.
+  final folder = path.endsWith('/') ? path : '$path/';
+  return serverUrl.replace(path: folder).resolve('login');
 }
 
 /// Raw login POST, exposed for tests.

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/models/server.dart';
+import 'package:codeview/utils/urls.dart';
 
 /// Stable field keys — the integration suite and tests select fields by
 /// these, never by index.
@@ -68,30 +69,35 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
     super.dispose();
   }
 
-  String? _validateName(String? value) {
-    if (value == null || value.trim().isEmpty) return 'Enter a name';
+  String? _validateUrl(String? value) {
+    final v = value?.trim() ?? '';
+    if (v.isEmpty) return 'Enter the address';
+    if (normalizeUrl(v) == null) {
+      return 'That is not an address. Example: 192.168.1.10:4096';
+    }
     return null;
   }
 
-  String? _validateUrl(String? value) {
-    final v = value?.trim() ?? '';
-    if (!v.startsWith('http://') && !v.startsWith('https://')) {
-      return 'Enter a URL starting with http:// or https://';
-    }
-    return null;
+  /// A pasted DSH login link says what kind of server it is.
+  void _onUrlChanged(String value) {
+    if (_type == ServerType.dsh || parseDshLoginLink(value) == null) return;
+    setState(() => _type = ServerType.dsh);
   }
 
   void _save() {
     if (!_formKey.currentState!.validate()) return;
     // A DSH login link pasted as the URL: keep the clean address, load the
-    // link once.
-    final link = _type == ServerType.dsh ? parseDshLoginLink(_url.text) : null;
+    // link once. Its token must not be saved, whatever type is chosen.
+    final address = normalizeUrl(_url.text)!;
+    final link = parseDshLoginLink(address);
+    if (link != null) _type = ServerType.dsh;
+    final name = _name.text.trim();
     final server = Server(
       id:
           widget.existing?.id ??
           DateTime.now().microsecondsSinceEpoch.toString(),
-      name: _name.text.trim(),
-      url: link != null ? dshServerBase(link) : _url.text.trim(),
+      name: name.isEmpty ? displayNameForUrl(address) : name,
+      url: link != null ? dshServerBase(link) : address,
       type: _type,
       password:
           (_type == ServerType.opencode || _type == ServerType.vscode) &&
@@ -149,23 +155,13 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
               ),
               const SizedBox(height: 16),
               TextFormField(
-                key: serverNameFieldKey,
-                controller: _name,
-                decoration: const InputDecoration(
-                  labelText: 'Name',
-                  border: OutlineInputBorder(),
-                ),
-                validator: _validateName,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
                 key: serverUrlFieldKey,
                 controller: _url,
                 decoration: InputDecoration(
-                  labelText: 'URL',
+                  labelText: 'Address',
                   hintText: _type == ServerType.dsh
-                      ? 'http://192.168.1.10:3080/'
-                      : 'http://192.168.1.10:4096',
+                      ? '192.168.1.10:3080'
+                      : '192.168.1.10:4096',
                   helperText: _type == ServerType.dsh
                       ? "DSH's web UI, or paste DSH's login link to sign in"
                       : null,
@@ -173,7 +169,28 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
                   border: const OutlineInputBorder(),
                 ),
                 keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.next,
+                autocorrect: false,
+                autovalidateMode: AutovalidateMode.onUserInteractionIfError,
                 validator: _validateUrl,
+                onChanged: _onUrlChanged,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: serverNameFieldKey,
+                controller: _name,
+                decoration: const InputDecoration(
+                  labelText: 'Name (optional)',
+                  helperText: 'Empty: named after the address',
+                  border: OutlineInputBorder(),
+                ),
+                textCapitalization: TextCapitalization.sentences,
+                textInputAction: _type == ServerType.dsh
+                    ? TextInputAction.done
+                    : TextInputAction.next,
+                onFieldSubmitted: _type == ServerType.dsh
+                    ? (_) => _save()
+                    : null,
               ),
               const SizedBox(height: 12),
               if (_type != ServerType.dsh)
@@ -188,6 +205,9 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
                         : "Username is always 'opencode'",
                     border: const OutlineInputBorder(),
                     suffixIcon: IconButton(
+                      tooltip: _obscurePassword
+                          ? 'Show password'
+                          : 'Hide password',
                       icon: Icon(
                         _obscurePassword
                             ? Icons.visibility
@@ -199,6 +219,8 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
                   ),
                   autocorrect: false,
                   enableSuggestions: false,
+                  textInputAction: TextInputAction.done,
+                  onFieldSubmitted: (_) => _save(),
                 ),
               const SizedBox(height: 20),
               Row(

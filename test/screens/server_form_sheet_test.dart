@@ -39,10 +39,7 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(result, isNull);
-    expect(
-      find.text('Enter a URL starting with http:// or https://'),
-      findsOneWidget,
-    );
+    expect(find.textContaining('That is not an address'), findsOneWidget);
 
     // valid input -> pops with Server
     await tester.enterText(

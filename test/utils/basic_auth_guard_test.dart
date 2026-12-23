@@ -32,6 +32,17 @@ void main() {
       answer = BasicAuthCheck.accepted;
     });
 
+    test('an IPv6 server is the same host with and without brackets', () {
+      final g = BasicAuthGuard(
+        serverHost: 'fd00::5',
+        check: (_, _) async => BasicAuthCheck.accepted,
+      );
+      return () async {
+        expect(await challenge(g, host: '[fd00::5]'), isTrue);
+        expect(await challenge(g, host: '[fd00::6]'), isFalse);
+      }();
+    });
+
     test('answers re-challenges hours apart without ever asking', () async {
       // The plugin's counter grew by one per challenge for the page's whole
       // life (and across all servers), so the third re-challenge of a long
