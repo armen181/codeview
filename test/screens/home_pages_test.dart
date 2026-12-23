@@ -220,7 +220,10 @@ void main() {
     await home(tester, [a, b]);
     tester.platformDispatcher.clearAccessibilityFeaturesTestValue();
     for (var wait = 10; wait <= 240; wait += 10) {
-      tester.state<ScaffoldState>(find.byType(Scaffold).first).openDrawer();
+      tester
+          .stateList<ScaffoldState>(find.byType(Scaffold))
+          .firstWhere((s) => s.hasDrawer)
+          .openDrawer();
       await tester.pumpAndSettle();
       final row = find.byKey(const Key('server-row-b'));
       final at = tester.getTopLeft(row) + const Offset(24, 24);

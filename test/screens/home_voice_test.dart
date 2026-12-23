@@ -343,6 +343,33 @@ void main() {
       await finish(tester);
     });
 
+    testWidgets('a proposal the user did not take is not mixed into the next', (
+      tester,
+    ) async {
+      await home(tester, ai: true);
+      pages.boxes['a'] = 'send the report';
+      await say(tester, 'translate it', ai: true);
+      llm.answer.complete(
+        jsonEncode({
+          'action': 'modify',
+          'confidence': 1.0,
+          'summary': 'Translated',
+          'change_type': 'rephrase',
+          'result': 'schicke den Bericht ab, bitte',
+        }),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.tap(find.byKey(const Key('ai-card-keep')));
+      await tester.pump(const Duration(seconds: 1));
+      expect(pages.boxes['a'], 'send the report');
+      llm.answer = Completer();
+      await say(tester, 'make it polite', ai: true);
+      expect(llm.requests.last, contains('make it polite'));
+      expect(llm.requests.last, isNot(contains('translate it')));
+      await finish(tester);
+    });
+
     testWidgets('an instruction for a page left meanwhile is offered', (
       tester,
     ) async {

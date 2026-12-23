@@ -917,11 +917,6 @@ class _HomeScreenState extends State<HomeScreen>
         last != null &&
         last.serverId == serverId &&
         last.text.trim() == existing.trim();
-    void remember(String text) => _lastAiEdit = (
-      serverId: serverId,
-      instruction: instruction,
-      text: text,
-    );
     // Each flow has its own token: cancelling/dismissing drops exactly
     // this flow, never the one the user starts right after.
     final flowId = _aiBubble.beginFlow(
@@ -931,16 +926,18 @@ class _HomeScreenState extends State<HomeScreen>
       readComposer: () => _readFrom(server),
       analyze: _analyzeAiEdit,
       apply: (text) => _applyAiEditOn(serverId, text),
-      // Only what the user saw can be meant by "no, only the last one".
-      present: (preview) {
-        remember(existing);
-        return _aiBubble.present(preview);
-      },
+      present: _aiBubble.present,
       settings: _currentAiSettings,
       previousInstruction: sameText ? last.instruction : null,
       onFailure: (message, dictation) => _speech.offer(dictation, message),
       onApplied: (edit) {
-        remember(edit.newText);
+        // Only what was taken: the AI is told to combine the next instruction
+        // with this one.
+        _lastAiEdit = (
+          serverId: serverId,
+          instruction: instruction,
+          text: edit.newText,
+        );
         _onAiApplied(serverId, edit);
       },
       onNoChange: (message) =>
