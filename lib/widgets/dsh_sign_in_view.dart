@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/dsh/dsh_sign_in.dart';
 import 'package:codeview/models/server.dart';
+import 'package:codeview/widgets/server_icon.dart';
 
 /// Shown over a DSH page when the automatic sign-in could not happen: the
 /// reason, a field for DSH's own login link (for a DSH that is not in
@@ -71,10 +72,8 @@ class _DshSignInViewState extends State<DshSignInView> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Icon(
-                  Icons.smart_toy_outlined,
-                  size: 48,
-                  color: theme.colorScheme.outline,
+                const Center(
+                  child: ServerIcon.ofType(ServerType.dsh, size: 56),
                 ),
                 const SizedBox(height: 12),
                 Text(

@@ -19,15 +19,14 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     probed = [];
     await const ServerStore().save([
-      for (final id in ['a', 'b', 'c'])
-        Server(id: id, name: 'Server $id', url: 'http://$id:1'),
-      const Server(
-        id: 't',
-        name: 'tab',
-        url: 'http://t:1',
-        type: ServerType.web,
-        temporary: true,
-      ),
+      for (final id in ['a', 't', 'b', 'c'])
+        Server(
+          id: id,
+          name: 'Server $id',
+          url: 'http://$id:1',
+          type: id == 't' ? ServerType.web : ServerType.opencode,
+          temporary: id == 't',
+        ),
     ]);
     await tester.pumpWidget(
       MaterialApp(
@@ -97,14 +96,14 @@ void main() {
     final finger = await tester.startGesture(tester.getCenter(handle));
     await tester.pump(const Duration(milliseconds: 50));
     for (var i = 0; i < 10; i++) {
-      await finger.moveBy(const Offset(0, 11));
+      await finger.moveBy(const Offset(0, -9)); // the first is the lowest
       await tester.pump(const Duration(milliseconds: 20));
     }
     await finger.up();
     await tester.pumpAndSettle();
     final ids = (await const ServerStore().load()).map((s) => s.id).toList();
-    expect(ids.indexOf('a'), greaterThan(ids.indexOf('b')));
-    expect(ids.toSet(), {'a', 'b', 'c', 't'});
+    // Past b; the browser page is not one of them and stays second.
+    expect(ids, ['b', 't', 'a', 'c']);
 
     await tester.tap(find.byKey(const Key('reorder-done')));
     await tester.pumpAndSettle();

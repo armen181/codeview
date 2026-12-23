@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' show DisplayFeatureType;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -1790,58 +1789,36 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   void _moveServer(int from, int to) {
-    final servers = [..._servers];
+    final servers = _savedServers;
     servers.insert(to, servers.removeAt(from));
-    _setServers(servers);
+    // Browser pages keep their places between them.
+    var next = 0;
+    _setServers([for (final s in _servers) s.temporary ? s : servers[next++]]);
     _persist();
   }
 
-  /// Drawer width (Flutter's default); the header-in-the-band check needs
-  /// it.
-  static const double _drawerWidth = 304;
+  List<Server> get _savedServers => [
+    for (final s in _servers)
+      if (!s.temporary) s,
+  ];
 
-  /// The left menu, laid out so the server list gets the room:
+  /// The left menu:
   ///
-  /// - **Header** ("Servers" + add) inside the top band the camera cutout
-  ///   reserves (the app is immersive, so it is otherwise empty), unless
-  ///   the camera hole sits over the title or the button: then below it.
-  /// - **Servers**: one line each (name · address); Edit / Copy address /
-  ///   Delete in a ⋮ menu (or a long-press); temporary tabs close with ✕.
+  /// - **Top**: the browser: its address field and the pages open in it.
+  /// - **Bottom**, near the thumb: the servers under their title, from the
+  ///   bottom up (the first one is the lowest), in tall rows; Edit / Copy
+  ///   address / Delete in a ⋮ menu (or a long-press).
   /// - **Page tools** for the current server (reload, PC mode, zoom).
   /// - **One strip**: VPN switch, GoProxy, Browser, Settings.
   Widget _buildDrawer(BuildContext context) {
-    final mq = MediaQuery.of(context);
-    final band = mq.padding.top;
-    final inBand = band >= 28 && !_cutoutOverHeader(mq, band);
+    final servers = _savedServers;
+    final pages = [
+      for (final s in _servers)
+        if (s.temporary) s,
+    ];
     return SafeArea(
-      top: false,
       child: Column(
         children: [
-          SizedBox(height: inBand ? 0 : band),
-          SizedBox(
-            height: inBand ? band : 48,
-            child: Row(
-              children: [
-                const SizedBox(width: 20),
-                Text('Servers', style: Theme.of(context).textTheme.titleMedium),
-                const Spacer(),
-                if (_reordering)
-                  TextButton(
-                    key: const Key('reorder-done'),
-                    onPressed: () => setState(() => _reordering = false),
-                    child: const Text('Done'),
-                  )
-                else
-                  IconButton(
-                    icon: const Icon(Icons.add),
-                    tooltip: 'Add server',
-                    visualDensity: VisualDensity.compact,
-                    onPressed: _addServer,
-                  ),
-                const SizedBox(width: 4),
-              ],
-            ),
-          ),
           // The browser panel: back/forward, bookmarks and a URL field
           // (auto-focused so typing can start right away). Near the TOP so
           // the keyboard never covers it.
@@ -1853,7 +1830,6 @@ class _HomeScreenState extends State<HomeScreen>
                 ? const SizedBox(width: double.infinity)
                 : Column(
                     children: [
-                      const Divider(height: 1),
                       BrowserBar(
                         autofocus: true,
                         hasPage: _servers.isNotEmpty,
@@ -1862,50 +1838,70 @@ class _HomeScreenState extends State<HomeScreen>
                         onBookmarks: _showBookmarks,
                         onOpenUrl: _openFromMenu,
                       ),
+                      const Divider(height: 1),
                     ],
                   ),
           ),
-          const Divider(height: 1),
           Expanded(
-            child: ReorderableListView.builder(
-              buildDefaultDragHandles: false,
-              onReorderItem: _moveServer,
-              padding: const EdgeInsets.symmetric(vertical: 4),
-              itemCount: _servers.length,
-              itemBuilder: (context, index) {
-                final server = _servers[index];
-                return _ServerRow(
-                  key: Key('server-row-${server.id}'),
-                  server: server,
-                  selected: index == _activeIndex,
-                  answers: _answering[server.id],
-                  handle: !_reordering
-                      ? null
-                      : ReorderableDragStartListener(
-                          key: Key('server-handle-${server.id}'),
-                          index: index,
-                          child: Semantics(
-                            label: 'Move ${server.name}',
-                            child: const Padding(
-                              padding: EdgeInsets.all(12),
-                              child: Icon(Icons.drag_handle),
+            child: LayoutBuilder(
+              builder: (context, room) => Column(
+                children: [
+                  if (pages.isNotEmpty) ...[
+                    _drawerTitle(context, 'Browser pages'),
+                    ConstrainedBox(
+                      // The servers keep the larger part.
+                      constraints: BoxConstraints(
+                        maxHeight: room.maxHeight * 0.35,
+                      ),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.only(bottom: 4),
+                        children: [for (final s in pages) _drawerRow(s)],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                  ],
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        _drawerTitle(
+                          context,
+                          'Servers',
+                          action: _reordering
+                              ? TextButton(
+                                  key: const Key('reorder-done'),
+                                  onPressed: () =>
+                                      setState(() => _reordering = false),
+                                  child: const Text('Done'),
+                                )
+                              : IconButton(
+                                  icon: const Icon(Icons.add),
+                                  tooltip: 'Add server',
+                                  onPressed: _addServer,
+                                ),
+                        ),
+                        Flexible(
+                          child: ReorderableListView.builder(
+                            shrinkWrap: true,
+                            reverse: true,
+                            buildDefaultDragHandles: false,
+                            onReorderItem: _moveServer,
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            itemCount: servers.length,
+                            itemBuilder: (context, index) => _drawerRow(
+                              servers[index],
+                              handle: !_reordering
+                                  ? null
+                                  : _reorderHandle(servers[index], index),
                             ),
                           ),
                         ),
-                  onReorder: () => setState(() => _reordering = true),
-                  onTap: () {
-                    Navigator.of(context).pop();
-                    _goTo(index);
-                  },
-                  onClose: () => _closeTab(server),
-                  onCopy: () {
-                    Clipboard.setData(ClipboardData(text: server.url));
-                    _showSnack('Address copied');
-                  },
-                  onEdit: () => _editServer(server),
-                  onDelete: () => _deleteServer(server),
-                );
-              },
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
           const Divider(height: 1),
@@ -1935,20 +1931,56 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  /// A camera cutout over the header's title or its add button (in the
-  /// drawer's top band).
-  static bool _cutoutOverHeader(MediaQueryData mq, double band) {
-    const title = Rect.fromLTWH(0, 0, 140, 1);
-    const add = Rect.fromLTWH(_drawerWidth - 56, 0, 56, 1);
-    for (final f in mq.displayFeatures) {
-      if (f.type != DisplayFeatureType.cutout) continue;
-      final hole = f.bounds;
-      if (hole.top >= band) continue;
-      final span = Rect.fromLTRB(hole.left, 0, hole.right, 1);
-      if (span.overlaps(title) || span.overlaps(add)) return true;
-    }
-    return false;
-  }
+  Widget _drawerTitle(BuildContext context, String title, {Widget? action}) =>
+      SizedBox(
+        height: 48,
+        child: Row(
+          children: [
+            const SizedBox(width: 20),
+            Expanded(
+              child: Text(
+                title,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            ?action,
+            const SizedBox(width: 8),
+          ],
+        ),
+      );
+
+  Widget _drawerRow(Server server, {Widget? handle}) => _ServerRow(
+    key: Key('server-row-${server.id}'),
+    server: server,
+    selected: server.id == _activeServerId,
+    answers: _answering[server.id],
+    handle: handle,
+    onReorder: () => setState(() => _reordering = true),
+    onTap: () {
+      Navigator.of(context).pop();
+      _goTo(_servers.indexWhere((s) => s.id == server.id));
+    },
+    onClose: () => _closeTab(server),
+    onCopy: () {
+      Clipboard.setData(ClipboardData(text: server.url));
+      _showSnack('Address copied');
+    },
+    onEdit: () => _editServer(server),
+    onDelete: () => _deleteServer(server),
+  );
+
+  Widget _reorderHandle(Server server, int index) =>
+      ReorderableDragStartListener(
+        key: Key('server-handle-${server.id}'),
+        index: index,
+        child: Semantics(
+          label: 'Move ${server.name}',
+          child: const Padding(
+            padding: EdgeInsets.all(12),
+            child: Icon(Icons.drag_handle),
+          ),
+        ),
+      );
 
   /// DSH answered "sign in" for [server]: get a login link from GoProxy.
   /// When the PC's address changed, the server follows it first (DSH's
@@ -2421,8 +2453,8 @@ class _HomeScreenState extends State<HomeScreen>
                     controller: _switch,
                     nameOf: (id) => _serverById(id)?.name ?? '',
                     iconOf: (id) => switch (_serverById(id)) {
-                      final s? => iconForServer(s),
-                      null => Icons.public,
+                      final s? => ServerIcon(server: s, size: 56),
+                      null => const SizedBox.shrink(),
                     },
                   ),
                 ),
@@ -2771,8 +2803,8 @@ class _GoProxyDot extends StatelessWidget {
   }
 }
 
-/// One server in the drawer: icon, name · address on ONE line; the active
-/// one highlighted. Edit / Copy address / Delete in the ⋮ menu (also on a
+/// One server in the drawer: icon, name and under it the address, in a row
+/// that is easy to hit; the active one highlighted. Edit / Copy address / Delete in the ⋮ menu (also on a
 /// long-press); a temporary tab has ✕ instead.
 class _ServerRow extends StatefulWidget {
   const _ServerRow({
@@ -2839,42 +2871,33 @@ class _ServerRowState extends State<_ServerRow> {
     final scheme = theme.colorScheme;
     final s = widget.server;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: ListTile(
-        dense: true,
-        visualDensity: const VisualDensity(vertical: -2),
-        contentPadding: const EdgeInsets.only(left: 12),
+        // A two-line tile is as high as its text and this; minTileHeight
+        // does nothing for it.
+        minVerticalPadding: 12,
+        contentPadding: const EdgeInsets.only(left: 12, right: 4),
         horizontalTitleGap: 12,
-        minLeadingWidth: 20,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
         selected: widget.selected,
         selectedTileColor: scheme.primaryContainer.withValues(alpha: 0.45),
         leading: _ServerIcon(server: s, answers: widget.answers),
-        title: Row(
-          children: [
-            // The name keeps what it needs (up to a cap); the address gets
-            // ALL the rest (Flexible + Expanded would split it in half).
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 130),
-              child: Text(
-                s.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                _addressOf(s.url),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-          ],
+        title: Text(
+          s.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleMedium?.copyWith(
+            fontWeight: FontWeight.w600,
+            color: widget.selected ? scheme.primary : null,
+          ),
+        ),
+        subtitle: Text(
+          _addressOf(s.url),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            color: scheme.onSurfaceVariant,
+          ),
         ),
         onTap: widget.onTap,
         onLongPress: s.temporary
@@ -2887,7 +2910,6 @@ class _ServerRowState extends State<_ServerRow> {
                     key: Key('close-tab-${s.id}'),
                     icon: const Icon(Icons.close),
                     tooltip: 'Close tab',
-                    visualDensity: VisualDensity.compact,
                     onPressed: widget.onClose,
                   )
                 : PopupMenuButton<String>(
@@ -2948,7 +2970,7 @@ class _ServerIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final icon = Icon(iconForServer(server), size: 20);
+    final icon = ServerIcon(server: server);
     final answers = this.answers;
     if (answers == null) return icon;
     return Tooltip(
@@ -2960,16 +2982,16 @@ class _ServerIcon extends StatelessWidget {
         children: [
           icon,
           Positioned(
-            right: -3,
-            bottom: -3,
+            right: -4,
+            bottom: -4,
             child: Container(
               key: Key('server-dot-${server.id}-${answers ? 'on' : 'off'}'),
-              width: 9,
-              height: 9,
+              width: 14,
+              height: 14,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: answers ? Colors.green.shade500 : scheme.outline,
-                border: Border.all(color: scheme.surface, width: 1.5),
+                border: Border.all(color: scheme.surface, width: 2),
               ),
             ),
           ),

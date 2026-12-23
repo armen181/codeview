@@ -102,6 +102,13 @@ flutter build apk --debug
 - Pages are created one by one (`_live`, `_schedulePreload`): the shown one,
   then the two a swipe leads to; the others and saved tabs when opened.
   Taking pages away (VPN) resets this, so they come back the same way.
+- The left menu (`_buildDrawer`): servers at the bottom, near the thumb, the
+  first one lowest (`reverse: true`), rows of 72 dp or more; browser pages
+  (temporary tabs) apart at the top, with at most 35 % of the room.
+  `_moveServer` counts the servers only: browser pages keep their places.
+- A server is shown by the logo of its web UI (`ServerIcon`): the makers' own
+  favicons, drawn as paths in their own colors. Use it, not a Material icon,
+  wherever a server's kind is shown.
 - Switching pages (`lib/widgets/server_switch_controller.dart`): the next
   page is a PICTURE that slides over the live one and fades out over the
   real page. Pictures are taken only while nothing moves and no finger is

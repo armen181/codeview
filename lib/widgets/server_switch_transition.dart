@@ -22,7 +22,7 @@ class ServerSwitchTransition extends StatelessWidget {
 
   /// The page's name and symbol: shown while there is no picture of it.
   final String Function(String id) nameOf;
-  final IconData Function(String id) iconOf;
+  final Widget Function(String id) iconOf;
 
   /// How dark the live page gets under the next one.
   static const double _shade = 0.35;
@@ -77,7 +77,7 @@ class _NextPage extends StatelessWidget {
 
   final Uint8List? look;
   final String name;
-  final IconData icon;
+  final Widget icon;
 
   @override
   Widget build(BuildContext context) {
@@ -106,7 +106,7 @@ class _NextPage extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(icon, size: 40, color: scheme.primary),
+                  icon,
                   const SizedBox(height: 12),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 32),

@@ -13,7 +13,7 @@ foldables. Developed and tested on a Samsung Galaxy Z Fold (both screens).
 
 | opencode with the push-to-talk button | Server list and quick controls | GoProxy overview |
 |:---:|:---:|:---:|
-| <img src="docs/screenshots/opencode.png" width="240" alt="opencode web UI with the push-to-talk button"> | <img src="docs/screenshots/drawer.png" width="240" alt="Left menu: one-line server rows, page tools, VPN, GoProxy usage"> | <img src="docs/screenshots/goproxy-overview.png" width="240" alt="GoProxy overview: health and the last 24 hours"> |
+| <img src="docs/screenshots/opencode.png" width="240" alt="opencode web UI with the push-to-talk button"> | <img src="docs/screenshots/drawer.png" width="240" alt="Left menu: servers, page tools, VPN, GoProxy usage"> | <img src="docs/screenshots/goproxy-overview.png" width="240" alt="GoProxy overview: health and the last 24 hours"> |
 
 | GoProxy statistics | GoProxy Remote PCs |
 |:---:|:---:|
@@ -39,9 +39,11 @@ phone (allow installing from your browser or file manager when Android asks).
   **DSH** (DeepSeek Harness; signs in with DSH's login link, renewed through
   GoProxy by itself), **VS Code / code-server** (password form login) and
   plain web pages.
-- The left menu lists the servers one per line (name and address); the ⋮
-  menu (or a long-press) edits, copies the address, changes the order or
-  deletes. While the menu is open, a dot shows which PCs answer. Below the
+- The left menu lists the servers from the bottom up, near the thumb, each
+  with the logo of its web UI (opencode, DeepSeek Harness, VS Code), its name
+  and address; the ⋮ menu (or a long-press) edits, copies the address,
+  changes the order or deletes. Pages opened in the browser are apart from
+  them, at the top. While the menu is open, a dot shows which PCs answer. Below the
   list: reload, PC mode (desktop layout), text size, and a strip with the
   VPN switch, GoProxy, the browser panel and Settings.
 - Adding a server takes an address like `192.168.1.10:4096`. **Check** asks

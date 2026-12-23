@@ -4,6 +4,7 @@ import 'package:codeview/dsh/dsh_link.dart';
 import 'package:codeview/models/server.dart';
 import 'package:codeview/utils/server_check.dart';
 import 'package:codeview/utils/urls.dart';
+import 'package:codeview/widgets/server_icon.dart';
 
 /// Stable field keys — the integration suite and tests select fields by
 /// these, never by index.
@@ -181,17 +182,17 @@ class _ServerFormSheetState extends State<ServerFormSheet> {
                   ButtonSegment(
                     value: ServerType.opencode,
                     label: Text('OpenCode'),
-                    icon: Icon(Icons.code),
+                    icon: ServerIcon.ofType(ServerType.opencode, size: 20),
                   ),
                   ButtonSegment(
                     value: ServerType.dsh,
                     label: Text('DSH'),
-                    icon: Icon(Icons.smart_toy_outlined),
+                    icon: ServerIcon.ofType(ServerType.dsh, size: 20),
                   ),
                   ButtonSegment(
                     value: ServerType.vscode,
                     label: Text('VS Code'),
-                    icon: Icon(Icons.computer),
+                    icon: ServerIcon.ofType(ServerType.vscode, size: 20),
                   ),
                 ],
                 selected: {_type},

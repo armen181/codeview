@@ -39,7 +39,7 @@ void main() {
             ServerSwitchTransition(
               controller: c,
               nameOf: (id) => 'Page $id',
-              iconOf: (_) => Icons.public,
+              iconOf: (_) => const Icon(Icons.public),
             ),
           ],
         ),
