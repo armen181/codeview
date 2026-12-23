@@ -448,7 +448,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(await store.loadAiProvider(), 'openai');
-    expect(await store.loadAiModel(), 'gpt-5');
+    expect(await store.loadAiModel(), 'gpt-6.2-sol');
     expect(
       await store.loadAiEndpoint(),
       'https://api.openai.com/v1/chat/completions',

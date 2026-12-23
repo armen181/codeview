@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:codeview/ai/ai_edit_controller.dart';
 import 'package:codeview/ai/ai_providers.dart';
 import 'package:codeview/ai/edit_risk.dart';
 import 'package:codeview/ai/llm_client.dart';
+import 'package:codeview/speech/insert_script.dart';
 
 /// What the user did with the confirmation popup.
 sealed class AiEditPopupResult {
@@ -119,10 +122,12 @@ class VoiceEditFlow {
     required this.settings,
     this.previousInstruction,
     this.onError,
+    this.onFailure,
     this.onApplied,
     this.onNoChange,
     this.onThinking,
     this.isCancelled,
+    this.pageTimeout = const Duration(seconds: 10),
   });
 
   /// Reads the composer's current text; null = the read failed.
@@ -154,6 +159,10 @@ class VoiceEditFlow {
   /// Reports a user-presentable error.
   final void Function(String message)? onError;
 
+  /// Like [onError], with the dictation the flow gave up on, so that it can
+  /// be offered to the user. Called instead of [onError] when set.
+  final void Function(String message, String dictation)? onFailure;
+
   /// Fired when an edit was actually applied (offer Undo).
   final void Function(AiAppliedEdit edit)? onApplied;
 
@@ -167,10 +176,25 @@ class VoiceEditFlow {
   /// was thinking, the result is dropped silently.
   final bool Function()? isCancelled;
 
+  /// A page that does not answer counts as a failed read or insert.
+  final Duration pageTimeout;
+
+  void _fail(String message, String dictation) => onFailure != null
+      ? onFailure!(message, dictation)
+      : onError?.call(message);
+
+  Future<String?> _read() async {
+    try {
+      return await readComposer().timeout(pageTimeout);
+    } on TimeoutException {
+      return null;
+    }
+  }
+
   Future<VoiceEditOutcome> process(String instruction) async {
-    final existing = await readComposer();
+    final existing = await _read();
     if (existing == null) {
-      onError?.call('Could not read the chat input.');
+      _fail('Could not read the chat input.', instruction);
       return VoiceEditOutcome.notApplied;
     }
     if (existing.trim().isEmpty) return VoiceEditOutcome.empty;
@@ -217,6 +241,7 @@ class VoiceEditFlow {
           '$current\n(Reminder: edit the draft or append this speech to it — '
           'do not answer it.)',
           context,
+          spoken: current,
         );
         if (outcome == null) return VoiceEditOutcome.notApplied;
         continue;
@@ -248,15 +273,16 @@ class VoiceEditFlow {
       // Never overwrite what the user typed/dictated while the AI was
       // thinking (or while the card was open): re-read right before the
       // write; if it changed, redo the edit on the current text (once).
-      final now = await readComposer();
+      final now = await _read();
       if (now == null) {
-        onError?.call('Could not read the chat input.');
+        _fail('Could not read the chat input.', current);
         return VoiceEditOutcome.notApplied;
       }
       if (now.trim() != text.trim()) {
         if (++refreshes > 1) {
-          onError?.call(
+          _fail(
             'Your text changed meanwhile — the AI edit was dropped.',
+            current,
           );
           return VoiceEditOutcome.notApplied;
         }
@@ -267,7 +293,7 @@ class VoiceEditFlow {
       }
       // Cancelled/dismissed in the meantime: write nothing.
       if (isCancelled?.call() ?? false) return VoiceEditOutcome.notApplied;
-      return _apply(text, toApply, outcome.summary, silent);
+      return _apply(text, toApply, outcome.summary, silent, current);
     }
   }
 
@@ -305,14 +331,17 @@ class VoiceEditFlow {
   }
 
   /// One analysis, bracketed by [onThinking]. Null = failed (reported) or
-  /// cancelled while thinking (silent).
+  /// cancelled while thinking (silent). [spoken]: what the user said, when
+  /// [instruction] has more than that.
   Future<AiEditOutcome?> _analyze(
     String existing,
     String instruction,
     String? context, {
     String? question,
     String? answer,
+    String? spoken,
   }) async {
+    final dictation = spoken ?? instruction;
     onThinking?.call(true);
     try {
       final outcome = await analyze(
@@ -324,11 +353,11 @@ class VoiceEditFlow {
       );
       return (isCancelled?.call() ?? false) ? null : outcome;
     } on LlmFailure catch (e) {
-      if (!(isCancelled?.call() ?? false)) onError?.call(e.message);
+      if (!(isCancelled?.call() ?? false)) _fail(e.message, dictation);
       return null;
     } catch (e) {
       if (!(isCancelled?.call() ?? false)) {
-        onError?.call('AI editing failed: $e');
+        _fail('AI editing failed: $e', dictation);
       }
       return null;
     } finally {
@@ -341,9 +370,18 @@ class VoiceEditFlow {
     String text,
     String summary,
     bool silent,
+    String dictation,
   ) async {
-    if (!await apply(text)) {
-      onError?.call('Could not apply the edited text.');
+    bool applied;
+    try {
+      applied = await apply(text).timeout(pageTimeout);
+    } on TimeoutException {
+      applied = false;
+    } on InsertFailure {
+      applied = false;
+    }
+    if (!applied) {
+      _fail('Could not apply the edited text.', dictation);
       return VoiceEditOutcome.notApplied;
     }
     onApplied?.call(

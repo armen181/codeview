@@ -22,8 +22,11 @@ class _FakeService implements SpeechService {
   Future<bool> requestPermission() async => true;
 
   @override
-  Future<SpeechStartResult> start({List<String> languages = const []}) async =>
-      const SpeechStartResult.ok();
+  Future<SpeechStartResult> start({
+    required int session,
+    List<String> languages = const [],
+    bool preview = true,
+  }) async => const SpeechStartResult.ok();
 
   @override
   Future<Map<String, String>> supportedLanguages() async => const {};
@@ -32,7 +35,10 @@ class _FakeService implements SpeechService {
   Future<void> playClick(double volume) async {}
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop(int session) async {}
+
+  @override
+  Future<void> cancel(int session) async {}
 
   @override
   Future<void> done() async {}
@@ -143,6 +149,26 @@ void main() {
     expect(ends, 2);
   });
 
+  testWidgets('the app going to the background ends the recording', (
+    tester,
+  ) async {
+    await tester.pumpWidget(dock());
+    await controller.start(autoFocus: true, autoSend: false);
+    expect(controller.state, VoiceInputState.listening);
+    // A permission question or the notification shade: still recording.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(controller.state, VoiceInputState.listening);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(controller.state, VoiceInputState.processing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    // The fake never answers: let the controller give up.
+    await tester.pump(controller.resultTimeout);
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   Finder thinkingIn(String key) => find.descendant(
     of: find.byKey(Key(key)),
     matching: find.byWidgetPredicate((w) => w is AiSparkles && w.animate),
@@ -216,5 +242,23 @@ void main() {
     await tester.tap(find.byKey(const Key('dock-probe')));
     await tester.pump();
     expect(taps, 2);
+  });
+
+  testWidgets('nothing moves in a hidden dock', (tester) async {
+    Widget host({required bool hidden}) => MaterialApp(
+      home: Scaffold(
+        body: DockAutoHide(
+          hidden: hidden,
+          child: const AiSparkles(animate: true),
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(hidden: false));
+    expect(tester.hasRunningAnimations, isTrue);
+    await tester.pumpWidget(host(hidden: true));
+    await tester.pumpAndSettle(); // never settles while the sparkles move
+    await tester.pumpWidget(host(hidden: false));
+    await tester.pump(const Duration(seconds: 1));
+    expect(tester.hasRunningAnimations, isTrue);
   });
 }

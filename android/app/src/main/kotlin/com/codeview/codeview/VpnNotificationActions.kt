@@ -66,6 +66,16 @@ object VpnNotificationActions {
     }
 }
 
+/** The VPN plugin's request code for Android's "allow this VPN?" question. */
+private const val VPN_PERMISSION_REQUEST = 24
+
+/**
+ * Whether an activity result is a "no" to Android's VPN question. The plugin
+ * reports nothing then, so the app would wait for a connection forever.
+ */
+fun isVpnPermissionDenied(requestCode: Int, resultCode: Int): Boolean =
+    requestCode == VPN_PERMISSION_REQUEST && resultCode != Activity.RESULT_OK
+
 /**
  * Target of the `de.blinkt.openvpn.DisconnectVPNActivity` alias: the VPN
  * notification's Disconnect. Invisible; disconnects and closes at once.

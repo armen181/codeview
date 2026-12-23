@@ -19,7 +19,7 @@ void main() {
     final append = buildInsertScript(text: 'hi');
     expect(append, contains('range.collapse(false)'));
     // Append fallback appends.
-    expect(append, contains('el.textContent += "hi";'));
+    expect(append, contains('el.textContent += text;'));
 
     // Replace must NOT wipe the element (React would restore the old
     // content) — the selection is left covering everything so insertText
@@ -27,7 +27,7 @@ void main() {
     final replace = buildInsertScript(text: 'hi', replace: true);
     expect(replace, isNot(contains('range.collapse(false)')));
     expect(replace, isNot(contains('el.textContent = ""')));
-    expect(replace, contains('el.textContent = "hi";'));
+    expect(replace, contains('el.textContent = text;'));
   });
 
   test('keeps focus by default, blurs when keepFocus is false', () {

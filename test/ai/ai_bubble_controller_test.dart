@@ -97,6 +97,28 @@ void main() {
     c.dispose();
   });
 
+  test('cancelling the AI offers the dictation as plain text', () {
+    final controller = AiBubbleController();
+    addTearDown(controller.dispose);
+    var inserted = 0;
+    final flow = controller.beginFlow(insertAsText: () => inserted++);
+    controller
+      ..startThinking(flow)
+      ..cancel();
+    final insert = controller.toast!.onInsert!;
+    insert();
+    expect(inserted, 1);
+    expect(controller.kind, AiBubbleKind.hidden);
+
+    // A flow without it: only the message.
+    final next = controller.beginFlow();
+    controller
+      ..startThinking(next)
+      ..cancel();
+    expect(controller.toast!.message, 'Cancelled');
+    expect(controller.toast!.onInsert, isNull);
+  });
+
   test('dismiss while thinking drops that analysis silently', () {
     final c = AiBubbleController();
     final flow = c.beginFlow();

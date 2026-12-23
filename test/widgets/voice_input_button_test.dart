@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:codeview/speech/speech_controller.dart';
@@ -13,6 +14,8 @@ class _FakeService implements SpeechService {
   @override
   Stream<SpeechEvent> get events => _events.stream;
 
+  final calls = <String>[];
+
   void emit(SpeechEvent event) => _events.add(event);
 
   @override
@@ -22,8 +25,11 @@ class _FakeService implements SpeechService {
   Future<bool> requestPermission() async => true;
 
   @override
-  Future<SpeechStartResult> start({List<String> languages = const []}) async =>
-      const SpeechStartResult.ok();
+  Future<SpeechStartResult> start({
+    required int session,
+    List<String> languages = const [],
+    bool preview = true,
+  }) async => const SpeechStartResult.ok();
 
   @override
   Future<Map<String, String>> supportedLanguages() async => const {};
@@ -32,7 +38,10 @@ class _FakeService implements SpeechService {
   Future<void> playClick(double volume) async {}
 
   @override
-  Future<void> stop() async {}
+  Future<void> stop(int session) async => calls.add('stop');
+
+  @override
+  Future<void> cancel(int session) async => calls.add('cancel');
 
   @override
   Future<void> done() async {}
@@ -71,9 +80,33 @@ void main() {
     ),
   );
 
-  Future<void> startListening() async {
-    await controller.start(autoFocus: true, autoSend: false);
+  /// The fake never answers: let the controller give up.
+  Future<void> endUnanswered(WidgetTester tester) async {
+    await tester.pump(controller.resultTimeout);
+    await tester.pump(const Duration(seconds: 3));
+    expect(controller.state, VoiceInputState.idle);
   }
+
+  Future<void> startListening({PttMode mode = PttMode.smart}) async {
+    await controller.start(autoFocus: true, autoSend: false, mode: mode);
+  }
+
+  double glow(WidgetTester tester) => tester
+      .widget<FadeTransition>(find.byKey(const Key('ptt-glow')).first)
+      .opacity
+      .value;
+
+  Color? padColor(WidgetTester tester, String button) =>
+      (tester
+                  .widget<AnimatedContainer>(
+                    find.descendant(
+                      of: find.byKey(Key(button)),
+                      matching: find.byKey(const Key('ptt-pad')),
+                    ),
+                  )
+                  .decoration
+              as BoxDecoration)
+          .color;
 
   testWidgets('idle shows a grey mic; press/release fire callbacks', (
     tester,
@@ -173,6 +206,85 @@ void main() {
     expect(ends, 0);
   });
 
+  testWidgets('a long hold taken away by the system keeps what was said', (
+    tester,
+  ) async {
+    var interrupts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: VoiceInputButton(
+            controller: controller,
+            onPressStart: () => starts++,
+            onPressEnd: () => ends++,
+            onPressCancel: () => cancels++,
+            onPressInterrupted: () => interrupts++,
+          ),
+        ),
+      ),
+    );
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('voice-input-button'))),
+    );
+    await tester.pump(kPttQuickTapGuard + const Duration(milliseconds: 50));
+    await gesture.cancel();
+    await tester.pump();
+    expect(interrupts, 1);
+    expect([ends, cancels], [0, 0]);
+  });
+
+  testWidgets('without a callback the controller is interrupted', (
+    tester,
+  ) async {
+    await pumpButton(tester);
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('voice-input-button'))),
+    );
+    await startListening();
+    await tester.pump(kPttQuickTapGuard + const Duration(milliseconds: 50));
+    await gesture.cancel();
+    await tester.pump();
+    expect(controller.state, VoiceInputState.processing);
+    expect(service.calls, ['stop']);
+    await endUnanswered(tester);
+  });
+
+  testWidgets('disposed after a long hold keeps what was said', (tester) async {
+    // The rest of the screen listens too: it must not be told while the
+    // tree is being taken down.
+    Widget host({required bool button}) => MaterialApp(
+      home: Scaffold(
+        body: Column(
+          children: [
+            ListenableBuilder(
+              listenable: controller,
+              builder: (_, _) => Text(controller.state.name),
+            ),
+            if (button)
+              VoiceInputButton(
+                controller: controller,
+                onPressStart: () => starts++,
+                onPressEnd: () => ends++,
+                onPressCancel: () => cancels++,
+              ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpWidget(host(button: true));
+    await tester.startGesture(
+      tester.getCenter(find.byKey(const Key('voice-input-button'))),
+    );
+    await startListening();
+    await tester.pump(kPttQuickTapGuard + const Duration(milliseconds: 50));
+    await tester.pumpWidget(host(button: false));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('processing'), findsOneWidget);
+    expect([ends, cancels], [0, 0]);
+    await endUnanswered(tester);
+  });
+
   testWidgets('listening shows the mic with a pulsing glow, no spinner', (
     tester,
   ) async {
@@ -193,17 +305,103 @@ void main() {
     await tester.pump();
     expect(tester.hasRunningAnimations, isTrue);
 
-    double glowBlur() =>
-        ((tester.widget<Container>(find.byKey(const Key('ptt-glow'))).decoration
-                    as BoxDecoration)
-                .boxShadow!
-                .first)
-            .blurRadius;
-
-    final first = glowBlur();
+    final first = glow(tester);
     await tester.pump(const Duration(milliseconds: 450)); // half period
-    final second = glowBlur();
-    expect((second - first).abs(), greaterThan(4));
+    expect((glow(tester) - first).abs(), greaterThan(0.2));
+  });
+
+  testWidgets('only the segment in use lights up', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              for (final ai in [true, false])
+                VoiceInputButton(
+                  ai: ai,
+                  controller: controller,
+                  onPressStart: () => starts++,
+                  onPressEnd: () => ends++,
+                  onPressCancel: () => cancels++,
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    bool lit(String button) => padColor(tester, button)!.a > 0;
+
+    await startListening(mode: PttMode.aiEdit);
+    await tester.pump();
+    expect(lit('ai-voice-input-button'), isTrue);
+    expect(lit('voice-input-button'), isFalse);
+
+    await controller.cancel();
+    await tester.pump();
+    expect(lit('ai-voice-input-button'), isFalse);
+
+    await startListening(mode: PttMode.dictate);
+    await tester.pump();
+    expect(lit('ai-voice-input-button'), isFalse);
+    expect(lit('voice-input-button'), isTrue);
+
+    service.emit(const SpeechEvent.error('no-match'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(lit('ai-voice-input-button'), isFalse);
+    expect(lit('voice-input-button'), isTrue);
+  });
+
+  testWidgets('"Remove animations": the listening state stands still', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: VoiceInputButton(
+              controller: controller,
+              onPressStart: () => starts++,
+              onPressEnd: () => ends++,
+              onPressCancel: () => cancels++,
+            ),
+          ),
+        ),
+      ),
+    );
+    await startListening();
+    await tester.pumpAndSettle(); // would never settle with a pulse
+    expect(glow(tester), 1);
+    expect(padColor(tester, 'voice-input-button')!.a, 1);
+  });
+
+  testWidgets('a screen reader hears the state and starts and ends by tap', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    await pumpButton(tester);
+    SemanticsNode node() =>
+        tester.getSemantics(find.byKey(const Key('voice-input-button')));
+    expect(
+      node(),
+      matchesSemantics(label: 'Dictate', isButton: true, hasTapAction: true),
+    );
+    tester.semantics.tap(find.semantics.byLabel('Dictate'));
+    expect([starts, ends], [1, 0]);
+
+    await startListening();
+    await tester.pump();
+    expect(node().label, 'Stop listening');
+    tester.semantics.tap(find.semantics.byLabel('Stop listening'));
+    expect([starts, ends], [1, 1]);
+
+    service.emit(const SpeechEvent.error('no-match'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(node().label, contains('failed'));
+    semantics.dispose();
   });
 
   testWidgets('disposed mid-hold cancels the session', (tester) async {
@@ -237,6 +435,7 @@ void main() {
     service.emit(const SpeechEvent.result('text'));
     await tester.pump();
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250)); // the mic fades out
 
     expect(controller.state, VoiceInputState.processing);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);

@@ -15,9 +15,11 @@ void main() {
 
   testWidgets('native start/stop pass through the channel', (tester) async {
     final calls = <String>[];
+    final arguments = <String, Object?>{};
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call.method);
+          arguments[call.method] = call.arguments;
           if (call.method == 'start') return {'ok': true};
           if (call.method == 'supportedLanguages') return {'en-US': 'English'};
           return null;
@@ -26,11 +28,23 @@ void main() {
     final service = NativeSpeechService();
     expect(await service.isAvailable(), isFalse); // no mock -> false
     expect(await service.requestPermission(), isFalse);
-    final start = await service.start(languages: const ['hy-AM']);
+    final start = await service.start(
+      session: 7,
+      languages: const ['hy-AM'],
+      preview: false,
+    );
     expect(start.ok, isTrue);
-    await service.stop();
+    expect(arguments['start'], {
+      'session': 7,
+      'languages': ['hy-AM'],
+      'preview': false,
+    });
+    await service.stop(7);
+    await service.cancel(7);
     await service.done();
-    expect(calls, containsAll(['start', 'stop', 'done']));
+    expect(calls, containsAll(['start', 'stop', 'cancel', 'done']));
+    expect(arguments['stop'], {'session': 7});
+    expect(arguments['cancel'], {'session': 7});
     expect(await service.supportedLanguages(), {'en-US': 'English'});
   });
 
@@ -69,5 +83,30 @@ void main() {
     await tester.pump(const Duration(milliseconds: 10));
 
     expect(received.map((e) => e.text), contains('hello from native'));
+  });
+
+  testWidgets('native events carry the id of their session', (tester) async {
+    final received = <SpeechEvent>[];
+    final sub = NativeSpeechService().events.listen(received.add);
+    addTearDown(sub.cancel);
+    for (final (method, value) in const [
+      ('onListening', null),
+      ('onPartial', 'hel'),
+      ('onResult', 'hello'),
+      ('onError', 'network'),
+    ]) {
+      await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .handlePlatformMessage(
+            _channel.name,
+            const StandardMethodCodec().encodeMethodCall(
+              MethodCall(method, {'session': 3, 'value': value}),
+            ),
+            (_) {},
+          );
+    }
+    await tester.pump(const Duration(milliseconds: 10));
+    expect(received.map((e) => e.session), [3, 3, 3, 3]);
+    expect(received.map((e) => e.text), [null, 'hel', 'hello', null]);
+    expect(received.last.errorCode, 'network');
   });
 }
